@@ -9,6 +9,8 @@ xcuserdata/
 *.moved-aside
 *.xcscmblueprint
 *.xccheckout
+exc/
+scripts/
 
 # local backups
 *.bak-*

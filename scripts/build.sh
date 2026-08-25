@@ -11,10 +11,12 @@ OUT="$HERE/build"
 TRIPLE="arm64e-apple-macos15.0"
 mkdir -p "$OUT"
 
-echo "[1/3] Swift -> object + generated Obj-C header …"
+echo "[1/3] Swift -> objects + generated Obj-C header …"
+# one invocation shares the module's internal symbols across the two files; -working-directory puts the .o in build/
 swiftc -emit-object -O -g -target "$TRIPLE" -module-name TenPointSix \
   -emit-objc-header-path "$OUT/TenPointSix-Swift.h" \
-  "$SRC/coverflow.swift" -o "$OUT/coverflow.o"
+  -working-directory "$OUT" \
+  "$SRC/coverflow.swift" "$SRC/dnd.swift"
 
 echo "[2/3] Obj-C -> objects …"
 for m in imagekit TenPointSix ZKSwizzle/ZKSwizzle; do
@@ -25,7 +27,7 @@ done
 
 echo "[3/3] link dylib (arm64e) …"
 swiftc -emit-library -target "$TRIPLE" \
-  "$OUT/coverflow.o" "$OUT/imagekit.o" "$OUT/TenPointSix.o" "$OUT/ZKSwizzle.o" \
+  "$OUT/coverflow.o" "$OUT/dnd.o" "$OUT/imagekit.o" "$OUT/TenPointSix.o" "$OUT/ZKSwizzle.o" \
   -framework Cocoa -framework QuartzCore \
   -Xlinker -install_name -Xlinker libTenPointSix.dylib \
   -o "$OUT/libTenPointSix.dylib"
