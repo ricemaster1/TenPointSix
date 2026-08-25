@@ -8,7 +8,6 @@ static void tenpointsix_load(void) {
         @try {
             if (access("/tmp/tenpointsix.off", F_OK) == 0) return;
             if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.finder"]) return;
-
             imagekit_install();
         } @catch (__unused NSException *e) {}
     }

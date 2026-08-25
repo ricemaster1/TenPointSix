@@ -9,3 +9,5 @@ xcuserdata/
 *.moved-aside
 *.xcscmblueprint
 *.xccheckout
+exc/
+scripts/
