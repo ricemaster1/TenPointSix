@@ -484,42 +484,141 @@ final class TPSScrubberView: NSView {
 }
 
 final class TPSDisclosureButton: NSButton {
+    private var isExpanded = false, animStart: Date?
+    private var animTimer: Timer?
+    var isPressed = false {
+        didSet { if isPressed != oldValue { needsDisplay = true } }
+    }
+
+    override func mouseDown(with e: NSEvent) { isPressed = true; super.mouseDown(with: e) }
+    override func mouseUp(with e: NSEvent) { isPressed = false; super.mouseUp(with: e) }
+
+    func animateToggle(to expanded: Bool) {
+        isExpanded = expanded
+        animStart = Date()
+        animTimer?.invalidate()
+        animTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] t in
+            guard let s = self else { t.invalidate(); return }
+            if Date().timeIntervalSince(s.animStart ?? Date()) >= 0.12 { t.invalidate(); s.animTimer = nil }
+            s.needsDisplay = true
+        }
+        needsDisplay = true
+    }
+
+    func setExpanded(_ expanded: Bool, animate: Bool) {
+        if animate { animateToggle(to: expanded); return }
+        isExpanded = expanded; animTimer?.invalidate(); animTimer = nil; animStart = nil; needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        var expanded = (state == .on)
-        var selected = false, emphasized = false
+        var expanded = isExpanded, selected = false, emphasized = false
         var v: NSView? = superview
         while let cur = v {
             if let rv = cur as? NSTableRowView { selected = rv.isSelected; emphasized = rv.isEmphasized }
             if let ov = cur as? NSOutlineView {
-                let r = ov.row(for: self); if r >= 0, let it = ov.item(atRow: r) { expanded = ov.isItemExpanded(it) }
+                let r = ov.row(for: self)
+                if r >= 0, let it = ov.item(atRow: r) {
+                    let ex = ov.isItemExpanded(it)
+                    if animTimer == nil { isExpanded = ex; expanded = ex }
+                }
                 break
             }
             v = cur.superview
         }
-        let color: NSColor = (selected && emphasized) ? .white
-                           : NSColor(srgbRed: 152/255.0, green: 152/255.0, blue: 152/255.0, alpha: 1)
-        let s: CGFloat = 1.5
-        let cx = bounds.midX, cy = bounds.midY
-        let p = NSBezierPath()
-        if expanded {
-            let w = 7 * s, h = 5 * s
-            p.move(to: NSPoint(x: cx - w/2, y: cy - h/2))
-            p.line(to: NSPoint(x: cx + w/2, y: cy - h/2))
-            p.line(to: NSPoint(x: cx,       y: cy + h/2))
-        } else {
-            let w = 5 * s, h = 7 * s
-            p.move(to: NSPoint(x: cx - w/2, y: cy + h/2))
-            p.line(to: NSPoint(x: cx - w/2, y: cy - h/2))
-            p.line(to: NSPoint(x: cx + w/2, y: cy))
+        var a: CGFloat = expanded ? .pi / 2 : 0
+        if let start = animStart {
+            let t = min(1, max(0, Date().timeIntervalSince(start) / 0.12))
+            a = expanded ? t * (.pi / 2) : (1 - t) * (.pi / 2)
         }
+        let color: NSColor = isPressed ? NSColor(srgbRed: 70/255, green: 78/255, blue: 90/255, alpha: 1)
+                          : (selected && emphasized) ? .white
+                          : NSColor(srgbRed: 152/255.0, green: 152/255.0, blue: 152/255.0, alpha: 1)
+        let s: CGFloat = 1.5, cx = bounds.midX, cy = bounds.midY, w = 5 * s, h = 7 * s
+        let p = NSBezierPath()
+        p.move(to: NSPoint(x: cx - w/2, y: cy + h/2)); p.line(to: NSPoint(x: cx - w/2, y: cy - h/2)); p.line(to: NSPoint(x: cx + w/2, y: cy))
         p.close()
+        let rot = NSAffineTransform()
+        rot.translateX(by: cx, yBy: cy); rot.rotate(byRadians: a); rot.translateX(by: -cx, yBy: -cy)
+        p.transform(using: rot as AffineTransform)
         color.setFill(); p.fill()
+    }
+}
+
+final class TPSHeaderView: NSTableHeaderView {
+    var sortColumn = "name", sortAscending = true
+    var onSort: ((String, Bool) -> Void)?
+    private func aquaHeaderColor(_ y: CGFloat, _ h: CGFloat) -> NSColor {
+        let t = h > 0 ? y / h : 0
+        func c(_ r: Int, _ g: Int, _ b: Int) -> NSColor { NSColor(srgbRed: CGFloat(r)/255, green: CGFloat(g)/255, blue: CGFloat(b)/255, alpha: 1) }
+        if t < 0.16 { return c(0xBE, 0xD9, 0xF2) }
+        if t < 0.32 { return c(0xA4, 0xCB, 0xEF) }
+        if t < 0.48 { return c(0x90, 0xC2, 0xF0) }
+        if t < 0.64 { return c(0xB7, 0xE0, 0xFF) }
+        if t < 0.80 { return c(0x9C, 0xE0, 0xF2) }
+        return c(0x87, 0xC5, 0xE8)
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        let h = bounds.height
+        for i in 0..<Int(ceil(h)) {
+            aquaHeaderColor(CGFloat(i), h).setFill()
+            NSRect(x: 0, y: CGFloat(i), width: bounds.width, height: 1).fill()
+        }
+        NSColor(white: 1, alpha: 0.55).setFill()
+        let titleFont = NSFont.systemFont(ofSize: 11, weight: .regular)
+        var x: CGFloat = 0
+        for c in tableView?.tableColumns ?? [] {
+            let colw = c.width
+            NSRect(x: x, y: 2, width: 1, height: h - 4).fill()
+            let title = c.title
+            let attrs: [NSAttributedString.Key: Any] = [.font: titleFont, .foregroundColor: NSColor(white: 0.10, alpha: 1)]
+            let ts = (title as NSString).size(withAttributes: attrs)
+            (title as NSString).draw(at: NSPoint(x: x + (colw - ts.width) / 2, y: (h - ts.height) / 2 - 1), withAttributes: attrs)
+            if c.identifier.rawValue == sortColumn {
+                let aw: CGFloat = 9, ah: CGFloat = 6, ax = x + colw - aw - 6, ay = (h - ah) / 2
+                let p = NSBezierPath()
+                if sortAscending { p.move(to: NSPoint(x: ax, y: ay + ah)); p.line(to: NSPoint(x: ax + aw / 2, y: ay)); p.line(to: NSPoint(x: ax + aw, y: ay + ah)) }
+                else { p.move(to: NSPoint(x: ax, y: ay)); p.line(to: NSPoint(x: ax + aw / 2, y: ay + ah)); p.line(to: NSPoint(x: ax + aw, y: ay)) }
+                p.close()
+                NSColor(white: 0.10, alpha: 1).setFill(); p.fill()
+            }
+            x += colw
+        }
+        NSColor(white: 0.60, alpha: 1).setFill(); NSRect(x: 0, y: h - 1, width: bounds.width, height: 1).fill()
+    }
+    override func mouseDown(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        var x: CGFloat = 0
+        for c in tableView?.tableColumns ?? [] {
+            if p.x >= x, p.x < x + c.width {
+                if sortColumn == c.identifier.rawValue { sortAscending.toggle() }
+                else { sortColumn = c.identifier.rawValue; sortAscending = true }
+                needsDisplay = true
+                onSort?(sortColumn, sortAscending)
+                return
+            }
+            x += c.width
+        }
+        super.mouseDown(with: e)
     }
 }
 
 final class TPSOutline: NSOutlineView {
     var onToggleHidden: (() -> Void)?
 
+    var onArrowKey: ((Int) -> Void)?
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 123 { onArrowKey?(-1); return }
+        if event.keyCode == 124 { onArrowKey?(1); return }
+        super.keyDown(with: event)
+    }
+    var pressedDisclosure: TPSDisclosureButton?
+    func syncDisclosureButtons() {
+        for r in 0..<numberOfRows {
+            guard let it = item(atRow: r), let cell = view(atColumn: 0, row: r, makeIfNecessary: false) as? NSTableCellView,
+                  let btn = cell.subviews.compactMap({ $0 as? TPSDisclosureButton }).first else { continue }
+            btn.setExpanded(isItemExpanded(it), animate: false)
+        }
+    }
     var dropRow = -1 {
         didSet {
             if dropRow != oldValue {
@@ -570,9 +669,20 @@ final class TPSOutline: NSOutlineView {
             btn.setButtonType(.onOff)
             btn.title = ""
             btn.imagePosition = .noImage
+            btn.target = self
+            btn.action = #selector(disclosureClicked(_:))
             return btn
         }
         return super.makeView(withIdentifier: identifier, owner: owner)
+    }
+
+    @objc private func disclosureClicked(_ btn: TPSDisclosureButton) {
+        let r = row(for: btn)
+        guard r >= 0, let it = item(atRow: r) else { btn.isPressed = false; return }
+        btn.isPressed = false
+        let expand = !isItemExpanded(it)
+        if expand { expandItem(it) } else { collapseItem(it) }
+        btn.animateToggle(to: expand)
     }
 }
 
@@ -588,6 +698,9 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
     var onToggleHidden: (() -> Void)? {
         get { outline.onToggleHidden } set { outline.onToggleHidden = newValue }
     }
+    var onArrowKey: ((Int) -> Void)? {
+        get { outline.onArrowKey } set { outline.onArrowKey = newValue }
+    }
 
     override init(frame: NSRect) { super.init(frame: frame); build() }
     required init?(coder: NSCoder) { fatalError() }
@@ -596,6 +709,7 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
         super.layout()
         scroll.frame = bounds
         outline.noteNumberOfRowsChanged()
+        outline.syncDisclosureButtons()
     }
 
     private func col(_ id: String, _ title: String, _ w: CGFloat) -> NSTableColumn {
@@ -910,6 +1024,7 @@ final class TPSContainer: NSView {
         scrubber.onStep = { [weak self] d in guard let s = self else { return }; s.selectInCurrentLevel(s.flow.selectedIndex + d) }
         flow.onActivate = { [weak self] i in self?.onActivate?(i) }
         flow.onDraggedOut = { [weak self] in self?.refreshFromFolder() }
+        list.onArrowKey = { [weak self] d in self?.selectInCurrentLevel((self?.flow.selectedIndex ?? 0) + d) }
         list.onActivate = { [weak self] _ in self?.onActivate?(0) }
         list.onToggleHidden = { [weak self] in self?.onToggleHidden?() }
         list.onDroppedIntoFolder = { [weak self] in self?.refreshFromFolder() }
