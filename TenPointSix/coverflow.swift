@@ -63,13 +63,22 @@ enum CoverFlowGeometry {
 
     struct Placement { let position: CGPoint; let transform: CATransform3D; let zPosition: CGFloat }
 
-    // cover #diff's screen placement: centre flat; sides fanned ±60° about the base, pushed back in z, spaced uniformly
-    static func placement(offsetFromCentre diff: Int, viewSize: CGSize) -> Placement {
+    // cover #diff's screen placement: centre flat; sides fanned ±60° about the base, pushed back in z, spaced uniformly.
+    // `diff` is continuous (CGFloat) so the carousel glides smoothly between covers during the settling motion.
+    // SL does NOT visibly rotate a cover into place — the previous/next cover just BLENDS into the straight one:
+    // it stays at its side angle until it's essentially at centre, then is flat. So the fan angle is near-binary:
+    // full 60° at the sides, snapping to flat only within a tiny centre zone (reads as a blend, not a rotation).
+    static func placement(offsetFromCentre diff: CGFloat, viewSize: CGSize) -> Placement {
         let cx = viewSize.width / 2
         let x: CGFloat, angle: CGFloat, depth: CGFloat
-        if diff == 0 { x = cx; angle = 0; depth = 0 }
-        else if diff > 0 { x = cx + firstSideOffset + CGFloat(diff - 1) * sideSpacing; angle = -sideAngle; depth = sideDepth }
-        else { x = cx - firstSideOffset - CGFloat(-diff - 1) * sideSpacing; angle = sideAngle; depth = sideDepth }
+        let d = abs(diff)
+        // fan ramp: full 60° at the sides, flattening to 0 as a cover crosses the last ~0.35 of centre. With the
+        // bezier's fast start, that final ~0.35 of approach takes ~0.1–0.2 s — so the incoming cover visibly
+        // morphs into the straight one over that window instead of snapping instantly or unfolding slowly.
+        let rotT = min(1, max(0, (d - 0.0) / 0.35))   // 0 at centre, full 60° by d=0.35
+        if d < 0.001 { x = cx; angle = 0; depth = 0 }
+        else if diff > 0 { x = cx + firstSideOffset + CGFloat(diff - 1) * sideSpacing; angle = -sideAngle * rotT; depth = sideDepth }
+        else { x = cx - firstSideOffset - CGFloat(-diff - 1) * sideSpacing; angle = sideAngle * rotT; depth = sideDepth }
         var t = CATransform3DIdentity
         t.m34 = perspective
         t = CATransform3DTranslate(t, 0, 0, depth)
@@ -88,7 +97,8 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
     var images: [NSImage] = [] { didSet { rebuild() } }
     var names: [String] = []
     var urls: [URL?] = []
-    var selectedIndex = 0 { didSet { if oldValue != selectedIndex { positionAll() } } }
+    var selectedIndex = 0 { didSet { if oldValue != selectedIndex { driveToSelection() } } }
+    private var displayIndex: CGFloat = 0
     private var bg: CAGradientLayer?
     private var covers: [CALayer] = []
     private var nameLayer: CATextLayer?
@@ -122,6 +132,7 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
         let base = CoverFlowGeometry.coverSize
         for img in images { let c = makeCover(img, side: base); covers.append(c); layer?.addSublayer(c) }
         if selectedIndex >= images.count { selectedIndex = max(0, images.count - 1) }
+        displayIndex = CGFloat(selectedIndex)   // snap on rebuild (no glide into a fresh folder)
         positionAll()
     }
 
@@ -204,14 +215,22 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
         layer?.sublayerTransform = CATransform3DIdentity   // perspective is per-cover now
         let w = bounds.width
         let visPerSide = CoverFlowGeometry.visiblePerSide(width: w)
-        CATransaction.begin(); CATransaction.setDisableActions(false)
+        // disable implicit CA animations: we drive position/transform every frame ourselves, so any CA ease on
+        // top would smear the glide and override our timing (making every easing feel identical). Drive directly.
+        CATransaction.begin(); CATransaction.setDisableActions(true)
         for (i, cover) in covers.enumerated() {
-            let diff = i - selectedIndex
-            cover.isHidden = abs(diff) > visPerSide                 // horizontal truncation
-            let p = CoverFlowGeometry.placement(offsetFromCentre: diff, viewSize: bounds.size)
+            let diff = CGFloat(i) - displayIndex           // the settle (side covers' glide)
+            cover.isHidden = abs(diff) > CGFloat(visPerSide) + 0.5
+            // PLAIN INSTANT STRAIGHTEN: the selected cover is placed by its distance from the SELECTION (selDiff),
+            // so it's flat at centre the instant it's selected — no rotation animation, no blackness, no teleport.
+            // Side covers glide by displayIndex to their new slots (the visible settle).
+            let selDiff = CGFloat(i) - CGFloat(selectedIndex)
+            let isSelected = abs(selDiff) < 0.5
+            let placeDiff = isSelected ? selDiff : diff
+            let p = CoverFlowGeometry.placement(offsetFromCentre: placeDiff, viewSize: bounds.size)
             cover.position = p.position; cover.transform = p.transform; cover.zPosition = p.zPosition
             let t = min(1, abs(p.position.x - w / 2) / max(1, w / 2))
-            cover.sublayers?.first { $0.name == "fog" }?.opacity = Float(min(1, t * t * 2.0))   // opaque darken toward black; boosted past SL t² to taste
+            cover.sublayers?.first { $0.name == "fog" }?.opacity = isSelected ? 0 : Float(min(1, t * t * 2.0))
         }
         if let nl = nameLayer {
             CATransaction.setDisableActions(true)
@@ -224,6 +243,48 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
     var onSelect: ((Int) -> Void)?
     var onActivate: ((Int) -> Void)?
     private var scrollAccum: CGFloat = 0
+
+    // SL's stopping motion: the carousel glides the offset to the selection over SL's own IKScrollAnimationCurve,
+    // reverse-engineered from sl-imagekit.x86_64 — a cubic Bézier (0.0729, 0.8769) → (0, 0.9975). That's an
+    // extreme ease-out: the bulk of the travel closes almost immediately, then a long soft settle into the stop.
+    // The selected cover is already straight (handled in placement); this curve is the visible "stopping effect".
+    private var motionTimer: Timer?
+    private var motionFrom: CGFloat = 0, motionStart = Date()
+
+    // Solve SL's IKScrollAnimationCurve x→y: cubic Bézier P0(0,0) P1(0.0729,0.8769) P2(0,0.9975) P3(1,1),
+    // bisecting t for x(t), returning y(t) — like IKTimingFunctionSolve in the binary.
+    private static func slStopCurve(_ x: CGFloat) -> CGFloat {
+        let x1: CGFloat = 0.0729, y1: CGFloat = 0.8769, x2: CGFloat = 0.0, y2: CGFloat = 0.9975
+        var lo: CGFloat = 0, hi: CGFloat = 1
+        for _ in 0..<24 {
+            let t = (lo + hi) / 2, u = 1 - t
+            let cx = 3*u*u*t*x1 + 3*u*t*t*x2 + t*t*t          // x(t), x3=1
+            if cx < x { lo = t } else { hi = t }
+        }
+        let t = (lo + hi) / 2, u = 1 - t
+        return 3*u*u*t*y1 + 3*u*t*t*y2 + t*t*t                // y(t), y0=0, y3=1
+    }
+
+    private func driveToSelection() {
+        motionTimer?.invalidate()
+        motionFrom = displayIndex
+        motionStart = Date()
+        let dur: TimeInterval = 0.45                       // the bezier settle (SL's measured step duration)
+        motionTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] t in
+            guard let s = self else { t.invalidate(); return }
+            let target = CGFloat(s.selectedIndex)
+            let el = Date().timeIntervalSince(s.motionStart)
+            if el >= dur {
+                s.displayIndex = target
+                s.motionTimer?.invalidate(); s.motionTimer = nil
+                s.positionAll()
+                return
+            }
+            let ease = TPSCoverFlowView.slStopCurve(CGFloat(el / dur))   // SL's own curve, the settle
+            s.displayIndex = s.motionFrom + (target - s.motionFrom) * ease
+            s.positionAll()
+        }
+    }
 
     override var acceptsFirstResponder: Bool { false }   // keep the list focused (blue selection)
 
