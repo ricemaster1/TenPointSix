@@ -56,12 +56,14 @@ enum CoverFlowGeometry {
 
     struct Placement { let position: CGPoint; let transform: CATransform3D; let zPosition: CGFloat }
 
-    static func placement(offsetFromCentre diff: Int, viewSize: CGSize) -> Placement {
+    static func placement(offsetFromCentre diff: CGFloat, viewSize: CGSize) -> Placement {
         let cx = viewSize.width / 2
         let x: CGFloat, angle: CGFloat, depth: CGFloat
-        if diff == 0 { x = cx; angle = 0; depth = 0 }
-        else if diff > 0 { x = cx + firstSideOffset + CGFloat(diff - 1) * sideSpacing; angle = -sideAngle; depth = sideDepth }
-        else { x = cx - firstSideOffset - CGFloat(-diff - 1) * sideSpacing; angle = sideAngle; depth = sideDepth }
+        let d = abs(diff)
+        let rotT = min(1, max(0, (d - 0.0) / 0.35))
+        if d < 0.001 { x = cx; angle = 0; depth = 0 }
+        else if diff > 0 { x = cx + firstSideOffset + CGFloat(diff - 1) * sideSpacing; angle = -sideAngle * rotT; depth = sideDepth }
+        else { x = cx - firstSideOffset - CGFloat(-diff - 1) * sideSpacing; angle = sideAngle * rotT; depth = sideDepth }
         var t = CATransform3DIdentity
         t.m34 = perspective
         t = CATransform3DTranslate(t, 0, 0, depth)
@@ -78,7 +80,8 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
     var images: [NSImage] = [] { didSet { rebuild() } }
     var names: [String] = []
     var urls: [URL?] = []
-    var selectedIndex = 0 { didSet { if oldValue != selectedIndex { positionAll() } } }
+    var selectedIndex = 0 { didSet { if oldValue != selectedIndex { driveToSelection() } } }
+    private var displayIndex: CGFloat = 0
     private var bg: CAGradientLayer?
     private var covers: [CALayer] = []
     private var nameLayer: CATextLayer?
@@ -112,6 +115,7 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
         let base = CoverFlowGeometry.coverSize
         for img in images { let c = makeCover(img, side: base); covers.append(c); layer?.addSublayer(c) }
         if selectedIndex >= images.count { selectedIndex = max(0, images.count - 1) }
+        displayIndex = CGFloat(selectedIndex)
         positionAll()
     }
 
@@ -191,14 +195,17 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
         layer?.sublayerTransform = CATransform3DIdentity
         let w = bounds.width
         let visPerSide = CoverFlowGeometry.visiblePerSide(width: w)
-        CATransaction.begin(); CATransaction.setDisableActions(false)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
         for (i, cover) in covers.enumerated() {
-            let diff = i - selectedIndex
-            cover.isHidden = abs(diff) > visPerSide
-            let p = CoverFlowGeometry.placement(offsetFromCentre: diff, viewSize: bounds.size)
+            let diff = CGFloat(i) - displayIndex
+            cover.isHidden = abs(diff) > CGFloat(visPerSide) + 0.5
+            let selDiff = CGFloat(i) - CGFloat(selectedIndex)
+            let isSelected = abs(selDiff) < 0.5
+            let placeDiff = isSelected ? selDiff : diff
+            let p = CoverFlowGeometry.placement(offsetFromCentre: placeDiff, viewSize: bounds.size)
             cover.position = p.position; cover.transform = p.transform; cover.zPosition = p.zPosition
             let t = min(1, abs(p.position.x - w / 2) / max(1, w / 2))
-            cover.sublayers?.first { $0.name == "fog" }?.opacity = Float(min(1, t * t * 2.0))
+            cover.sublayers?.first { $0.name == "fog" }?.opacity = isSelected ? 0 : Float(min(1, t * t * 2.0))
         }
         if let nl = nameLayer {
             CATransaction.setDisableActions(true)
@@ -211,6 +218,42 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
     var onSelect: ((Int) -> Void)?
     var onActivate: ((Int) -> Void)?
     private var scrollAccum: CGFloat = 0
+
+    private var motionTimer: Timer?
+    private var motionFrom: CGFloat = 0, motionStart = Date()
+
+    private static func slStopCurve(_ x: CGFloat) -> CGFloat {
+        let x1: CGFloat = 0.0729, y1: CGFloat = 0.8769, x2: CGFloat = 0.0, y2: CGFloat = 0.9975
+        var lo: CGFloat = 0, hi: CGFloat = 1
+        for _ in 0..<24 {
+            let t = (lo + hi) / 2, u = 1 - t
+            let cx = 3*u*u*t*x1 + 3*u*t*t*x2 + t*t*t
+            if cx < x { lo = t } else { hi = t }
+        }
+        let t = (lo + hi) / 2, u = 1 - t
+        return 3*u*u*t*y1 + 3*u*t*t*y2 + t*t*t
+    }
+
+    private func driveToSelection() {
+        motionTimer?.invalidate()
+        motionFrom = displayIndex
+        motionStart = Date()
+        let dur: TimeInterval = 0.45
+        motionTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] t in
+            guard let s = self else { t.invalidate(); return }
+            let target = CGFloat(s.selectedIndex)
+            let el = Date().timeIntervalSince(s.motionStart)
+            if el >= dur {
+                s.displayIndex = target
+                s.motionTimer?.invalidate(); s.motionTimer = nil
+                s.positionAll()
+                return
+            }
+            let ease = TPSCoverFlowView.slStopCurve(CGFloat(el / dur))
+            s.displayIndex = s.motionFrom + (target - s.motionFrom) * ease
+            s.positionAll()
+        }
+    }
 
     override var acceptsFirstResponder: Bool { false }
 
