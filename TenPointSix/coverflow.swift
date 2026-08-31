@@ -18,10 +18,20 @@ private func tpsLog(_ s: String) {
     @objc public let kind: String
     @objc public let url: NSURL?
     @objc public let isDir: Bool
+    // raw sortable values (the display strings above are formatted and don't sort correctly)
+    public let modDate: Date?       // for Date Modified sorting/grouping
+    public let sizeBytes: Int64     // for Size sorting (folders = -1)
     @objc public init(icon: NSImage, name: String, modified: String, size: String, kind: String,
                       url: NSURL?, isDir: Bool) {
         self.icon = icon; self.name = name; self.modified = modified; self.size = size; self.kind = kind
         self.url = url; self.isDir = isDir
+        self.modDate = nil; self.sizeBytes = isDir ? -1 : 0
+    }
+    @objc public init(icon: NSImage, name: String, modified: String, size: String, kind: String,
+                      url: NSURL?, isDir: Bool, modDate: Date?, sizeBytes: Int64) {
+        self.icon = icon; self.name = name; self.modified = modified; self.size = size; self.kind = kind
+        self.url = url; self.isDir = isDir
+        self.modDate = modDate; self.sizeBytes = sizeBytes
     }
 }
 
@@ -31,74 +41,165 @@ final class TPSNode: NSObject {
     let item: TPSItem
     weak var parent: TPSNode?
     var children: [TPSNode]?          // nil = not loaded
+    var isSection = false           // an Arrange By section-header row (not a file; no disclosure, styled bold)
     init(_ item: TPSItem, parent: TPSNode?) { self.item = item; self.parent = parent }
-    var isFolder: Bool { item.isDir }
+    var isFolder: Bool { item.isDir && !isSection }
     var url: URL? { item.url as URL? }
 }
 
 enum CoverFlowGeometry {
-    // fixed sizes (never read window pixels). Covers are bottom-anchored on floorFromBottom; list absorbs
-    // vertical window growth; horizontal growth reveals more covers (truncation). Tunable aesthetics:
-    static let coverSize: CGFloat = 100         // cover longer-edge, points
-    static let flowPaneHeight: CGFloat = 215    // fixed carousel band (scrubber sits inside it, as in SL)
-    static let floorFromBottom: CGFloat = 102   // floor line (cover↔reflection) up from the flow bottom
+    // Covers scale with the pane (-[IKImageFlowView imageRenderedSize]: height − 103), bottom-anchored on the floor;
+    // they're built at coverSize and scaled. The grip sets the pane height; the window never does.
+    static let coverSize: CGFloat = 100         // build size of a cover's layers
+    static let flowPaneHeight: CGFloat = 215    // default pane height
+    static let floorFromBottom: CGFloat = 88    // SL heightOfInfoSpace: floor line (cover↔reflection) up from the pane bottom
+    static let flowMinHeight: CGFloat = 180     // +[TFlowSplitView flowViewMinHeight]
+    static let listMinHeight: CGFloat = 128     // -[TBrowserViewController minimumViewSize].height
+    static func cover(forPane h: CGFloat) -> CGFloat { max(1, h - infoSpace) }
 
     // SL constants (binary-verified from sl-imagekit.x86_64)
     static let sideAngle: CGFloat = 60   // SL binary-verified: glRotatef(±60, 0,1,0) @0xc89f4
     private static let quad: CGFloat = 500
     private static let cellMargin: CGFloat = 90
-    private static let firstSideWorld: CGFloat = 455   // center↔first-side gap (515 SL; pulled in to taste)
+    private static let firstSideWorld: CGFloat = 455   // center↔first-side gap (515 SL)
     private static let sideDepthWorld: CGFloat = 375
     private static let zScreen: CGFloat = 1.8897352
     private static let m34Coeff: CGFloat = 1.0583493
     private static let infoSpace: CGFloat = 103
 
-    static var s: CGFloat { coverSize / quad }                                            // world→points scale
-    static var cameraDZ: CGFloat { 250 * zScreen * (coverSize + infoSpace) / coverSize }   // eye distance (world units)
-    static var depthShrink: CGFloat { cameraDZ / (cameraDZ + sideDepthWorld) }             // how much a side cover shrinks from its z push-back
-    static var perspective: CGFloat { -m34Coeff / (coverSize + infoSpace) }                // CATransform3D.m34 (≡ SL's 55.8° fovy)
-    static var sideDepth: CGFloat { -sideDepthWorld * s }                                  // side-cover z push-back (points)
-    static var firstSideOffset: CGFloat { firstSideWorld * s * depthShrink }               // centre → first side cover gap (points)
-    static var sideSpacing: CGFloat { cellMargin * s * depthShrink }                       // gap between successive side covers (points)
+    static func s(_ c: CGFloat) -> CGFloat { c / quad }                                    // world→points scale
+    static func cameraDZ(_ c: CGFloat) -> CGFloat { 250 * zScreen * (c + infoSpace) / c }  // eye distance (world units)
+    static func perspective(_ c: CGFloat) -> CGFloat { -m34Coeff / (c + infoSpace) }       // CATransform3D.m34 (≡ SL's 55.8° fovy)
+    static let cellMarginWorld: CGFloat = cellMargin                                      // one cover step along the strip
+    private static var sideGapWorld: CGFloat { firstSideWorld - cellMargin }               // SL's ±425 side push-out (365)
 
     struct Placement { let position: CGPoint; let transform: CATransform3D; let zPosition: CGFloat }
 
-    // cover #diff's screen placement: centre flat; sides fanned ±60° about the base, pushed back in z, spaced uniformly.
-    // `diff` is continuous (CGFloat) so the carousel glides smoothly between covers during the settling motion.
-    // SL does NOT visibly rotate a cover into place — the previous/next cover just BLENDS into the straight one:
-    // it stays at its side angle until it's essentially at centre, then is flat. So the fan angle is near-binary:
-    // full 60° at the sides, snapping to flat only within a tiny centre zone (reads as a blend, not a rotation).
-    static func placement(offsetFromCentre diff: CGFloat, viewSize: CGSize) -> Placement {
-        let cx = viewSize.width / 2
-        let x: CGFloat, angle: CGFloat, depth: CGFloat
-        let d = abs(diff)
-        // fan ramp: full 60° at the sides, flattening to 0 as a cover crosses the last ~0.35 of centre. With the
-        // bezier's fast start, that final ~0.35 of approach takes ~0.1–0.2 s — so the incoming cover visibly
-        // morphs into the straight one over that window instead of snapping instantly or unfolding slowly.
-        let rotT = min(1, max(0, (d - 0.0) / 0.35))   // 0 at centre, full 60° by d=0.35
-        if d < 0.001 { x = cx; angle = 0; depth = 0 }
-        else if diff > 0 { x = cx + firstSideOffset + CGFloat(diff - 1) * sideSpacing; angle = -sideAngle * rotT; depth = sideDepth }
-        else { x = cx - firstSideOffset - CGFloat(-diff - 1) * sideSpacing; angle = sideAngle * rotT; depth = sideDepth }
+    // a cover's slot in SL world units: x along the strip, z depth (0 front, −375 back), rotation in degrees
+    struct Layout { var x: CGFloat; var z: CGFloat; var rot: CGFloat }
+
+    // -[IKImageFlowView flowLayout:]: selected flat at index·90; sides pushed out by the gap, back 375, fanned ±60°
+    static func slot(_ i: Int, selected sel: Int) -> Layout {
+        let x = CGFloat(i) * cellMargin
+        if i == sel { return Layout(x: x, z: 0, rot: 0) }
+        return i > sel ? Layout(x: x + sideGapWorld, z: -sideDepthWorld, rot: -sideAngle)
+                       : Layout(x: x - sideGapWorld, z: -sideDepthWorld, rot: sideAngle)
+    }
+
+    // project a world slot through SL's camera for cover size `c`, scrolled to `offset` (world units)
+    static func placement(_ l: Layout, offset: CGFloat, viewSize: CGSize, cover c: CGFloat) -> Placement {
+        let s = s(c), d = cameraDZ(c) * s, zp = l.z * s           // eye distance + depth in points (d ≡ 1/|m34|)
+        let x = viewSize.width / 2 + (l.x - offset) * s * d / (d - zp)
         var t = CATransform3DIdentity
-        t.m34 = perspective
-        t = CATransform3DTranslate(t, 0, 0, depth)
-        t = CATransform3DRotate(t, angle * .pi / 180, 0, 1, 0)
-        return Placement(position: CGPoint(x: x, y: floorFromBottom), transform: t, zPosition: CGFloat(1000 - abs(diff)))
+        t.m34 = perspective(c)
+        t = CATransform3DTranslate(t, 0, 0, zp)
+        t = CATransform3DRotate(t, l.rot * .pi / 180, 0, 1, 0)
+        t = CATransform3DScale(t, c / coverSize, c / coverSize, 1)
+        // CA orders siblings by zPosition, not depth: nearer (larger z) first, then nearer the centre
+        return Placement(position: CGPoint(x: x, y: floorFromBottom), transform: t,
+                         zPosition: 1000 + l.z - abs(l.x - offset) / cellMargin)
     }
 
     // covers shown each side of centre at this width; extras are hidden (horizontal truncation, never scaling)
-    static func visiblePerSide(width: CGFloat) -> Int {
-        max(1, Int(floor((250 * width / coverSize - 425) / 90)))
+    static func visiblePerSide(width: CGFloat, cover c: CGFloat) -> Int {
+        max(1, Int(floor((250 * width / c - 425) / 90)))
     }
 }
 
+// ─── Drag and drop: SL ghosts + Finder's pasteboard flavors. Drops land through Finder's TDragAndDrop (imagekit.m). ───
+
+// Finder's own file-drag flavors for drag-OUT: a bare NSURL only carries public.file-url, which Finder windows copy
+// but won't move.
+func tpsPasteboardItem(for url: URL) -> NSPasteboardItem {
+    let item = NSPasteboardItem()
+    let abs = url.absoluteString
+    item.setString(abs, forType: .fileURL)
+    item.setString(abs, forType: .URL)
+    item.setString(abs, forType: NSPasteboard.PasteboardType("com.apple.pasteboard.promised-file-url"))
+    item.setString(abs, forType: NSPasteboard.PasteboardType("com.apple.finder.node"))
+    return item
+}
+
+// icon for covers/ghosts: an image file is its own thumbnail, else the workspace icon (NSWorkspace's PNG glyph is
+// blank on Sequoia; Finder's iconImageForNode: dies after a cancelled drag)
+func tpsFileIcon(for url: URL, size: CGFloat) -> NSImage {
+    if let img = NSImage(contentsOfFile: url.path), !img.representations.isEmpty {
+        let s = img.size
+        if s.width > 0, s.height > 0 {
+            let k = min(size / s.width, size / s.height)
+            img.size = NSSize(width: s.width * k, height: s.height * k)
+            return img
+        }
+    }
+    let ic = NSWorkspace.shared.icon(forFile: url.path)
+    ic.size = NSSize(width: size, height: size)
+    return ic
+}
+
+// SL's drag ghost: icon + name, ~45% opaque over transparency, not AppKit's opaque thumbnail chip
+func tpsDragGhost(url: URL, name: String, iconSize: CGFloat) -> NSImage {
+    let iconA: CGFloat = 0.45, textA: CGFloat = 0.45
+    let pad: CGFloat = 2, gap: CGFloat = 4
+    let icon = tpsFileIcon(for: url, size: iconSize)
+    let big = NSImage(size: NSSize(width: iconSize, height: iconSize))
+    big.lockFocus()
+    NSGraphicsContext.current?.imageInterpolation = .high
+    icon.draw(in: NSRect(x: 0, y: 0, width: iconSize, height: iconSize),
+              from: NSRect(origin: .zero, size: icon.size), operation: .sourceOver, fraction: iconA)
+    big.unlockFocus()
+    let font = NSFont.systemFont(ofSize: 13)
+    let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor(white: 0, alpha: textA)]
+    let nameSize = (name as NSString).size(withAttributes: attrs)
+    let w = iconSize + gap + nameSize.width + pad * 2, h = max(iconSize, nameSize.height) + pad * 2
+    let out = NSImage(size: NSSize(width: w, height: h))
+    out.lockFocus()
+    big.draw(in: NSRect(x: pad, y: (h - iconSize) / 2, width: iconSize, height: iconSize),
+             from: .zero, operation: .sourceOver, fraction: 1)
+    (name as NSString).draw(at: NSPoint(x: pad + iconSize + gap, y: (h - nameSize.height) / 2), withAttributes: attrs)
+    out.unlockFocus()
+    return out
+}
+
+func tpsDraggedURLs(_ info: NSDraggingInfo) -> [URL] {
+    let pb = info.draggingPasteboard
+    if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+        return urls.filter { $0.isFileURL }
+    }
+    if let names = pb.propertyList(forType: NSPasteboard.PasteboardType("NSFilenamesPboardType")) as? [String] {
+        return names.map { URL(fileURLWithPath: $0) }
+    }
+    return []
+}
+
+// Drag-out carries Finder's own TFENodePBWriterForDrag (imagekit.m provides it), so Finder's Desktop/windows take it
+// as one of their own drags; the hand-written flavors are only the fallback.
+var tpsFinderWriter: ((URL) -> NSPasteboardWriting?)?
+func tpsDragWriter(for url: URL) -> NSPasteboardWriting { tpsFinderWriter?(url) ?? tpsPasteboardItem(for: url) }
+
+// Finder's drag-source masks (sub_10069ee8c): everything inside Finder (its destinations pick move/copy/alias from
+// volume + modifiers), copy|link|generic|move|delete outside (delete = the Dock's Trash; the source then trashes)
+func tpsDragMask(_ context: NSDraggingContext) -> NSDragOperation {
+    context == .withinApplication ? .every : [.copy, .link, .generic, .move, .delete]
+}
+
+// Finder's per-node actions the overlay asks for (imagekit.m): open with double-click semantics (⌘/⌥ included),
+// move to Trash (a drag dropped on the Dock's Trash), spring-load a folder while dragging
+enum TPSNodeAction: Int { case open, trash, spring }
+
+private func tpsSamePath(_ a: URL, _ b: URL) -> Bool { a.standardizedFileURL.path == b.standardizedFileURL.path }
+
+// phases of Finder's drop lifecycle the list drives (imagekit.m maps them onto TDragAndDrop via the browser VC)
+enum TPSDropPhase: Int { case enter, update, perform, exit, end }
+
 // the 3-D cover carousel: per-cover layers (icon + reflection + fog) over a near-black gradient, plus the filename label
 final class TPSCoverFlowView: NSView, NSDraggingSource {
-    var images: [NSImage] = [] { didSet { rebuild() } }
-    var names: [String] = []
+    var images: [NSImage] = [] { didSet { if !reordering { rebuild() } } }
+    @objc var names: [String] = []
     var urls: [URL?] = []
-    var selectedIndex = 0 { didSet { if oldValue != selectedIndex { driveToSelection() } } }
-    private var displayIndex: CGFloat = 0
+    @objc var selectedIndex = 0 { didSet { if oldValue != selectedIndex { selectionChanged(from: oldValue) } } }
+    @objc private(set) var offset: CGFloat = 0                     // scroll position, world units (index·90)
+    private var reordering = false
+    private var layouts: [CoverFlowGeometry.Layout] = []           // each cover's current (animated) slot
     private var bg: CAGradientLayer?
     private var covers: [CALayer] = []
     private var nameLayer: CATextLayer?
@@ -123,17 +224,47 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
         nl.contentsScale = NSScreen.main?.backingScaleFactor ?? 2
         nl.zPosition = 2000
         layer?.addSublayer(nl); nameLayer = nl
+        let gr = CALayer()                  // SL's grip (IKImageFlowView splitterFrame): ImageKit's own art, still shipped
+        gr.name = "splitter"
+        gr.contents = Bundle(path: "/System/Library/Frameworks/Quartz.framework/Frameworks/ImageKit.framework")?
+            .image(forResource: "IKFlowViewSplitter")
+        gr.magnificationFilter = .nearest
+        gr.zPosition = 2000
+        layer?.addSublayer(gr); grip = gr
     }
+    private var grip: CALayer?
 
     override func layout() { super.layout(); bg?.frame = bounds; positionAll() }
+
+    // The item list changed in place (a re-sort, a folder disclosed or closed). SL reloads and animates to the new
+    // selected index: the new list is laid out where the carousel stands, then the selection transition navigates
+    // to the item's new place — next if it moved later, previous if earlier. Covers are reused by URL.
+    func update(images: [NSImage], names: [String], urls: [URL?], selecting new: Int) {
+        let key = { (u: URL?) in u?.standardizedFileURL.path ?? "" }
+        var pool: [String: [CALayer]] = [:]
+        for (i, u) in self.urls.enumerated() where i < covers.count { pool[key(u), default: []].append(covers[i]) }
+        covers = urls.enumerated().map { i, u in
+            if let c = pool[key(u)]?.first { pool[key(u)]?.removeFirst(); return c }
+            let c = makeCover(images[i], side: CoverFlowGeometry.coverSize); layer?.addSublayer(c); return c
+        }
+        pool.values.joined().forEach { $0.removeFromSuperlayer() }
+        self.names = names; self.urls = urls
+        reordering = true; self.images = images; reordering = false
+        let at = min(selectedIndex, max(0, covers.count - 1))
+        flips.removeAll()
+        layouts = covers.indices.map { CoverFlowGeometry.slot($0, selected: at) }
+        positionAll()
+        selectedIndex = max(0, min(new, covers.count - 1))
+    }
 
     private func rebuild() {
         covers.forEach { $0.removeFromSuperlayer() }; covers.removeAll()
         let base = CoverFlowGeometry.coverSize
         for img in images { let c = makeCover(img, side: base); covers.append(c); layer?.addSublayer(c) }
+        snapNextSelection = true          // a new level's selection (set this same turn) lands without a transition
+        DispatchQueue.main.async { [weak self] in self?.snapNextSelection = false }
         if selectedIndex >= images.count { selectedIndex = max(0, images.count - 1) }
-        displayIndex = CGFloat(selectedIndex)   // snap on rebuild (no glide into a fresh folder)
-        positionAll()
+        snap()
     }
 
     // Crop the icon's transparent margins so the content fills the cover edge-to-edge (SL items fill their
@@ -214,23 +345,20 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
     private func positionAll() {
         layer?.sublayerTransform = CATransform3DIdentity   // perspective is per-cover now
         let w = bounds.width
-        let visPerSide = CoverFlowGeometry.visiblePerSide(width: w)
+        let c = CoverFlowGeometry.cover(forPane: bounds.height)
+        let visPerSide = CoverFlowGeometry.visiblePerSide(width: w, cover: c)
         // disable implicit CA animations: we drive position/transform every frame ourselves, so any CA ease on
         // top would smear the glide and override our timing (making every easing feel identical). Drive directly.
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        for (i, cover) in covers.enumerated() {
-            let diff = CGFloat(i) - displayIndex           // the settle (side covers' glide)
-            cover.isHidden = abs(diff) > CGFloat(visPerSide) + 0.5
-            // PLAIN INSTANT STRAIGHTEN: the selected cover is placed by its distance from the SELECTION (selDiff),
-            // so it's flat at centre the instant it's selected — no rotation animation, no blackness, no teleport.
-            // Side covers glide by displayIndex to their new slots (the visible settle).
-            let selDiff = CGFloat(i) - CGFloat(selectedIndex)
-            let isSelected = abs(selDiff) < 0.5
-            let placeDiff = isSelected ? selDiff : diff
-            let p = CoverFlowGeometry.placement(offsetFromCentre: placeDiff, viewSize: bounds.size)
+        for (i, cover) in covers.enumerated() where i < layouts.count {
+            cover.isHidden = abs(CGFloat(i) - offset / CoverFlowGeometry.cellMarginWorld) > CGFloat(visPerSide) + 0.5
+            let p = CoverFlowGeometry.placement(layouts[i], offset: offset, viewSize: bounds.size, cover: c)
             cover.position = p.position; cover.transform = p.transform; cover.zPosition = p.zPosition
-            let t = min(1, abs(p.position.x - w / 2) / max(1, w / 2))
-            cover.sublayers?.first { $0.name == "fog" }?.opacity = isSelected ? 0 : Float(min(1, t * t * 2.0))
+            let t = min(1, abs(p.position.x - w / 2) / max(1, w / 2))     // fogAtLocation: from the animated position
+            cover.sublayers?.first { $0.name == "fog" }?.opacity = Float(min(1, t * t * 2.0))
+        }
+        if let g = grip, let img = g.contents as? NSImage {
+            g.frame = CGRect(x: floor((w - img.size.width) * 0.5), y: 5, width: img.size.width, height: img.size.height)
         }
         if let nl = nameLayer {
             CATransaction.setDisableActions(true)
@@ -241,49 +369,119 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
     }
 
     var onSelect: ((Int) -> Void)?
-    var onActivate: ((Int) -> Void)?
+    var onActivate: ((Int, NSEvent.ModifierFlags) -> Void)?   // double-click: index + the click's modifiers
     private var scrollAccum: CGFloat = 0
 
-    // SL's stopping motion: the carousel glides the offset to the selection over SL's own IKScrollAnimationCurve,
-    // reverse-engineered from sl-imagekit.x86_64 — a cubic Bézier (0.0729, 0.8769) → (0, 0.9975). That's an
-    // extreme ease-out: the bulk of the travel closes almost immediately, then a long soft settle into the stop.
-    // The selected cover is already straight (handled in placement); this curve is the visible "stopping effect".
+    // SL's selection transition: two animations ticked together at 60 Hz by IKAnimationManager's NSTimer (common modes,
+    // no dt compensation — every constant is per tick). scroll = _scrollingAnimationCallback @0xdc818 moves the offset;
+    // flip = IKImageFlowFlipAnimation animates each cover between the old and new selection into its new slot.
+    private struct Flip { let from: CoverFlowGeometry.Layout; let to: CoverFlowGeometry.Layout; var start: CFTimeInterval? }
+    private var flips: [Int: Flip] = [:]
+    private var scrollTarget: CGFloat = 0, scrollSpeed: CGFloat = 0, scrollStart: CFTimeInterval = 0, scrollDist: CGFloat = 0
     private var motionTimer: Timer?
-    private var motionFrom: CGFloat = 0, motionStart = Date()
+    private var snapNextSelection = false
 
-    // Solve SL's IKScrollAnimationCurve x→y: cubic Bézier P0(0,0) P1(0.0729,0.8769) P2(0,0.9975) P3(1,1),
-    // bisecting t for x(t), returning y(t) — like IKTimingFunctionSolve in the binary.
-    private static func slStopCurve(_ x: CGFloat) -> CGFloat {
-        let x1: CGFloat = 0.0729, y1: CGFloat = 0.8769, x2: CGFloat = 0.0, y2: CGFloat = 0.9975
-        var lo: CGFloat = 0, hi: CGFloat = 1
-        for _ in 0..<24 {
-            let t = (lo + hi) / 2, u = 1 - t
-            let cx = 3*u*u*t*x1 + 3*u*t*t*x2 + t*t*t          // x(t), x3=1
-            if cx < x { lo = t } else { hi = t }
+    // IKTimingFunctionSolve = UnitBezier: Newton–Raphson on x(t) (≤8 steps), bisection fallback, then y(t)
+    private static func unitBezier(_ x1: CGFloat, _ y1: CGFloat, _ x2: CGFloat, _ y2: CGFloat, _ x: CGFloat) -> CGFloat {
+        let cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx
+        let cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by
+        let sampleX = { (t: CGFloat) in ((ax * t + bx) * t + cx) * t }
+        var t = x
+        for _ in 0..<8 {
+            let err = sampleX(t) - x
+            if abs(err) < 1e-6 { return ((ay * t + by) * t + cy) * t }
+            let slope = (3 * ax * t + 2 * bx) * t + cx
+            if abs(slope) < 1e-6 { break }
+            t -= err / slope
         }
-        let t = (lo + hi) / 2, u = 1 - t
-        return 3*u*u*t*y1 + 3*u*t*t*y2 + t*t*t                // y(t), y0=0, y3=1
+        var lo: CGFloat = 0, hi: CGFloat = 1
+        t = min(1, max(0, x))
+        while hi - lo > 1e-7 {
+            let v = sampleX(t)
+            if abs(v - x) < 1e-6 { break }
+            if x > v { lo = t } else { hi = t }
+            t = (lo + hi) / 2
+        }
+        return ((ay * t + by) * t + cy) * t
     }
 
-    private func driveToSelection() {
-        motionTimer?.invalidate()
-        motionFrom = displayIndex
-        motionStart = Date()
-        let dur: TimeInterval = 0.45                       // the bezier settle (SL's measured step duration)
-        motionTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] t in
-            guard let s = self else { t.invalidate(); return }
-            let target = CGFloat(s.selectedIndex)
-            let el = Date().timeIntervalSince(s.motionStart)
-            if el >= dur {
-                s.displayIndex = target
-                s.motionTimer?.invalidate(); s.motionTimer = nil
-                s.positionAll()
-                return
+    // IKFlipRotationAnimationTab {a, b, p1, p2}: (t/a)^p1 up to b by time a, then a steep ^p2 ease-out to 1
+    private static func flipRotation(_ t: CGFloat) -> CGFloat {
+        let a: CGFloat = 0.057789, b: CGFloat = 0.48995, p1: CGFloat = 1.55779, p2: CGFloat = 20
+        if t >= 1 { return 1 }
+        if t < a { return b * pow(t / a, p1) }
+        return b + (1 - b) * (1 - pow(1 - (t - a) / (1 - a), p2))
+    }
+
+    private func snap() {
+        motionTimer?.invalidate(); motionTimer = nil
+        flips.removeAll()
+        layouts = (0..<covers.count).map { CoverFlowGeometry.slot($0, selected: selectedIndex) }
+        offset = CGFloat(selectedIndex) * CoverFlowGeometry.cellMarginWorld
+        scrollTarget = offset; scrollSpeed = 0
+        positionAll()
+    }
+
+    // -[IKImageFlowView setSelectedIndex:] @0xd0366
+    private func selectionChanged(from old: Int) {
+        guard !snapNextSelection, !covers.isEmpty, layouts.count == covers.count else { snap(); return }
+        let new = selectedIndex
+        scrollTarget = CGFloat(new) * CoverFlowGeometry.cellMarginWorld   // scrollSpeed deliberately carries over
+        scrollStart = CACurrentMediaTime()
+        scrollDist = abs(scrollTarget - offset)
+        let lo = min(old, new), hi = max(old, new), n = hi - lo + 1
+        let first = max(0, lo), last = min(covers.count - 1, hi)
+        if first <= last {
+            for i in first...last {
+                let to = CoverFlowGeometry.slot(i, selected: new)
+                if n > 100 && i >= lo + 50 && i < hi - 49 { flips[i] = nil; layouts[i] = to; continue }   // SL flips 50 at each end
+                flips[i] = Flip(from: layouts[i], to: to, start: nil)
             }
-            let ease = TPSCoverFlowView.slStopCurve(CGFloat(el / dur))   // SL's own curve, the settle
-            s.displayIndex = s.motionFrom + (target - s.motionFrom) * ease
-            s.positionAll()
         }
+        if motionTimer == nil {
+            let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.tick() }
+            RunLoop.main.add(t, forMode: .common)                  // keeps ticking during tracking, as SL's does
+            motionTimer = t
+        }
+    }
+
+    private func tick() {
+        let now = CACurrentMediaTime()
+        let scrolling = stepScroll(now)
+        for (i, f) in flips where i < layouts.count {
+            if f.start == nil { flips[i]?.start = now }            // an IKAnimationGroup clocks from its first tick
+            let t = min(1, CGFloat(now - (f.start ?? now)) / 1.0)  // IKAnimationDurationKey 1.0; velocity curve 1 = linear
+            let p = Self.unitBezier(0.198492, 0.595477, 0, 0.997487, t)   // IKFlipPositionAnimationTab → x, z
+            let r = Self.flipRotation(t)                                  // → rotation
+            layouts[i] = .init(x: f.from.x + (f.to.x - f.from.x) * p, z: f.from.z + (f.to.z - f.from.z) * p,
+                               rot: f.from.rot + (f.to.rot - f.from.rot) * r)
+            if t >= 1 { flips[i] = nil }
+        }
+        positionAll()
+        if !scrolling && flips.isEmpty { motionTimer?.invalidate(); motionTimer = nil }
+    }
+
+    // _scrollingAnimationCallback, constants verbatim (world units per tick)
+    private func stepScroll(_ now: CFTimeInterval) -> Bool {
+        if offset == scrollTarget { return false }               // → stopScrollingAnimation
+        var diff = abs(offset - scrollTarget)
+        if diff > 25000 {                                        // teleport to the edge of the 25000 zone
+            offset = scrollTarget + (offset > scrollTarget ? 25000 : -25000)
+            scrollDist = 25000; diff = 25000
+        }
+        scrollSpeed = min(scrollSpeed + 100, 750)
+        if diff <= 6000 {
+            let quad = min((diff / 6000) * (diff / 6000) * 750, diff)    // IKAccelerateTime(x) = x²
+            scrollSpeed = max(min(100, diff * 0.1), min(scrollSpeed, quad))
+        }
+        let el = now - scrollStart
+        if el > 0 {                                              // IKScrollAnimationCurve as a minimum-progress schedule
+            let shave = el >= 2 ? 0 : (1 - Self.unitBezier(0.072864, 0.876884, 0, 0.997487, CGFloat(el) * 0.5)) * scrollDist
+            if diff > shave { scrollSpeed = max(diff - shave, scrollSpeed) }
+        }
+        if scrollSpeed >= diff { offset = scrollTarget }         // lands exactly (speed never exceeds diff)
+        else { offset += scrollTarget > offset ? scrollSpeed : -scrollSpeed }
+        return true
     }
 
     override var acceptsFirstResponder: Bool { false }   // keep the list focused (blue selection)
@@ -307,14 +505,28 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
 
     private var dragDown: NSEvent?           // mouse-down that may turn into dragging the clicked cover out
 
-    override func mouseDown(with e: NSEvent) {
-        guard !covers.isEmpty else { return }
+    private func coverIndex(at e: NSEvent) -> Int {
         let p = convert(e.locationInWindow, from: nil)
         var best = selectedIndex, bestDx = CGFloat.greatestFiniteMagnitude
         for (i, c) in covers.enumerated() { let dx = abs(c.position.x - p.x); if dx < bestDx { bestDx = dx; best = i } }
-        if e.clickCount >= 2 { dragDown = nil; selectedIndex = best; onSelect?(best); onActivate?(best); return }
+        return best
+    }
+
+    override func mouseDown(with e: NSEvent) {
+        guard !covers.isEmpty else { return }
+        let best = coverIndex(at: e)
+        if e.clickCount >= 2 { dragDown = nil; selectedIndex = best; onSelect?(best); onActivate?(best, e.modifierFlags); return }
         if best != selectedIndex { selectedIndex = best; onSelect?(best) }
         dragDown = e
+    }
+
+    // right-click selects the cover (SL 10.6 did), then shows Finder's own context menu; Bool = folder background
+    var onContextMenu: ((NSEvent, Bool) -> NSMenu?)?
+    override func menu(for e: NSEvent) -> NSMenu? {
+        guard !covers.isEmpty else { return onContextMenu?(e, true) }
+        let i = coverIndex(at: e)
+        if i != selectedIndex { selectedIndex = i; onSelect?(i) }
+        return onContextMenu?(e, false)
     }
 
     override func mouseDragged(with e: NSEvent) {
@@ -325,8 +537,7 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
         let i = selectedIndex
         guard i >= 0, i < images.count, i < urls.count, let url = urls[i] else { return }
         draggedURL = url
-        // the full Finder flavor set (a bare NSURL only writes public.file-url, which Finder windows won't move)
-        let item = NSDraggingItem(pasteboardWriter: tpsPasteboardItem(for: url))
+        let item = NSDraggingItem(pasteboardWriter: tpsDragWriter(for: url))
         let ghost = tpsDragGhost(url: url, name: i < names.count ? names[i] : url.lastPathComponent, iconSize: 96)
         item.setDraggingFrame(NSRect(x: p.x - ghost.size.width / 2, y: p.y - ghost.size.height / 2,
                                      width: ghost.size.width, height: ghost.size.height), contents: ghost)
@@ -336,22 +547,33 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
     override func mouseUp(with e: NSEvent) { dragDown = nil }
 
     func draggingSession(_ s: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        // offer .move only for a same-volume drag so AppKit doesn't badge it with the green ⊕ (SL shows none)
-        if let u = draggedURL, tpsDropIsMove([u], into: currentFolderURL ?? u.deletingLastPathComponent(), modifiers: []) { return .move }
-        return [.copy, .move, .link, .generic]   // no .delete
+        tpsDragMask(context)
     }
+    // exactly .delete = dropped on the Dock's Trash, which leaves the trashing to the source (Finder does the same)
     func draggingSession(_ s: NSDraggingSession, endedAt p: NSPoint, operation op: NSDragOperation) {
+        if op == .delete, let u = draggedURL { onTrash?([u]) }
+        draggedURL = nil
         onDraggedOut?()
     }
     var onDraggedOut: (() -> Void)?
+    var onTrash: (([URL]) -> Void)?
     private var draggedURL: URL?
     var currentFolderURL: URL?
+
+    // force click / three-finger tap ("Look up"): Quick Look the cover under the pointer, like Finder's icons
+    var onQuickLook: (() -> Void)?
+    override func quickLook(with e: NSEvent) {
+        guard !covers.isEmpty else { return }
+        let i = coverIndex(at: e)
+        if i != selectedIndex { selectedIndex = i; onSelect?(i) }
+        onQuickLook?()
+    }
 
     override func keyDown(with e: NSEvent) {
         switch e.keyCode {
         case 123: step(-1)
         case 124: step(1)
-        case 36, 76: onActivate?(selectedIndex)
+        case 36, 76: onActivate?(selectedIndex, e.modifierFlags)
         default: super.keyDown(with: e)
         }
     }
@@ -368,7 +590,7 @@ final class TPSScrubberView: NSView {
         return NSRect(x: flow.minX + inset, y: flow.minY + 16, width: max(0, flow.width - 2 * inset), height: barHeight)
     }
 
-    var value: CGFloat = 0 { didSet { value = min(1, max(0, value)); if value != oldValue { needsDisplay = true } } }
+    @objc var value: CGFloat = 0 { didSet { value = min(1, max(0, value)); if value != oldValue { needsDisplay = true } } }
     var itemCount = 0 { didSet { if itemCount != oldValue { needsDisplay = true } } }
     var visiblePerSide = 3                  // the flow's covers per side; sets the track-click page size
     var onScrub: ((CGFloat) -> Void)?       // knob drag / track page / ⌥-click
@@ -641,64 +863,93 @@ final class TPSDisclosureButton: NSButton {
     }
 }
 
-// SL's Aqua column header: a glossy blue header (blue gradient + white sheen), thin separators, a dark sort arrow
-// on the sorted column. Set as the outline's headerView; click a column to sort by it (toggles direction).
+// SL's list-header art: 10.6 CoreUI ArtFile.bin pieces (finder-recon/re/artfile_dump.py) in TenPointSix.bundle.
+// Cells 29×17 Generic RGB: 1px left edge | 27 fill | 1px right edge. Arrows 19×17: black + alpha, right-aligned.
+private let tpsBundle = Bundle(path: ProcessInfo.processInfo.environment["TPS_BUNDLE"] ?? "/private/var/ammonia/core/tweaks/TenPointSix.bundle")
+private var tpsArtCache: [String: NSImage?] = [:]
+private func tpsHeaderArt(_ piece: String, x: Int, w: Int) -> NSImage? {
+    let key = "\(piece)@\(x)"
+    if let hit = tpsArtCache[key] { return hit }
+    let data = tpsBundle?.url(forResource: "listheader-\(piece)", withExtension: "png").flatMap { try? Data(contentsOf: $0) }
+    let img = data.flatMap { NSBitmapImageRep(data: $0)?.cgImage?.cropping(to: CGRect(x: x, y: 0, width: w, height: 17)) }
+        .map { NSImage(cgImage: $0, size: NSSize(width: w, height: 17)) }
+    tpsArtCache[key] = img
+    return img
+}
+
+// one SL header cell: the piece's fill, then its own right edge (SL draws no left edges). The sorted cell's arrow is
+// composited over the drawn fill like CoreUI does (the ArtFile's pre-baked arrow cells come out lighter than SL).
+private func tpsDrawHeaderCell(_ r: NSRect, _ piece: String, arrow: String? = nil) {
+    NSGraphicsContext.current?.imageInterpolation = .none
+    func blit(_ img: NSImage?, _ x: CGFloat, _ w: CGFloat) {
+        img?.draw(in: NSRect(x: x, y: r.minY, width: w, height: 17), from: .zero, operation: .sourceOver, fraction: 1,
+                  respectFlipped: true, hints: nil)
+    }
+    blit(tpsHeaderArt(piece, x: 14, w: 1), r.minX, r.width - 1)
+    blit(tpsHeaderArt(piece, x: 28, w: 1), r.maxX - 1, 1)
+    if let a = arrow { blit(tpsHeaderArt(a, x: 0, w: 19), r.maxX - 19, 19) }
+}
+
+// SL's column header: only the sorted column is blue (with its ▲/▼), the rest clear; a pressed column darkens.
+// Click sorts by the column (again toggles direction); column edges still resize natively.
 final class TPSHeaderView: NSTableHeaderView {
     var sortColumn = "name", sortAscending = true
     var onSort: ((String, Bool) -> Void)?
-    private func aquaHeaderColor(_ y: CGFloat, _ h: CGFloat) -> NSColor {
-        let t = h > 0 ? y / h : 0
-        func c(_ r: Int, _ g: Int, _ b: Int) -> NSColor { NSColor(srgbRed: CGFloat(r)/255, green: CGFloat(g)/255, blue: CGFloat(b)/255, alpha: 1) }
-        if t < 0.16 { return c(0xBE, 0xD9, 0xF2) }
-        if t < 0.32 { return c(0xA4, 0xCB, 0xEF) }
-        if t < 0.48 { return c(0x90, 0xC2, 0xF0) }
-        if t < 0.64 { return c(0xB7, 0xE0, 0xFF) }
-        if t < 0.80 { return c(0x9C, 0xE0, 0xF2) }
-        return c(0x87, 0xC5, 0xE8)
-    }
+    // SL's header is 17 px (the art's height); AppKit sizes it to 28 through setFrameSize:, not the frame setter
+    override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(NSSize(width: newSize.width, height: 17)) }
+    // titles sit on their column's row text (SL): left inset, right inset for Size
+    static let titleInset: [String: CGFloat] = ["name": 49, "mod": 13, "size": 11, "kind": 13]
+    private var pressed = -1 { didSet { if pressed != oldValue { needsDisplay = true; displayIfNeeded() } } }
+
     override func draw(_ dirtyRect: NSRect) {
-        let h = bounds.height
-        for i in 0..<Int(ceil(h)) {
-            aquaHeaderColor(CGFloat(i), h).setFill()
-            NSRect(x: 0, y: CGFloat(i), width: bounds.width, height: 1).fill()
+        guard let t = tableView, tpsHeaderArt("clear", x: 14, w: 1) != nil else { return super.draw(dirtyRect) }
+        let font = NSFont.systemFont(ofSize: 11)
+        var end: CGFloat = 0
+        for (i, c) in t.tableColumns.enumerated() {
+            let r = headerRect(ofColumn: i), id = c.identifier.rawValue, sorted = id == sortColumn
+            let piece = (sorted ? "blue" : "clear") + (i == pressed ? "-pressed" : "")
+            tpsDrawHeaderCell(r, piece, arrow: sorted ? "arrow-" + piece + (sortAscending ? "-selectup" : "-selectdown") : nil)
+            let para = NSMutableParagraphStyle()
+            para.alignment = id == "size" ? .right : .left
+            para.lineBreakMode = .byTruncatingTail
+            let inset = Self.titleInset[id] ?? 6, lead = id == "size" ? 2 : inset
+            let tr = NSRect(x: r.minX + lead, y: 11.5 - font.ascender, width: r.width - inset - 2 - (sorted ? 14 : 0),
+                            height: ceil(font.ascender - font.descender))
+            (c.title as NSString).draw(in: tr, withAttributes: [.font: font, .foregroundColor: NSColor.black, .paragraphStyle: para])
+            end = r.maxX
         }
-        NSColor(white: 1, alpha: 0.55).setFill()
-        let titleFont = NSFont.systemFont(ofSize: 11, weight: .regular)
-        var x: CGFloat = 0
-        for c in tableView?.tableColumns ?? [] {
-            let colw = c.width
-            NSRect(x: x, y: 2, width: 1, height: h - 4).fill()
-            let title = c.title
-            let attrs: [NSAttributedString.Key: Any] = [.font: titleFont, .foregroundColor: NSColor(white: 0.10, alpha: 1)]
-            let ts = (title as NSString).size(withAttributes: attrs)
-            (title as NSString).draw(at: NSPoint(x: x + (colw - ts.width) / 2, y: (h - ts.height) / 2 - 1), withAttributes: attrs)
-            if c.identifier.rawValue == sortColumn {
-                let aw: CGFloat = 9, ah: CGFloat = 6, ax = x + colw - aw - 6, ay = (h - ah) / 2
-                let p = NSBezierPath()
-                if sortAscending { p.move(to: NSPoint(x: ax, y: ay + ah)); p.line(to: NSPoint(x: ax + aw / 2, y: ay)); p.line(to: NSPoint(x: ax + aw, y: ay + ah)) }
-                else { p.move(to: NSPoint(x: ax, y: ay)); p.line(to: NSPoint(x: ax + aw / 2, y: ay + ah)); p.line(to: NSPoint(x: ax + aw, y: ay)) }
-                p.close()
-                NSColor(white: 0.10, alpha: 1).setFill(); p.fill()
-            }
-            x += colw
+        if end < bounds.maxX {
+            tpsDrawHeaderCell(NSRect(x: end, y: 0, width: bounds.maxX - end, height: bounds.height), "clear")
         }
-        NSColor(white: 0.60, alpha: 1).setFill(); NSRect(x: 0, y: h - 1, width: bounds.width, height: 1).fill()
     }
+
     override func mouseDown(with e: NSEvent) {
-        let p = convert(e.locationInWindow, from: nil)
-        var x: CGFloat = 0
-        for c in tableView?.tableColumns ?? [] {
-            if p.x >= x, p.x < x + c.width {
-                if sortColumn == c.identifier.rawValue { sortAscending.toggle() }
-                else { sortColumn = c.identifier.rawValue; sortAscending = true }
-                needsDisplay = true
-                onSort?(sortColumn, sortAscending)
-                return
-            }
-            x += c.width
+        let p = convert(e.locationInWindow, from: nil), col = column(at: p)
+        guard let t = tableView, col >= 0, abs(headerRect(ofColumn: col).maxX - p.x) > 3,
+              col == 0 || abs(headerRect(ofColumn: col - 1).maxX - p.x) > 3 else { return super.mouseDown(with: e) }
+        pressed = col
+        while let ev = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            pressed = headerRect(ofColumn: col).contains(convert(ev.locationInWindow, from: nil)) ? col : -1
+            if ev.type == .leftMouseUp { break }
         }
-        super.mouseDown(with: e)
+        guard pressed == col else { return }
+        pressed = -1
+        let id = t.tableColumns[col].identifier.rawValue
+        if id == sortColumn { sortAscending.toggle() } else { sortColumn = id; sortAscending = true }
+        needsDisplay = true
+        onSort?(sortColumn, sortAscending)
     }
+}
+
+// the corner over the vertical scroller: a blank SL header cell
+final class TPSHeaderCorner: NSView {
+    override func draw(_ dirtyRect: NSRect) { tpsDrawHeaderCell(bounds, "clear") }
+}
+
+// SL's scroll bars are always there: an overlay-incompatible scroller keeps this scroll view legacy whatever
+// System Settings ▸ Appearance ▸ Show scroll bars says (the global setting itself is left alone)
+final class TPSLegacyScroller: NSScroller {
+    override class var isCompatibleWithOverlayScrollers: Bool { false }
 }
 
 final class TPSOutline: NSOutlineView {
@@ -708,10 +959,79 @@ final class TPSOutline: NSOutlineView {
     // click expands, with the little rotation). The outline is the focused view, so forward ←/→ to the carousel's
     // step instead of letting them disclose; everything else goes through.
     var onArrowKey: ((Int) -> Void)?
+    var onTab: ((Int) -> Void)?              // Finder: Tab / ⇧Tab = next / previous item alphabetically
+    // Finder's view keys that aren't menu equivalents, sent as Finder's own commands (the container hands them on)
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 123 { onArrowKey?(-1); return }
-        if event.keyCode == 124 { onArrowKey?(1); return }
-        super.keyDown(with: event)
+        let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        func finder(_ sel: String) { NSApp.sendAction(Selector((sel)), to: nil, from: self) }
+        switch event.keyCode {
+        case 123: onArrowKey?(-1)
+        case 124: onArrowKey?(1)
+        case 49 where mods.isEmpty: finder("cmdQuickLook:")
+        case 49 where mods == .option: finder("cmdSlideshow:")       // full-screen Quick Look
+        case 36 where mods.isEmpty, 76 where mods.isEmpty: finder("cmdRename:")
+        case 48 where mods.isEmpty: onTab?(1)
+        case 48 where mods == .shift: onTab?(-1)
+        default: super.keyDown(with: event)
+        }
+    }
+    // ⌥⌘A clears the list; Finder's own would clear its hidden gallery, which then mirrors back as "select first"
+    @objc func cmdDeselectAll(_ sender: Any?) { deselectAll(sender) }
+
+    // right-click selects the row (SL 10.6 did; no Lion-style focus ring), empty space = the folder; Finder's menu
+    var onContextMenu: ((NSEvent, Bool) -> NSMenu?)?
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let r = row(at: convert(event.locationInWindow, from: nil))
+        if r < 0 { deselectAll(nil) }
+        else if !selectedRowIndexes.contains(r) { selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false) }
+        return onContextMenu?(event, r < 0)
+    }
+
+    // where a row's name text sits (Finder: clicking / force clicking the NAME edits it, the icon doesn't)
+    func nameTextRect(row r: Int) -> NSRect {
+        let col = column(withIdentifier: NSUserInterfaceItemIdentifier("name"))
+        guard r >= 0, col >= 0, let tf = (view(atColumn: col, row: r, makeIfNecessary: false) as? NSTableCellView)?.textField
+        else { return .zero }
+        var f = tf.convert(tf.bounds, to: self)
+        f.size.width = min(f.width, tf.attributedStringValue.size().width + 6)
+        return f
+    }
+
+    // Finder's slow click: click the name of the already-selected item, pause → rename. A second click, a drag or a
+    // selection change cancels it.
+    private var renameTimer: Timer?
+    func cancelPendingRename() { renameTimer?.invalidate(); renameTimer = nil }
+    override func mouseDown(with e: NSEvent) {
+        cancelPendingRename()
+        let p = convert(e.locationInWindow, from: nil), r = row(at: p)
+        let slow = r >= 0 && e.clickCount == 1 && selectedRowIndexes == IndexSet(integer: r)
+            && e.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty && nameTextRect(row: r).contains(p)
+        super.mouseDown(with: e)                 // tracks the click through mouse-up (or into a drag)
+        guard slow else { return }
+        renameTimer = Timer.scheduledTimer(withTimeInterval: NSEvent.doubleClickInterval, repeats: false) { [weak self] _ in
+            guard let self, NSEvent.pressedMouseButtons == 0, self.selectedRowIndexes == IndexSet(integer: r),
+                  self.window?.firstResponder === self else { return }
+            NSApp.sendAction(Selector(("cmdRename:")), to: nil, from: self)
+        }
+    }
+
+    // force click / three-finger tap ("Look up"): the name → rename it, the rest of the row → Quick Look (Finder)
+    override func quickLook(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil), r = row(at: p)
+        guard r >= 0 else { return }
+        cancelPendingRename()
+        let onName = nameTextRect(row: r).contains(p)
+        if onName || !selectedRowIndexes.contains(r) { selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false) }
+        NSApp.sendAction(Selector((onName ? "cmdRename:" : "cmdQuickLook:")), to: nil, from: self)
+    }
+
+    var onSpring: ((URL) -> Void)?           // spring-loading: hovering (or force clicking) a folder row mid-drag
+
+    // Finder's drop lifecycle (TDragAndDrop) rides AppKit's: begin on enter, end on exit/end; validate/accept in the list
+    var onDrop: ((TPSDropPhase, NSDraggingInfo, URL?) -> UInt)?
+    override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation {
+        _ = onDrop?(.enter, s, nil)          // before super: super validates, which needs the drop begun
+        return super.draggingEntered(s)
     }
     // disclosure triangles get DARKER while pressed (SL: a darker slate, not just rotation). The outline sets this
     // on mouseDown/up on the button; the button reads it in draw.
@@ -734,8 +1054,12 @@ final class TPSOutline: NSOutlineView {
             }
         }
     }
-    override func draggingExited(_ s: NSDraggingInfo?) { dropRow = -1; super.draggingExited(s) }
-    override func draggingEnded(_ s: NSDraggingInfo) { dropRow = -1; super.draggingEnded(s) }
+    override func draggingExited(_ s: NSDraggingInfo?) {
+        dropRow = -1; super.draggingExited(s)
+        if let s { _ = onDrop?(.exit, s, nil) }
+    }
+    // no super: NSOutlineView doesn't implement draggingEnded: (calling it threw mid-drag)
+    override func draggingEnded(_ s: NSDraggingInfo) { dropRow = -1; _ = onDrop?(.end, s, nil) }
     override func concludeDragOperation(_ s: NSDraggingInfo?) { dropRow = -1; super.concludeDragOperation(s) }
     override func drawBackground(inClipRect clipRect: NSRect) {
         // stripes first, then the SL drop-target highlight over its row
@@ -798,12 +1122,61 @@ final class TPSOutline: NSOutlineView {
     }
 }
 
+// Spring-loaded folders: AppKit times the hover (the user's spring-loading delay; force click springs at once), Finder
+// springs the folder its own way (springNode: — this window navigates in, ⌘ spawns a window, springs back on exit).
+extension TPSOutline: NSSpringLoadingDestination {
+    private func springFolder(_ info: NSDraggingInfo) -> URL? {
+        let r = row(at: convert(info.draggingLocation, from: nil))
+        guard r >= 0, let n = item(atRow: r) as? TPSNode, n.isFolder else { return nil }
+        return n.url
+    }
+    func springLoadingEntered(_ info: NSDraggingInfo) -> NSSpringLoadingOptions { springFolder(info) != nil ? .enabled : .disabled }
+    func springLoadingUpdated(_ info: NSDraggingInfo) -> NSSpringLoadingOptions { springFolder(info) != nil ? .enabled : .disabled }
+    func springLoadingActivated(_ activated: Bool, draggingInfo info: NSDraggingInfo) {
+        if activated, let u = springFolder(info) { onSpring?(u) }
+    }
+    func springLoadingHighlightChanged(_ info: NSDraggingInfo) {}
+}
+
+// SL's list-view rename field: a white box with a thin black frame hugging the name, growing as you type, basename
+// pre-selected. Only the field is ours; Finder performs the rename (imagekit.m → titleOfNode:didChangeTo:renameOp:).
+final class TPSRenameField: NSTextField, NSTextFieldDelegate {
+    var onEnd: ((String?, Bool) -> Void)?    // (name, or nil = cancelled (Esc); ended by a key, not by clicking away)
+    var maxWidth: CGFloat = 400
+    private var ended = false
+
+    init(text: String, font: NSFont) {
+        super.init(frame: .zero)
+        stringValue = text; self.font = font; textColor = .black
+        isBordered = false; isBezeled = false; drawsBackground = true; backgroundColor = .white
+        focusRingType = .none; usesSingleLineMode = true; cell?.isScrollable = true; cell?.wraps = false
+        wantsLayer = true; layer?.borderWidth = 1; layer?.borderColor = NSColor.black.cgColor
+        delegate = self
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func fitWidth() {
+        let w = ((stringValue as NSString).size(withAttributes: [.font: font ?? .systemFont(ofSize: 11)]).width + 9).rounded(.up)
+        frame.size.width = min(maxWidth, max(24, w))
+    }
+    func controlTextDidChange(_ n: Notification) { fitWidth() }
+    func control(_ c: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        switch sel {
+        case #selector(cancelOperation(_:)): end(nil, byKey: true); return true
+        case #selector(insertNewline(_:)), #selector(insertTab(_:)), #selector(insertBacktab(_:)):
+            end(stringValue, byKey: true); return true
+        default: return false
+        }
+    }
+    func controlTextDidEndEditing(_ n: Notification) { end(stringValue, byKey: false) }   // focus lost commits, like Finder
+    private func end(_ s: String?, byKey: Bool) { guard !ended else { return }; ended = true; onEnd?(s, byKey) }
+}
+
 // the expandable outline file list below the carousel (lazy-loads a folder's children on first expand)
 final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate {
-    private(set) var roots: [TPSNode] = []
+    private(set) var roots: [TPSNode] = [] { didSet { selectionGeneration += 1 } }
     var showHidden = false
     var onSelectionChanged: (() -> Void)?
-    var onActivate: ((TPSNode) -> Void)?
     private let outline = TPSOutline()
     private let scroll = NSScrollView()
     private var suppress = false
@@ -814,6 +1187,20 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
     var onArrowKey: ((Int) -> Void)? {
         get { outline.onArrowKey } set { outline.onArrowKey = newValue }
     }
+    var onContextMenu: ((NSEvent, Bool) -> NSMenu?)? {
+        get { outline.onContextMenu } set { outline.onContextMenu = newValue }
+    }
+    var onDrop: ((TPSDropPhase, NSDraggingInfo, URL?) -> UInt)? {
+        get { outline.onDrop } set { outline.onDrop = newValue }
+    }
+    var onSpring: ((URL) -> Void)? {
+        get { outline.onSpring } set { outline.onSpring = newValue }
+    }
+
+    // What Finder reads as "the selection" (imagekit.m hooks the gallery's selection getters): every selected row,
+    // nested ones too. The generation lets imagekit.m cache the Finder nodes until the selection changes.
+    private(set) var selectionGeneration = 0
+    func selectedURLs() -> [URL] { outline.selectedRowIndexes.compactMap { (outline.item(atRow: $0) as? TPSNode)?.url } }
 
     override init(frame: NSRect) { super.init(frame: frame); build() }
     required init?(coder: NSCoder) { fatalError() }
@@ -834,6 +1221,7 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
     private func build() {
         scroll.frame = bounds
         scroll.autoresizingMask = [.width, .height]
+        scroll.verticalScroller = TPSLegacyScroller()
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = false
         scroll.scrollerStyle = .legacy
@@ -849,8 +1237,9 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
         outline.allowsMultipleSelection = true
         outline.target = self
         outline.doubleAction = #selector(doubleClicked)
-        outline.setDraggingSourceOperationMask(.move, forLocal: true)          // same-volume drags: no green ⊕
-        outline.setDraggingSourceOperationMask([.copy, .move, .link, .generic], forLocal: false)   // no .delete
+        outline.onTab = { [weak self] d in self?.selectAlphabetical(d) }
+        outline.setDraggingSourceOperationMask(tpsDragMask(.withinApplication), forLocal: true)    // Finder's masks
+        outline.setDraggingSourceOperationMask(tpsDragMask(.outsideApplication), forLocal: false)
         outline.registerForDraggedTypes([.fileURL, .URL, NSPasteboard.PasteboardType("NSFilenamesPboardType")])
         let name = col("name", "Name", 260)
         outline.addTableColumn(name)
@@ -858,13 +1247,154 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
         outline.addTableColumn(col("size", "Size", 80))
         outline.addTableColumn(col("kind", "Kind", 120))
         outline.outlineTableColumn = name
+        let header = TPSHeaderView()
+        header.sortColumn = "name"; header.sortAscending = true
+        header.onSort = { [weak self] col, asc in self?.sortBy(col, ascending: asc) }
+        outline.headerView = header
+        outline.cornerView = TPSHeaderCorner(frame: NSRect(x: 0, y: 0, width: 15, height: 17))
         scroll.documentView = outline
         addSubview(scroll)
     }
 
+    // Sort state: which column + direction the list is ordered by. SL Finder sorts folders inline by the column too
+    // (Cover Flow doesn't group folders-first for these columns).
+    private var sortColumn = "name"
+    private var sortAscending = true
+
+    // comparator for one column, SL's per-column ordering (folders sort with files, by the raw value)
+    private func itemComparator(_ col: String, _ asc: Bool) -> (TPSItem, TPSItem) -> Bool {
+        return { a, b in
+            let r: ComparisonResult
+            switch col {
+            case "mod":  r = (a.modDate ?? .distantPast).compare(b.modDate ?? .distantPast)
+            case "size": r = a.sizeBytes < b.sizeBytes ? .orderedAscending : (a.sizeBytes > b.sizeBytes ? .orderedDescending : .orderedSame)
+            case "kind": r = a.kind.localizedStandardCompare(b.kind)
+            default:     r = a.name.localizedStandardCompare(b.name)      // "name"
+            }
+            if r == .orderedSame { return a.name.localizedStandardCompare(b.name) == .orderedAscending }   // stable tiebreak by name
+            return asc ? (r == .orderedAscending) : (r == .orderedDescending)
+        }
+    }
+
+    private func sorted(_ items: [TPSItem]) -> [TPSItem] { items.sorted(by: itemComparator(sortColumn, sortAscending)) }
+
+    // re-sort roots (and any already-loaded nested children) by the column. The same items stay selected and the
+    // list keeps its scroll position (SL); the container then re-orders the carousel + scrubber (onSorted).
+    var onSorted: (() -> Void)?
+    func sortBy(_ col: String, ascending: Bool) {
+        sortColumn = col; sortAscending = ascending
+        let picked = outline.selectedRowIndexes.compactMap { outline.item(atRow: $0) as? TPSNode }, caret = caretNode()
+        suppress = true
+        if arrangeBy != "none" { rebuildArranged() } else {
+            let cmp = itemComparator(col, ascending)
+            func resort(_ nodes: [TPSNode]) -> [TPSNode] {
+                nodes.sorted { cmp($0.item, $1.item) }.map { n in n.children = n.children.map(resort); return n }
+            }
+            roots = resort(roots)
+            outline.reloadData()
+        }
+        // reselect by item (reloadData kept the old row numbers); the caret goes last so it stays selectedRow
+        let rows = IndexSet(picked.filter { $0 !== caret }.map { outline.row(forItem: $0) }.filter { $0 >= 0 })
+        outline.selectRowIndexes(rows, byExtendingSelection: false)
+        if let c = caret, case let r = outline.row(forItem: c), r >= 0 {
+            outline.selectRowIndexes(IndexSet(integer: r), byExtendingSelection: true)
+        }
+        suppress = false
+        onSorted?()
+    }
+
+    // Arrange By state: "none" = flat sorted list; otherwise group the roots into labelled section-header rows.
+    // SL's View → Arrange By options in Cover Flow: None, Name, Date Modified, Date Created, Size, Kind, Label.
+    private(set) var arrangeBy = "none"
+    private var flatItems: [TPSItem] = []      // the ungrouped listing (kept so re-arranging doesn't re-stat)
+
     func setRoots(_ items: [TPSItem]) {
-        roots = items.map { TPSNode($0, parent: nil) }
+        flatItems = items
+        rebuildArranged()
+    }
+
+    // group `items` into section nodes by the arrange key, each section headed by a bold labelled row.
+    private func rebuildArranged() {
+        if arrangeBy == "none" {
+            roots = sorted(flatItems).map { TPSNode($0, parent: nil) }
+        } else {
+            let groups = groupItems(flatItems, by: arrangeBy)
+            var out: [TPSNode] = []
+            for g in groups {
+                let header = TPSNode(TPSItem(icon: NSImage(), name: g.title, modified: "", size: "", kind: "", url: nil, isDir: false), parent: nil)
+                header.isSection = true
+                out.append(header)
+                out.append(contentsOf: g.nodes)
+            }
+            roots = out
+        }
         outline.reloadData()
+    }
+
+    func setArrangeBy(_ key: String) {
+        arrangeBy = key
+        rebuildArranged()
+    }
+
+    // one arrange group: a title + its member nodes (ordered within by the current sort)
+    private func groupItems(_ items: [TPSItem], by key: String) -> [(title: String, nodes: [TPSNode])] {
+        let cmp = itemComparator(sortColumn, sortAscending)
+        func section(_ title: String, _ members: [TPSItem]) -> (String, [TPSNode]) {
+            let sorted = members.sorted { cmp($0, $1) }
+            return (title, sorted.map { TPSNode($0, parent: nil) })
+        }
+        switch key {
+        case "kind":
+            // SL groups by broad Kind buckets: Folders, then per-type (Documents, Images, Aliases, ...)
+            var folders: [TPSItem] = [], byKind: [String: [TPSItem]] = [:], order: [String] = []
+            for it in items {
+                if it.isDir { folders.append(it) }
+                else {
+                    let k = it.kind.isEmpty ? "Other" : it.kind
+                    if byKind[k] == nil { byKind[k] = []; order.append(k) }
+                    byKind[k]!.append(it)
+                }
+            }
+            var out: [(String, [TPSNode])] = []
+            if !folders.isEmpty { out.append(section("Folders", folders)) }
+            for k in order.sorted() { out.append(section(k, byKind[k]!)) }
+            return out
+        case "size":
+            // buckets: folders first, then by size descending ranges (SL: just sorts by size within one list, but
+            // arrange-by-size groups — use simple buckets)
+            var folders: [TPSItem] = [], files: [TPSItem] = []
+            for it in items { if it.isDir { folders.append(it) } else { files.append(it) } }
+            var out: [(String, [TPSNode])] = []
+            if !folders.isEmpty { out.append(section("Folders", folders)) }
+            if !files.isEmpty { out.append(section("Files", files)) }
+            return out
+        case "mod":
+            // date buckets: Today / Yesterday / Previous 7 Days / Previous 30 Days / Older (SL's date grouping)
+            let cal = Calendar.current, now = Date()
+            func bucket(_ d: Date?) -> Int {
+                guard let d = d else { return 4 }
+                if cal.isDateInToday(d) { return 0 }
+                if cal.isDateInYesterday(d) { return 1 }
+                if let w = cal.dateInterval(of: .weekOfYear, for: now), w.contains(d) { return 2 }
+                if let m = cal.date(byAdding: .day, value: -30, to: now), d >= m { return 3 }
+                return 4
+            }
+            let titles = ["Today", "Yesterday", "Previous 7 Days", "Previous 30 Days", "Earlier"]
+            var buckets: [[TPSItem]] = [[], [], [], [], []]
+            for it in items { buckets[bucket(it.modDate)].append(it) }
+            var out: [(String, [TPSNode])] = []
+            for (i, b) in buckets.enumerated() where !b.isEmpty { out.append(section(titles[i], b)) }
+            return out
+        default:   // "name": A–Z letter sections
+            var letters: [String: [TPSItem]] = [:], order: [String] = []
+            for it in items {
+                let first = String(it.name.prefix(1)).uppercased()
+                let L = first.range(of: "[A-Z]", options: .regularExpression) != nil ? first : "#"
+                if letters[L] == nil { letters[L] = []; order.append(L) }
+                letters[L]!.append(it)
+            }
+            return order.sorted().map { section($0, letters[$0]!) }
+        }
     }
 
     // Rebuild the roots from the current ⌘4 folder's directory listing (same enumeration as nested children).
@@ -884,10 +1414,10 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
             let mod = rv?.contentModificationDate.map { df.string(from: $0) } ?? ""
             let sz = isDir ? "--" : (rv?.fileSize.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? "")
             let kind = rv?.localizedTypeDescription ?? (isDir ? "Folder" : "")
-            items.append(TPSItem(icon: ic, name: ku.lastPathComponent, modified: mod, size: sz, kind: kind, url: ku as NSURL, isDir: isDir))
+            items.append(TPSItem(icon: ic, name: ku.lastPathComponent, modified: mod, size: sz, kind: kind, url: ku as NSURL, isDir: isDir,
+                                 modDate: rv?.contentModificationDate, sizeBytes: isDir ? -1 : Int64(rv?.fileSize ?? 0)))
         }
-        roots = items.map { TPSNode($0, parent: nil) }
-        outline.reloadData()
+        setRoots(items)                 // keeps flatItems + applies the current Arrange By grouping
         return items
     }
 
@@ -906,11 +1436,14 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
                     let mod = rv?.contentModificationDate.map { df.string(from: $0) } ?? ""
                     let sz = isDir ? "--" : (rv?.fileSize.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? "")
                     let kind = rv?.localizedTypeDescription ?? (isDir ? "Folder" : "")
-                    let it = TPSItem(icon: ic, name: ku.lastPathComponent, modified: mod, size: sz, kind: kind, url: ku as NSURL, isDir: isDir)
+                    let it = TPSItem(icon: ic, name: ku.lastPathComponent, modified: mod, size: sz, kind: kind, url: ku as NSURL, isDir: isDir,
+                                     modDate: rv?.contentModificationDate, sizeBytes: isDir ? -1 : Int64(rv?.fileSize ?? 0))
                     out.append(TPSNode(it, parent: node))
                 }
             }
         }
+        let cmp = itemComparator(sortColumn, sortAscending)
+        out.sort { cmp($0.item, $1.item) }
         node.children = out
         return out
     }
@@ -924,17 +1457,26 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
         return loadChildren(node)[index]
     }
     func outlineView(_ ov: NSOutlineView, isItemExpandable item: Any) -> Bool {
-        (item as? TPSNode)?.isFolder ?? false
+        let n = item as? TPSNode
+        return (n?.isFolder ?? false) && !(n?.isSection ?? false)   // section headers never expand
+    }
+    // section headers are group labels, not selectable files
+    func outlineView(_ ov: NSOutlineView, shouldSelectItem item: Any) -> Bool {
+        guard let n = item as? TPSNode else { return true }
+        return !n.isSection
+    }
+    // section headers span the row as a group header (SL's bold section label)
+    func outlineView(_ ov: NSOutlineView, isGroupItem item: Any) -> Bool {
+        (item as? TPSNode)?.isSection ?? false
     }
 
-    // Highlight only: a folder row gets the SL deep-blue target look, else the whole list (background). The
-    // copy/move decision is made on drop (tpsDropIsMove). Drag-in image = the SL see-through ghost (the source
-    // icon stays put; a faded copy trails the cursor), and return .move when the drag can move so AppKit doesn't
-    // badge it with the green ⊕ (SL shows no badge).
+    // Finder's own drop: Finder's TDragAndDrop picks copy/move/none (and the badge) and performs it, with its
+    // progress, Replace? and undo. Ours stay the SL looks: the deep-blue folder row (else the whole list) and the
+    // see-through ghost. Target = the folder row, a file's folder, or the ⌘4 folder.
     func outlineView(_ ov: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?,
                      proposedChildIndex index: Int) -> NSDragOperation {
-        guard !tpsDraggedURLs(info).isEmpty else { outline.dropRow = -1; return [] }
         let urls = tpsDraggedURLs(info)
+        guard !urls.isEmpty, let cur = currentFolderURL else { outline.dropRow = -1; return [] }
         info.enumerateDraggingItems(options: [], for: ov, classes: [NSPasteboardItem.self], searchOptions: [:]) { item, idx, _ in
             let u = (item.item as? NSPasteboardItem).flatMap { ($0.string(forType: .fileURL) ?? $0.string(forType: NSPasteboard.PasteboardType("com.apple.finder.node"))).flatMap(URL.init(string:)) }
             if let u {
@@ -943,48 +1485,33 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
                 item.setDraggingFrame(f, contents: ghost)
             }
         }
-        var target = item as? TPSNode
-        if index == NSOutlineViewDropOnItemIndex, let n = target, !n.isFolder { target = n.parent }
-        let dir = dropDirectory(for: target) ?? currentFolderURL
-        guard let dir else { outline.dropRow = -1; return [] }
-        dropTargetDir = dir
-        let onFolder = index == NSOutlineViewDropOnItemIndex && (target?.isFolder ?? false)
-        outline.dropRow = onFolder ? ov.row(forItem: target!) : -1
-        ov.setDropItem(onFolder ? target : nil, dropChildIndex: NSOutlineViewDropOnItemIndex)
-        return tpsDropIsMove(urls, into: dir, modifiers: []) ? .move : info.draggingSourceOperationMask.intersection([.copy, .move])
+        var target = item as? TPSNode                    // onto `item`, or between its children: into it
+        if let n = target, !n.isFolder { target = n.parent }
+        let dir = target?.url ?? cur
+        ov.setDropItem(target, dropChildIndex: NSOutlineViewDropOnItemIndex)
+        // already in that folder, or a folder onto itself: no target (SL shows none)
+        if urls.allSatisfy({ tpsSamePath($0.deletingLastPathComponent(), dir) }) || urls.contains(where: { tpsSamePath($0, dir) }) {
+            outline.dropRow = -1; return []
+        }
+        let op = NSDragOperation(rawValue: onDrop?(.update, info, tpsSamePath(dir, cur) ? nil : dir) ?? 0)
+        outline.dropRow = (target != nil && !op.isEmpty) ? ov.row(forItem: target) : -1
+        return op
     }
 
-    // The folder a drop would land in: the folder row itself, else the level's parent folder (or current folder).
-    private func dropDirectory(for node: TPSNode?) -> URL? {
-        if let n = node, n.isFolder { return n.url }
-        if let n = node, let p = n.parent { return p.url }          // nested level: that folder
-        return nil                                                  // roots: current folder (set by container)
-    }
     var currentFolderURL: URL?     // the ⌘4 folder, set by imagekit.m via the container
-    private var dropTargetDir: URL?
-
-    // The drop is our own synchronous copy/move (dnd.swift) — Finder's engine crashes the overlay. Target: the
-    // folder row, else that level's folder, else the current folder. Sound + refresh follow.
     var onDroppedIntoFolder: (() -> Void)?    // imagekit.m hooks this to re-read Finder's gallery items
     var onDraggedOut: (() -> Void)?           // an item left the ⌘4 folder (drag-out) — rebuild from the listing
     func outlineView(_ ov: NSOutlineView, acceptDrop info: NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
         outline.dropRow = -1
-        let urls = tpsDraggedURLs(info)
-        var target = item as? TPSNode
-        if index == NSOutlineViewDropOnItemIndex, let n = target, !n.isFolder { target = n.parent }
-        guard let dir = dropDirectory(for: target) ?? dropTargetDir ?? currentFolderURL, !urls.isEmpty else { return false }
-        let move = tpsDropIsMove(urls, into: dir, modifiers: NSEvent.modifierFlags)
-        let placed = tpsPerformDrop(urls, into: dir, move: move)
-        guard !placed.isEmpty else { return false }
-        NSSound(named: NSSound.Name("Purr"))?.play()
-        if let n = target, n.isFolder { refreshChildren(of: n) }
+        guard onDrop?(.perform, info, nil) == 1 else { return false }   // Finder's own sound is SL's (task sound 1)
+        if let n = item as? TPSNode, n.isFolder { refreshChildren(of: n) }
         onDroppedIntoFolder?()
         return true
     }
 
-    // the copy/move runs synchronously, so re-list the folder a couple of times as Finder catches up
+    // Finder copies in the background: re-list an expanded target folder as it catches up
     private func refreshChildren(of n: TPSNode) {
-        for delay in [0.5, 2.0] {
+        for delay in [0.5, 2.0, 6.0] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let s = self, n.children != nil, s.outline.row(forItem: n) >= 0 else { return }
                 n.children = nil
@@ -994,10 +1521,15 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
     }
 
     func outlineView(_ ov: NSOutlineView, pasteboardWriterForItem item: Any) -> NSPasteboardWriting? {
-        (item as? TPSNode)?.item.url
+        (item as? TPSNode)?.url.map(tpsDragWriter)
+    }
+    func outlineView(_ ov: NSOutlineView, typeSelectStringFor col: NSTableColumn?, item: Any) -> String? {
+        col?.identifier.rawValue == "name" ? (item as? TPSNode)?.item.name : nil
     }
     // SL's drag ghost: the item's own icon (64px for a row) + name, ~45% opaque, not AppKit's opaque thumbnail
     func outlineView(_ ov: NSOutlineView, draggingSession s: NSDraggingSession, willBeginAt p: NSPoint, forItems items: [Any]) {
+        outline.cancelPendingRename()
+        draggedURLs = items.compactMap { ($0 as? TPSNode)?.url }
         s.enumerateDraggingItems(options: [], for: ov, classes: [NSPasteboardItem.self], searchOptions: [:]) { item, idx, _ in
             guard idx < items.count, let node = items[idx] as? TPSNode else { return }
             let ghost = tpsDragGhost(url: node.url ?? URL(fileURLWithPath: "/"), name: node.item.name, iconSize: 64)
@@ -1005,8 +1537,12 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
             item.setDraggingFrame(f, contents: ghost)
         }
     }
-    // an item left the ⌘4 folder (moved out) — rebuild both halves from the folder listing
+    // exactly .delete = dropped on the Dock's Trash: the source trashes (Finder does too). Then rebuild from the listing.
+    private var draggedURLs: [URL] = []
+    var onTrash: (([URL]) -> Void)?
     func outlineView(_ ov: NSOutlineView, draggingSession s: NSDraggingSession, endedAt p: NSPoint, operation op: NSDragOperation) {
+        if op == .delete, !draggedURLs.isEmpty { onTrash?(draggedURLs) }
+        draggedURLs = []
         onDraggedOut?()
     }
 
@@ -1036,6 +1572,7 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
                     tf.trailingAnchor.constraint(equalTo: c.trailingAnchor, constant: -2),
                 ])
             } else {
+                if column.identifier.rawValue == "size" { tf.alignment = .right }   // SL right-aligns sizes
                 NSLayoutConstraint.activate([
                     tf.leadingAnchor.constraint(equalTo: c.leadingAnchor, constant: 4),
                     tf.centerYAnchor.constraint(equalTo: c.centerYAnchor),
@@ -1055,24 +1592,107 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
     }
 
     func outlineViewSelectionDidChange(_ note: Notification) {
+        selectionGeneration += 1
         if suppress { return }
         onSelectionChanged?()
     }
 
+    // Finder opens what's selected, with its double-click modifiers (⌘ new window/tab, ⌥ also closes this one)
+    var onOpen: ((NSEvent.ModifierFlags) -> Void)?
     @objc private func doubleClicked() {
-        let r = outline.clickedRow >= 0 ? outline.clickedRow : outline.selectedRow
-        if r >= 0, let node = outline.item(atRow: r) as? TPSNode { onActivate?(node) }
+        guard outline.clickedRow >= 0 else { return }
+        onOpen?(NSApp.currentEvent?.modifierFlags ?? [])
+    }
+
+    // Tab / ⇧Tab: next / previous name alphabetically within the caret's level, wrapping (Finder)
+    private func selectAlphabetical(_ d: Int) {
+        let level = caretNode().map { $0.parent?.children ?? roots } ?? roots
+        let sorted = level.sorted { $0.item.name.localizedStandardCompare($1.item.name) == .orderedAscending }
+        guard !sorted.isEmpty else { return }
+        let i = caretNode().flatMap { c in sorted.firstIndex { $0 === c } }
+        let next = sorted[i.map { ($0 + d + sorted.count) % sorted.count } ?? (d > 0 ? 0 : sorted.count - 1)]
+        let r = outline.row(forItem: next)
+        guard r >= 0 else { return }
+        outline.selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
+        outline.scrollRowToVisible(r)
+    }
+
+    // the row for a file URL (roots + any expanded level)
+    private func node(for url: URL) -> TPSNode? {
+        func find(_ ns: [TPSNode]) -> TPSNode? {
+            for n in ns {
+                if let u = n.url, tpsSamePath(u, url) { return n }
+                if let kids = n.children, let hit = find(kids) { return hit }
+            }
+            return nil
+        }
+        return find(roots)
+    }
+
+    // Finder asked to edit a name (Return, Rename, New Folder…): select the row and put SL's field over its name.
+    // The field shows Finder's display name (extension hidden or not, as Finder shows it) and hands back the edit.
+    private(set) var renameField: TPSRenameField?
+    func beginRename(url: URL, end: @escaping (String?) -> Void) -> Bool {
+        guard renameField == nil else { return false }
+        if node(for: url) == nil, let p = node(for: url.deletingLastPathComponent()), p.children != nil {
+            p.children = nil; outline.reloadItem(p, reloadChildren: true)   // just created in an expanded folder
+        }
+        let col = outline.column(withIdentifier: NSUserInterfaceItemIdentifier("name"))
+        guard col >= 0, let node = node(for: url) else { return false }
+        let r = outline.row(forItem: node)
+        guard r >= 0 else { return false }
+        outline.selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
+        outline.scrollRowToVisible(r)
+        guard let cell = outline.view(atColumn: col, row: r, makeIfNecessary: true) as? NSTableCellView,
+              let tf = cell.textField else { return false }
+        let name = FileManager.default.displayName(atPath: url.path)
+        let f = TPSRenameField(text: name, font: tf.font ?? .systemFont(ofSize: 11))
+        let t = tf.convert(tf.bounds, to: outline)
+        f.frame = NSRect(x: t.minX, y: t.midY - 8, width: 0, height: 16)   // same text inset: the name doesn't shift
+        f.maxWidth = max(40, outline.rect(ofColumn: col).maxX - f.frame.minX - 2)
+        f.fitWidth()
+        f.onEnd = { [weak self, weak f] s, byKey in
+            self?.renameField = nil
+            DispatchQueue.main.async {          // not inside AppKit's first-responder change that ended it
+                f?.removeFromSuperview()
+                if byKey, let o = self?.outline { o.window?.makeFirstResponder(o) }
+            }
+            end(s)
+        }
+        outline.addSubview(f)
+        renameField = f
+        window?.makeFirstResponder(f)
+        let base = node.isFolder ? name : (name as NSString).deletingPathExtension   // Finder pre-selects the basename
+        f.currentEditor()?.selectedRange = NSRange(location: 0, length: (base.isEmpty ? name : base).utf16.count)
+        return true
     }
 
     func caretNode() -> TPSNode? { outline.item(atRow: outline.selectedRow) as? TPSNode }
-    // top-level selected rows only (map 1:1 to Finder nodes; nested excluded — dive-later)
-    func selectedTopLevelIndices() -> IndexSet {
-        var out = IndexSet()
-        for row in outline.selectedRowIndexes {
-            if let node = outline.item(atRow: row) as? TPSNode, node.parent == nil,
-               let i = roots.firstIndex(where: { $0 === node }) { out.insert(i) }
+    // what the carousel shows: every visible row in order, disclosed folders' items inline after their folder (SL)
+    func visibleNodes() -> [TPSNode] {
+        (0..<outline.numberOfRows).compactMap { outline.item(atRow: $0) as? TPSNode }.filter { !$0.isSection }
+    }
+    var onRowsChanged: (() -> Void)?
+    func outlineViewItemDidExpand(_ n: Notification) { onRowsChanged?() }
+    // closing a folder that holds the caret selects the folder (Finder), instead of leaving nothing selected
+    private var caretInClosing = false
+    func outlineViewItemWillCollapse(_ n: Notification) {
+        let folder = n.userInfo?["NSObject"] as? TPSNode
+        var p = caretNode()?.parent
+        while let q = p, q !== folder { p = q.parent }
+        caretInClosing = folder != nil && p === folder
+    }
+    func outlineViewItemDidCollapse(_ n: Notification) {
+        if caretInClosing, let folder = n.userInfo?["NSObject"] as? TPSNode, case let r = outline.row(forItem: folder), r >= 0 {
+            outline.selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
         }
-        return out
+        caretInClosing = false
+        onRowsChanged?()
+    }
+
+    // top-level selected rows' URLs: Finder's gallery holds only the ⌘4 folder's own items (nested rows excluded)
+    func selectedTopLevelURLs() -> [URL] {
+        outline.selectedRowIndexes.compactMap { (outline.item(atRow: $0) as? TPSNode).flatMap { $0.parent == nil ? $0.url : nil } }
     }
 
     func selectNode(_ node: TPSNode) {   // suppressed; caller does the follow-up
@@ -1084,12 +1704,14 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
         suppress = false
     }
 
-    func selectRootIndices(_ set: IndexSet, active: Int) {   // Finder -> carousel; suppressed
-        var rows = IndexSet()
-        for i in set where i >= 0 && i < roots.count { let r = outline.row(forItem: roots[i]); if r >= 0 { rows.insert(r) } }
+    func selectRootURLs(_ urls: [URL], active: URL?) {   // Finder -> carousel, by URL; suppressed; caret = active
+        func row(_ u: URL) -> Int { roots.first { $0.url.map { tpsSamePath($0, u) } ?? false }.map { outline.row(forItem: $0) } ?? -1 }
         suppress = true
-        outline.selectRowIndexes(rows, byExtendingSelection: false)
-        if active >= 0 && active < roots.count { let r = outline.row(forItem: roots[active]); if r >= 0 { outline.scrollRowToVisible(r) } }
+        outline.selectRowIndexes(IndexSet(urls.map(row).filter { $0 >= 0 }), byExtendingSelection: false)
+        if let a = active, case let r = row(a), r >= 0 {
+            outline.selectRowIndexes(IndexSet(integer: r), byExtendingSelection: true)
+            outline.scrollRowToVisible(r)
+        }
         suppress = false
     }
 }
@@ -1099,13 +1721,37 @@ final class TPSContainer: NSView {
     let flow = TPSCoverFlowView(frame: .zero)
     let scrubber = TPSScrubberView(frame: .zero)
     let list = TPSListView(frame: .zero)
-    var onActivate: ((Int) -> Void)?
-    var onUserSelectNodes: ((IndexSet) -> Void)?   // TOP-LEVEL selection -> imagekit.m writes it to Finder
+    var onUserSelectNodes: (([URL]) -> Void)?      // TOP-LEVEL selection -> imagekit.m writes it to Finder
     var onToggleHidden: (() -> Void)?              // ⇧⌘. -> imagekit.m toggles Finder's show-all-files + rebuilds
+    weak var finderController: NSResponder?        // Finder's TBrowserViewController for this window (imagekit.m)
+    var onContextMenu: ((NSEvent, [URL], Bool) -> NSMenu?)?                 // imagekit.m: Finder's TContextMenu
+    var onDrop: ((TPSDropPhase, NSDraggingInfo, URL?) -> UInt)? { didSet { list.onDrop = onDrop } }   // TDragAndDrop
+    var onNodeAction: ((TPSNodeAction, [URL], NSEvent.ModifierFlags) -> Void)?   // imagekit.m: open / trash / spring
+
+    // Every Finder command (menus, key equivalents, the outline's Return/Space/Tab) goes to Finder's browser VC, which
+    // validates and runs it natively on what the overlay shows selected (imagekit.m feeds its selection getters).
+    // While a name is being edited Finder's file commands stay off (Finder disables them during its own editing too).
+    override func supplementalTarget(forAction action: Selector, sender: Any?) -> Any? {
+        if list.renameField == nil, let vc = finderController, vc.responds(to: action) { return vc }
+        return super.supplementalTarget(forAction: action, sender: sender)
+    }
+    private func contextMenu(_ e: NSEvent, background: Bool) -> NSMenu? {
+        onContextMenu?(e, background ? [] : list.selectedURLs(), background)
+    }
+    private func openSelection(_ mods: NSEvent.ModifierFlags) { onNodeAction?(.open, list.selectedURLs(), mods) }
+
+    // Finder started editing a name (imagekit.m): SL's field goes over the row; folder rebuilds wait until it's done
+    private var refreshPending = false
+    func beginRename(url: URL, end: @escaping (String?) -> Void) -> Bool {
+        list.beginRename(url: url) { [weak self] s in
+            end(s)
+            if let self, self.refreshPending { self.refreshPending = false; self.refreshFromFolder() }
+        }
+    }
     var topInset: CGFloat = 0            // Finder content insets: toolbar (top) + path/status bars (bottom)
     var bottomInset: CGFloat = 0
-    private var currentParent: TPSNode?           // whose children the flow currently shows (nil = roots)
-    private var currentLevelNodes: [TPSNode] = [] // the flow's current sibling level (follows the caret)
+    private var flowNodes: [TPSNode] = []         // the carousel = the list's visible rows (disclosed items inline)
+    private var flowHeight = CoverFlowGeometry.flowPaneHeight   // set by the grip; kept across window resizes
     // the ⌘4 folder, for drops on the list background; the Cover Flow area is NOT a drop target (SL parity)
     var currentFolderURL: URL? {
         didSet {
@@ -1135,29 +1781,44 @@ final class TPSContainer: NSView {
     }
     deinit { folderTimer?.invalidate() }
 
-    private func setFlowLevel(_ nodes: [TPSNode]) {   // names/urls first: setting images rebuilds + relabels
-        currentLevelNodes = nodes
+    private func setFlow(_ nodes: [TPSNode]) {   // names/urls first: setting images rebuilds + relabels
+        flowNodes = nodes
         flow.names = nodes.map { $0.item.name }
         flow.urls = nodes.map { $0.url }
         flow.images = nodes.map { $0.item.icon }
+    }
+    private func syncScrubber() {
+        let n = flowNodes.count
+        scrubber.itemCount = n
+        scrubber.value = n > 1 ? CGFloat(flow.selectedIndex) / CGFloat(n - 1) : 0; scrubber.needsDisplay = true
     }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true; layer?.backgroundColor = NSColor.black.cgColor
         addSubview(flow); addSubview(list); addSubview(scrubber)
-        flow.onSelect = { [weak self] i in self?.selectInCurrentLevel(i) }
+        flow.onSelect = { [weak self] i in self?.selectInFlow(i) }
         list.onSelectionChanged = { [weak self] in self?.handleListSelection() }
+        list.onSorted = { [weak self] in self?.flowFollowsRows() }
+        list.onRowsChanged = { [weak self] in self?.flowFollowsRows() }
         scrubber.onScrub = { [weak self] v in
             guard let s = self else { return }
-            let n = s.currentLevelNodes.count
-            s.selectInCurrentLevel(n > 1 ? Int((v * CGFloat(n - 1)).rounded(.toNearestOrEven)) : 0)   // SL rintf
+            let n = s.flowNodes.count
+            s.selectInFlow(n > 1 ? Int((v * CGFloat(n - 1)).rounded(.toNearestOrEven)) : 0)   // SL rintf
         }
-        scrubber.onStep = { [weak self] d in guard let s = self else { return }; s.selectInCurrentLevel(s.flow.selectedIndex + d) }
-        flow.onActivate = { [weak self] i in self?.onActivate?(i) }         // Phase C: open file / enter folder
+        scrubber.onStep = { [weak self] d in guard let s = self else { return }; s.selectInFlow(s.flow.selectedIndex + d) }
+        flow.onActivate = { [weak self] _, mods in self?.openSelection(mods) }   // double-click a cover: Finder opens it
         flow.onDraggedOut = { [weak self] in self?.refreshFromFolder() }    // a cover left the ⌘4 folder
-        list.onArrowKey = { [weak self] d in self?.selectInCurrentLevel((self?.flow.selectedIndex ?? 0) + d) }
-        list.onActivate = { [weak self] _ in self?.onActivate?(0) }         // Phase C
+        flow.onContextMenu = { [weak self] e, bg in self?.contextMenu(e, background: bg) }
+        list.onContextMenu = { [weak self] e, bg in self?.contextMenu(e, background: bg) }
+        list.onOpen = { [weak self] mods in self?.openSelection(mods) }
+        flow.onTrash = { [weak self] urls in self?.onNodeAction?(.trash, urls, []) }
+        list.onTrash = { [weak self] urls in self?.onNodeAction?(.trash, urls, []) }
+        list.onSpring = { [weak self] url in self?.onNodeAction?(.spring, [url], []) }
+        flow.onQuickLook = { [weak self] in   // a cover's force click → Finder's Quick Look of the selection
+            if let vc = self?.finderController { NSApp.sendAction(Selector(("cmdQuickLook:")), to: vc, from: self) }
+        }
+        list.onArrowKey = { [weak self] d in self?.selectInFlow((self?.flow.selectedIndex ?? 0) + d) }
         list.onToggleHidden = { [weak self] in self?.onToggleHidden?() }    // ⇧⌘. from the outline
         list.onDroppedIntoFolder = { [weak self] in self?.refreshFromFolder() }   // a drop landed in the ⌘4 folder
         list.onDraggedOut = { [weak self] in self?.refreshFromFolder() }          // an item left the ⌘4 folder
@@ -1165,13 +1826,12 @@ final class TPSContainer: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func setRoots(_ items: [TPSItem]) {
+        if list.renameField != nil { refreshPending = true; return }
         list.showHidden = items.contains { $0.name.hasPrefix(".") }
         list.setRoots(items)
-        currentParent = nil
-        setFlowLevel(list.roots)
+        setFlow(list.visibleNodes())
         flow.selectedIndex = 0
-        scrubber.itemCount = list.roots.count
-        scrubber.value = 0; scrubber.needsDisplay = true
+        syncScrubber()
         folderSig = nil                    // treat the new folder as fresh; watchFolder seeds the sig
     }
 
@@ -1179,61 +1839,57 @@ final class TPSContainer: NSView {
     // drag-out, or changed externally). Both derive from the one listing, so they stay in lockstep.
     private func refreshFromFolder() {
         guard list.currentFolderURL != nil else { return }
+        if list.renameField != nil { refreshPending = true; return }
         let sel = flow.selectedIndex
         _ = list.refreshRootsFromFolder()
-        currentParent = nil
-        setFlowLevel(list.roots)
-        flow.selectedIndex = max(0, min(sel, max(0, list.roots.count - 1)))
-        scrubber.itemCount = list.roots.count
-        scrubber.needsDisplay = true
+        setFlow(list.visibleNodes())
+        flow.selectedIndex = max(0, min(sel, max(0, flowNodes.count - 1)))
+        syncScrubber()
     }
 
     private func handleListSelection() {
         guard let caret = list.caretNode() else { return }
-        showLevelFor(caret)
-        let top = list.selectedTopLevelIndices()
+        flowFollowsCaret(caret)
+        let top = list.selectedTopLevelURLs()
         if !top.isEmpty { onUserSelectNodes?(top) }
     }
 
-    private func selectInCurrentLevel(_ i: Int) {
-        let n = currentLevelNodes.count
+    private func selectInFlow(_ i: Int) {
+        let n = flowNodes.count
         guard n > 0 else { return }
-        let node = currentLevelNodes[max(0, min(i, n - 1))]
+        let node = flowNodes[max(0, min(i, n - 1))]
         list.selectNode(node)
-        showLevelFor(node)
-        let top = list.selectedTopLevelIndices()
+        flowFollowsCaret(node)
+        let top = list.selectedTopLevelURLs()
         if !top.isEmpty { onUserSelectNodes?(top) }
     }
 
-    // flow shows the caret's sibling level; rebuild covers only when the level changes
-    private func showLevelFor(_ caret: TPSNode) {
-        let parent = caret.parent
-        let level = parent?.children ?? list.roots
-        if parent !== currentParent {
-            currentParent = parent
-            setFlowLevel(level)
-        }
-        let n = level.count
-        let idx = level.firstIndex { $0 === caret } ?? 0
-        flow.selectedIndex = n > 0 ? max(0, min(idx, n - 1)) : 0
-        scrubber.itemCount = n
-        scrubber.value = n > 1 ? CGFloat(flow.selectedIndex) / CGFloat(n - 1) : 0; scrubber.needsDisplay = true
+    // the visible rows changed (re-sort, a folder disclosed or closed): the carousel takes the new list and navigates
+    // to the caret's new place with the selection transition; the scrubber follows
+    private func flowFollowsRows() {
+        let nodes = list.visibleNodes()
+        let idx = list.caretNode().flatMap { c in nodes.firstIndex { $0 === c } } ?? flow.selectedIndex
+        flowNodes = nodes
+        flow.update(images: nodes.map { $0.item.icon }, names: nodes.map { $0.item.name }, urls: nodes.map { $0.url },
+                    selecting: idx)
+        syncScrubber()
     }
 
-    // Finder -> carousel (always top-level): apply root indices + show the root level.
-    func selectExternally(_ i: Int) { selectExternallySet(IndexSet(integer: i), active: i) }
-    func selectExternallySet(_ set: IndexSet, active: Int) {
+    private func flowFollowsCaret(_ caret: TPSNode) {
+        if !flowNodes.contains(where: { $0 === caret }) { setFlow(list.visibleNodes()) }
+        flow.selectedIndex = max(0, min(flowNodes.firstIndex { $0 === caret } ?? 0, max(0, flowNodes.count - 1)))
+        syncScrubber()
+    }
+
+    // Finder -> carousel (always top-level), by URL: once sorted, Finder's gallery order isn't the list's. The same
+    // top-level set is Finder echoing ours back: keep the caret and nested rows. Nothing selected in Finder = top item.
+    func selectExternally(_ urls: [URL], active: URL?) {
         guard !list.roots.isEmpty else { return }
-        list.selectRootIndices(set, active: active)
-        if currentParent != nil {                     // back to roots from a nested level
-            currentParent = nil
-            setFlowLevel(list.roots)
-        }
-        let n = list.roots.count
-        let a = (active >= 0 && active < n) ? active : (set.first ?? 0)
-        flow.selectedIndex = n > 0 ? max(0, min(a, n - 1)) : 0
-        scrubber.itemCount = n
-        scrubber.value = n > 1 ? CGFloat(flow.selectedIndex) / CGFloat(n - 1) : 0; scrubber.needsDisplay = true
+        let key = { (us: [URL]) in Set(us.map { $0.standardizedFileURL.path }) }
+        if !urls.isEmpty, key(urls) == key(list.selectedTopLevelURLs()) { return }
+        let pick = urls.isEmpty ? list.roots.prefix(1).compactMap { $0.url } : urls
+        list.selectRootURLs(pick, active: active ?? pick.first)
+        if let c = list.caretNode() { flowFollowsCaret(c) }
     }
 
     // focus the list (blue selection) on open; non-stealing
@@ -1249,13 +1905,36 @@ final class TPSContainer: NSView {
         super.layout()
         let w = bounds.width, h = bounds.height
         let bottom = max(0, bottomInset), top = max(0, topInset)   // Finder's path/status bars + toolbar
-        let usableH = max(120, h - top - bottom)
-        let flowH = min(CoverFlowGeometry.flowPaneHeight, max(0, usableH - 70))   // FIXED band; list takes the rest
-        let listH = max(70, usableH - flowH)
+        let usableH = max(0, h - top - bottom)
+        // -[TFlowSplitView adjustSubviews]: the pane keeps its height, the list takes the rest down to 128, then the pane gives
+        let flowH = usableH - flowHeight < CoverFlowGeometry.listMinHeight ? max(0, usableH - CoverFlowGeometry.listMinHeight) : flowHeight
+        let listH = usableH - flowH
         list.frame = NSRect(x: 0, y: bottom, width: w, height: listH)
         flow.frame = NSRect(x: 0, y: bottom + listH, width: w, height: flowH)
         scrubber.frame = TPSScrubberView.slFrame(in: flow.frame)   // overlays the reflections, like SL's GL overlay
-        scrubber.visiblePerSide = CoverFlowGeometry.visiblePerSide(width: w)
+        scrubber.visiblePerSide = CoverFlowGeometry.visiblePerSide(width: w, cover: CoverFlowGeometry.cover(forPane: flowH))
+        window?.invalidateCursorRects(for: self)
+    }
+
+    // SL's grip: TFlowViewController's split-view delegate turns the pane's bottom 10 pt (+2 into the list) into the
+    // 0-thick divider; open hand over it, closed hand while dragging; drags borrow from the list only (180 … − 128)
+    private var gripBand: NSRect { NSRect(x: 0, y: flow.frame.minY - 2, width: bounds.width, height: 12) }
+    override func resetCursorRects() { addCursorRect(gripBand, cursor: .openHand) }
+    override func hitTest(_ p: NSPoint) -> NSView? {
+        gripBand.contains(convert(p, from: superview)) ? self : super.hitTest(p)
+    }
+    override func mouseDown(with e: NSEvent) {
+        let y0 = convert(e.locationInWindow, from: nil).y, h0 = flow.frame.height
+        guard gripBand.contains(NSPoint(x: bounds.midX, y: y0)) else { return super.mouseDown(with: e) }
+        NSCursor.closedHand.push()
+        while let ev = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            let room = flow.frame.height + list.frame.height - CoverFlowGeometry.listMinHeight
+            flowHeight = max(CoverFlowGeometry.flowMinHeight, min(h0 + y0 - convert(ev.locationInWindow, from: nil).y, room))
+            needsLayout = true
+            layoutSubtreeIfNeeded()
+            if ev.type == .leftMouseUp { break }
+        }
+        NSCursor.pop()
     }
 }
 
@@ -1275,9 +1954,8 @@ final class TPSContainer: NSView {
         guard let t = c(container), (t.topInset != top || t.bottomInset != bottom) else { return }
         t.topInset = top; t.bottomInset = bottom; t.needsLayout = true
     }
-    @objc public static func setSelected(_ container: NSView, index: Int) { c(container)?.selectExternally(index) }
-    @objc public static func setSelectedIndices(_ container: NSView, indices: NSIndexSet, active: Int) {
-        c(container)?.selectExternallySet(indices as IndexSet, active: active)
+    @objc public static func setSelectedURLs(_ container: NSView, urls: [URL], active: URL?) {
+        c(container)?.selectExternally(urls, active: active)
     }
     @objc public static func grabFocus(_ container: NSView) { c(container)?.grabFocusIfNeeded() }
     @objc public static func setHiddenToggleHandler(_ container: NSView, handler: @escaping @convention(block) () -> Void) {
@@ -1286,11 +1964,42 @@ final class TPSContainer: NSView {
     @objc public static func setDroppedHandler(_ container: NSView, handler: @escaping @convention(block) () -> Void) {
         c(container)?.onDroppedIntoFolder = { handler() }
     }
-    @objc public static func setActivateHandler(_ container: NSView, handler: @escaping @convention(block) (Int) -> Void) {
-        c(container)?.onActivate = { handler($0) }
+    @objc public static func setSelectionHandler(_ container: NSView, handler: @escaping @convention(block) ([URL]) -> Void) {
+        c(container)?.onUserSelectNodes = { handler($0) }
     }
-    @objc public static func setSelectionHandler(_ container: NSView, handler: @escaping @convention(block) (NSIndexSet) -> Void) {
-        c(container)?.onUserSelectNodes = { handler($0 as NSIndexSet) }
+    // Finder's browser VC for this window: the overlay forwards Finder's native commands to it
+    @objc public static func setFinderController(_ container: NSView, controller: NSResponder?) {
+        c(container)?.finderController = controller
+    }
+    // what Finder sees selected: every selected row (nested too); the generation changes whenever it may have
+    @objc public static func selectedURLs(_ container: NSView) -> [NSURL] {
+        c(container)?.list.selectedURLs().map { $0 as NSURL } ?? []
+    }
+    @objc public static func selectionGeneration(_ container: NSView) -> Int { c(container)?.list.selectionGeneration ?? 0 }
+    // Finder's context menu for the items (no items + background = the folder itself)
+    @objc public static func setContextMenuHandler(_ container: NSView,
+                                                   handler: @escaping @convention(block) (NSEvent, [NSURL], Bool) -> NSMenu?) {
+        c(container)?.onContextMenu = { e, urls, bg in handler(e, urls.map { $0 as NSURL }, bg) }
+    }
+    // Finder's drop lifecycle: TPSDropPhase raw value, the drag, the target folder (nil = the ⌘4 folder);
+    // returns the NSDragOperation for enter/update, 1/0 for perform
+    @objc public static func setDropHandler(_ container: NSView,
+                                            handler: @escaping @convention(block) (Int, NSDraggingInfo, NSURL?) -> UInt) {
+        c(container)?.onDrop = { p, info, url in handler(p.rawValue, info, url as NSURL?) }
+    }
+    // Finder's TFENodePBWriterForDrag for a file, so drag-out is one of Finder's own drags
+    @objc public static func setFinderPasteboardWriterProvider(_ p: @escaping @convention(block) (NSURL) -> NSPasteboardWriting?) {
+        tpsFinderWriter = { p($0 as NSURL) }
+    }
+    // Finder's node actions: TPSNodeAction raw value (open / trash / spring), the items, NSEvent modifier flags
+    @objc public static func setNodeActionHandler(_ container: NSView,
+                                                  handler: @escaping @convention(block) (Int, [NSURL], UInt) -> Void) {
+        c(container)?.onNodeAction = { a, urls, mods in handler(a.rawValue, urls.map { $0 as NSURL }, mods.rawValue) }
+    }
+    // Finder wants to edit this item's name: show SL's field; end(name) / end(nil) when done or cancelled
+    @objc public static func beginRename(_ container: NSView, url: NSURL,
+                                         end: @escaping @convention(block) (String?) -> Void) -> Bool {
+        c(container)?.beginRename(url: url as URL, end: end) ?? false
     }
     // the ⌘4 folder, for drops on the list background; called every sync
     @objc public static func setCurrentFolder(_ container: NSView, url: NSURL?) {

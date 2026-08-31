@@ -1,6 +1,4 @@
-// Pre-flight: dlopen the tweak in a throwaway (non-Finder) process — the dylib's constructor runs
-// its bundle-id guard and must no-op WITHOUT crashing. This is exactly what ammonia does when it
-// injects into SecurityAgent/etc. If this prints "dlopen OK", load into non-Finder procs is safe.
+// dlopen the tweak in a non-Finder process, as ammonia does everywhere: its constructor must no-op cleanly
 #include <dlfcn.h>
 #include <stdio.h>
 int main(int argc, char **argv) {
