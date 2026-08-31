@@ -1,33 +1,20 @@
 #!/bin/bash
 set -euo pipefail
-
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-SRC="$HERE/TenPointSix"
-OUT="$HERE/build"
-TRIPLE="arm64e-apple-macos15.0"
+SRC="$HERE/TenPointSix" OUT="$HERE/build" TRIPLE=arm64e-apple-macos15.0 D="$HERE/build/libTenPointSix.dylib"
 mkdir -p "$OUT"
 
-echo "[1/3] Swift -> objects + generated Obj-C header …"
-swiftc -emit-object -O -g -target "$TRIPLE" -module-name TenPointSix \
-  -emit-objc-header-path "$OUT/TenPointSix-Swift.h" \
-  -working-directory "$OUT" \
-  "$SRC/coverflow.swift" "$SRC/dnd.swift"
-
-echo "[2/3] Obj-C -> objects …"
+swiftc -emit-object -O -g -target "$TRIPLE" -module-name TenPointSix -parse-as-library \
+  -emit-objc-header-path "$OUT/TenPointSix-Swift.h" -working-directory "$OUT" "$SRC/coverflow.swift"
 for m in imagekit TenPointSix ZKSwizzle/ZKSwizzle; do
   clang -c -arch arm64e -mmacosx-version-min=15.0 -fobjc-arc -fmodules \
-    -I"$SRC" -I"$SRC/ZKSwizzle" -I"$SRC/include" -I"$OUT" \
-    "$SRC/$m.m" -o "$OUT/$(basename "$m").o"
+    -I"$SRC" -I"$SRC/ZKSwizzle" -I"$SRC/include" -I"$OUT" "$SRC/$m.m" -o "$OUT/$(basename "$m").o"
 done
-
-echo "[3/3] link dylib (arm64e) …"
-swiftc -emit-library -target "$TRIPLE" \
-  "$OUT/coverflow.o" "$OUT/dnd.o" "$OUT/imagekit.o" "$OUT/TenPointSix.o" "$OUT/ZKSwizzle.o" \
-  -framework Cocoa -framework QuartzCore \
-  -Xlinker -install_name -Xlinker libTenPointSix.dylib \
-  -o "$OUT/libTenPointSix.dylib"
-codesign -f -s - "$OUT/libTenPointSix.dylib"
-
-echo "done -> $OUT/libTenPointSix.dylib"
-echo -n "  arch: "; lipo -archs "$OUT/libTenPointSix.dylib"
-echo    "  non-system deps:"; otool -L "$OUT/libTenPointSix.dylib" | grep '@' | grep -vE '/usr/lib|/System|libTenPointSix.dylib' || echo "    (none — self-contained)"
+swiftc -emit-library -target "$TRIPLE" "$OUT"/{coverflow,imagekit,TenPointSix,ZKSwizzle}.o \
+  -framework Cocoa -framework QuartzCore -Xlinker -install_name -Xlinker libTenPointSix.dylib -o "$D"
+codesign -f -s - "$D"
+if otool -L "$D" | tail -n +2 | grep -vqE '/usr/lib/|/System/|libTenPointSix'; then
+  echo "non-system dependency: ammonia only exempts the injected dylib itself"; exit 1
+fi
+clang -arch arm64e "$HERE/scripts/loadtest.c" -o "$OUT/loadtest"
+echo "built $D"
