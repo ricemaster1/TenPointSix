@@ -798,14 +798,17 @@ final class TPSDisclosureButton: NSButton {
 
 private let tpsBundle = Bundle(path: ProcessInfo.processInfo.environment["TPS_BUNDLE"] ?? "/private/var/ammonia/core/tweaks/TenPointSix.bundle")
 private var tpsArtCache: [String: NSImage?] = [:]
-private func tpsHeaderArt(_ piece: String, x: Int, w: Int) -> NSImage? {
-    let key = "\(piece)@\(x)"
+private func tpsArt(_ name: String, _ crop: CGRect? = nil) -> NSImage? {
+    let key = "\(name)@\(crop.map { "\($0)" } ?? "")"
     if let hit = tpsArtCache[key] { return hit }
-    let data = tpsBundle?.url(forResource: "listheader-\(piece)", withExtension: "png").flatMap { try? Data(contentsOf: $0) }
-    let img = data.flatMap { NSBitmapImageRep(data: $0)?.cgImage?.cropping(to: CGRect(x: x, y: 0, width: w, height: 17)) }
-        .map { NSImage(cgImage: $0, size: NSSize(width: w, height: 17)) }
+    let data = tpsBundle?.url(forResource: name, withExtension: "png").flatMap { try? Data(contentsOf: $0) }
+    let cg = data.flatMap { NSBitmapImageRep(data: $0)?.cgImage }
+    let img = cg.flatMap { crop.map($0.cropping) ?? $0 }.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
     tpsArtCache[key] = img
     return img
+}
+private func tpsHeaderArt(_ piece: String, x: Int, w: Int) -> NSImage? {
+    tpsArt("listheader-\(piece)", CGRect(x: x, y: 0, width: w, height: 17))
 }
 
 private func tpsDrawHeaderCell(_ r: NSRect, _ piece: String, arrow: String? = nil) {
@@ -872,6 +875,127 @@ final class TPSHeaderCorner: NSView {
 
 final class TPSLegacyScroller: NSScroller {
     override class var isCompatibleWithOverlayScrollers: Bool { false }
+    private var vertical: Bool { bounds.height > bounds.width }
+    private var len: CGFloat { vertical ? bounds.height : bounds.width }
+    private var incLen: CGFloat { vertical ? 16 : 17 }
+    private var slot: (CGFloat, CGFloat) { (4, max(4, len - 30)) }
+    private var hasKnob: Bool { isEnabled && knobProportion > 0 && knobProportion < 1 }
+    private var knobSpan: (CGFloat, CGFloat) {
+        let (a, b) = slot, s = b - a, k = min(s, max(26, (s * knobProportion).rounded(.up)))
+        let p = (a + CGFloat(doubleValue) * (s - k)).rounded()
+        return (p, p + k)
+    }
+    private func axis(_ a: CGFloat, _ b: CGFloat) -> NSRect {
+        vertical ? NSRect(x: 0, y: a, width: bounds.width, height: b - a) : NSRect(x: a, y: 0, width: b - a, height: bounds.height)
+    }
+    override func rect(for part: NSScroller.Part) -> NSRect {
+        let (a, b) = slot, (k0, k1) = knobSpan
+        switch part {
+        case .knob: return hasKnob ? axis(k0, k1) : .zero
+        case .knobSlot: return axis(a, b)
+        case .decrementPage: return hasKnob ? axis(a, k0) : .zero
+        case .incrementPage: return hasKnob ? axis(k1, b) : .zero
+        default: return .zero
+        }
+    }
+    private func arrowRect(_ d: CGFloat) -> NSRect { d < 0 ? axis(len - 44, len - incLen) : axis(len - incLen, len) }
+    private func arrow(at q: NSPoint) -> CGFloat? {
+        if rect(for: .knob).contains(q) { return nil }
+        return [-1, 1].first { arrowRect($0).contains(q) }
+    }
+    override func testPart(_ p: NSPoint) -> NSScroller.Part {
+        let q = convert(p, from: nil)
+        return arrow(at: q) == nil ? ([.knob, .decrementPage, .incrementPage].first { rect(for: $0).contains(q) } ?? .noPart) : .noPart
+    }
+
+    private func blit(_ name: String, _ a: CGFloat, _ b: CGFloat) {
+        tpsArt(name)?.draw(in: axis(a, b), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
+    private var pressed: CGFloat = 0 { didSet { if pressed != oldValue { needsDisplay = true } } }
+    override func draw(_ dirtyRect: NSRect) {
+        let v = vertical ? "v" : "h", active = (window?.isKeyWindow ?? false) || (window?.isMainWindow ?? false)
+        NSGraphicsContext.current?.imageInterpolation = .none
+        blit("scroller-\(v)-start", 0, 18)
+        blit("scroller-\(v)-body", 18, len - 44)
+        blit("scroller-\(v)-end\(active ? "" : "-inactive")", len - 44, len)
+        if hasKnob, case let (k0, k1) = knobSpan {
+            let c = active ? "" : "-clear"
+            if let tile = tpsArt("scroller-\(v)-stripes\(c)") {
+                NSGraphicsContext.saveGraphicsState()
+                axis(k0 + 5, k1 - 6).clip()
+                var p = 2 + 16 * floor((k0 + 3) / 16)
+                while p < k1 { tile.draw(in: axis(p, p + 16), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil); p += 16 }
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            blit("scroller-\(v)-knob-top\(c)", k0, k0 + 13)
+            blit("scroller-\(v)-knob-bottom\(c)", k1 - 13, k1)
+        }
+        if pressed != 0, let art = tpsArt("scroller-arrows-\(v)-pressed") {
+            let split = len - 38 + 8 + (vertical ? 14 : 13)
+            NSGraphicsContext.saveGraphicsState()
+            axis(pressed < 0 ? len - 38 : split, pressed < 0 ? split : len).clip()
+            art.draw(in: axis(len - 38, len), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            NSGraphicsContext.restoreGraphicsState()
+        }
+    }
+
+    private func lineStep(_ d: CGFloat) {
+        guard let sv = superview as? NSScrollView ?? enclosingScrollView else { return }
+        let cv = sv.contentView
+        var o = cv.bounds.origin
+        if vertical { o.y += d * sv.verticalLineScroll * (cv.isFlipped ? 1 : -1) } else { o.x += d * sv.horizontalLineScroll }
+        cv.scroll(to: cv.constrainBoundsRect(NSRect(origin: o, size: cv.bounds.size)).origin)
+        sv.reflectScrolledClipView(cv)
+    }
+    private func scroll(toValue v: CGFloat) {
+        guard let sv = superview as? NSScrollView ?? enclosingScrollView, let doc = sv.documentView else {
+            doubleValue = Double(v); sendAction(action, to: target); return
+        }
+        let cv = sv.contentView, i = cv.contentInsets, b = cv.bounds
+        var o = b.origin
+        if vertical {
+            let span = doc.frame.height - b.height + i.top + i.bottom
+            o.y = cv.isFlipped ? -i.top + v * span : doc.frame.height - b.height + i.top - v * span
+        } else {
+            o.x = -i.left + v * (doc.frame.width - b.width + i.left + i.right)
+        }
+        cv.scroll(to: cv.constrainBoundsRect(NSRect(origin: o, size: b.size)).origin)
+        sv.reflectScrolledClipView(cv)
+    }
+    private func dragKnob(_ e: NSEvent) {
+        func at(_ ev: NSEvent) -> CGFloat { let p = convert(ev.locationInWindow, from: nil); return vertical ? p.y : p.x }
+        let grab = at(e) - knobSpan.0
+        while let ev = window?.nextEvent(matching: [.leftMouseUp, .leftMouseDragged]) {
+            let (a, b) = slot, (k0, k1) = knobSpan, room = b - a - (k1 - k0)
+            if room > 0 { scroll(toValue: min(1, max(0, (at(ev) - grab - a) / room))) }
+            if ev.type == .leftMouseUp { return }
+            displayIfNeeded()
+        }
+    }
+    override func mouseDown(with e: NSEvent) {
+        let q = convert(e.locationInWindow, from: nil)
+        if hasKnob, rect(for: .knob).contains(q) { return dragKnob(e) }
+        guard let d = arrow(at: q) else { return super.mouseDown(with: e) }
+        let r = arrowRect(d)
+        pressed = d; lineStep(d); displayIfNeeded()
+        NSEvent.startPeriodicEvents(afterDelay: 0.35, withPeriod: 0.05)
+        defer { NSEvent.stopPeriodicEvents(); pressed = 0 }
+        var inside = true
+        while let ev = window?.nextEvent(matching: [.leftMouseUp, .leftMouseDragged, .periodic]) {
+            if ev.type == .leftMouseUp { return }
+            if ev.type == .leftMouseDragged { inside = r.contains(convert(ev.locationInWindow, from: nil)); pressed = inside ? d : 0 }
+            else if inside { lineStep(d) }
+            displayIfNeeded()
+        }
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let names = [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+                     NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification]
+        names.forEach { NotificationCenter.default.removeObserver(self, name: $0, object: nil) }
+        if let w = window { names.forEach { NotificationCenter.default.addObserver(self, selector: #selector(windowStateChanged), name: $0, object: w) } }
+    }
+    @objc private func windowStateChanged() { needsDisplay = true }
 }
 
 final class TPSOutline: NSOutlineView {
@@ -1115,8 +1239,10 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
         scroll.frame = bounds
         scroll.autoresizingMask = [.width, .height]
         scroll.verticalScroller = TPSLegacyScroller()
+        scroll.horizontalScroller = TPSLegacyScroller()
         scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = false
+        scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
         scroll.scrollerStyle = .legacy
         scroll.drawsBackground = true
         scroll.borderType = .noBorder
@@ -1783,6 +1909,13 @@ final class TPSContainer: NSView {
         return TPSContainer(frame: NSRect(x: 0, y: 0, width: 640, height: 520))
     }
     private static func c(_ v: NSView) -> TPSContainer? { v as? TPSContainer }
+    @objc public static func adoptLegacyScrollers(_ sv: NSScrollView) {
+        guard !(sv.verticalScroller is TPSLegacyScroller) else { return }
+        sv.verticalScroller = TPSLegacyScroller()
+        sv.horizontalScroller = TPSLegacyScroller()
+        sv.scrollerStyle = .legacy
+        sv.autohidesScrollers = true
+    }
 
     @objc public static func update(_ container: NSView, items: [TPSItem]) {
         c(container)?.setRoots(items)

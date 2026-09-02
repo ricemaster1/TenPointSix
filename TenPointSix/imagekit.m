@@ -522,6 +522,14 @@ static BOOL tps_is_gallery(id container) {
 - (BOOL)canShowPreviewPane { return !tps_is_gallery(self) && ZKOrig(BOOL); }
 @end
 
+@interface TPS_TSidebarScrollView : NSScrollView @end
+@implementation TPS_TSidebarScrollView
+- (void)viewDidMoveToWindow {
+    ZKOrig(void);
+    if (self.window) [TPSCarousel adoptLegacyScrollers:self];
+}
+@end
+
 void imagekit_install(void) {
     Class cls = objc_getClass("TGalleryCollectionViewController");
     if (!cls) return;
@@ -530,4 +538,6 @@ void imagekit_install(void) {
     if (objc_getClass("TBrowserContainerController"))
         tps_log(ZKSwizzle(TPS_TBrowserContainerController, TBrowserContainerController)
                 ? "install: container ZKSwizzle OK" : "install: container ZKSwizzle FAILED");
+    if (objc_getClass("TSidebarScrollView"))
+        tps_log(ZKSwizzle(TPS_TSidebarScrollView, TSidebarScrollView) ? "install: sidebar ZKSwizzle OK" : "install: sidebar ZKSwizzle FAILED");
 }
