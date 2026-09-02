@@ -578,6 +578,15 @@ static BOOL tps_is_gallery(id container) {
 - (BOOL)canShowPreviewPane { return !tps_is_gallery(self) && ZKOrig(BOOL); }
 @end
 
+// SL's sidebar scrolls with the same Aqua scroller as the list
+@interface TPS_TSidebarScrollView : NSScrollView @end
+@implementation TPS_TSidebarScrollView
+- (void)viewDidMoveToWindow {
+    ZKOrig(void);
+    if (self.window) [TPSCarousel adoptLegacyScrollers:self];
+}
+@end
+
 // gated install (constructor calls this after the kill-switch + bundle gate)
 void imagekit_install(void) {
     Class cls = objc_getClass("TGalleryCollectionViewController");
@@ -587,4 +596,6 @@ void imagekit_install(void) {
     if (objc_getClass("TBrowserContainerController"))
         tps_log(ZKSwizzle(TPS_TBrowserContainerController, TBrowserContainerController)
                 ? "install: container ZKSwizzle OK" : "install: container ZKSwizzle FAILED");
+    if (objc_getClass("TSidebarScrollView"))
+        tps_log(ZKSwizzle(TPS_TSidebarScrollView, TSidebarScrollView) ? "install: sidebar ZKSwizzle OK" : "install: sidebar ZKSwizzle FAILED");
 }
