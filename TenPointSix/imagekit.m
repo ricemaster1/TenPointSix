@@ -13,7 +13,7 @@
 // ammonia-injected, ZKSwizzle-hooked into the gallery VC. Details: changelog/worklog.
 
 static NSString *const kMountID = @"TPS.imagekit.coverflow";
-static const void *kSigKey     = &kSigKey;      // assoc key: last item-set signature (NSNumber)
+static const void *kSigKey     = &kSigKey;      // assoc key: folder|hidden signature of the last load (NSString)
 static const void *kPendingKey = &kPendingKey;  // assoc key: a deferred sync is queued      (BOOL)
 static const void *kSelOnlyKey = &kSelOnlyKey;  // assoc key: pending sync is selection-only  (BOOL)
 static const void *kSelKey     = &kSelKey;      // assoc key: last Finder selection idx pushed (NSNumber)
@@ -83,16 +83,6 @@ static NSView *tps_reassert(id vc) {
                 id vv = wv; if (vv) @try { tps_schedule(vv, NO); } @catch (__unused NSException *e) {}
             });
         } @catch (__unused NSException *e) {}
-    }];
-    [TPSCarousel setDroppedHandler:carousel handler:^{   // a drop landed in the ⌘4 folder: rebuild once Finder lists it
-        id v = wvc; NSView *car = wcar; if (!v || !car) return;
-        objc_setAssociatedObject(car, kSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);   // force the next sync to rebuild
-        __weak id wv2 = v;
-        const double delays[] = {0.15, 0.6, 1.5};
-        for (int i = 0; i < 3; i++)
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[i] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                id vv = wv2; if (vv) @try { tps_schedule(vv, NO); } @catch (__unused NSException *e) {}
-            });
     }];
     [TPSCarousel setFinderController:carousel controller:(NSResponder *)vc];   // native file ops: Finder's commands
     [TPSCarousel setDropHandler:carousel handler:^NSUInteger(NSInteger phase, id<NSDraggingInfo> info, NSURL *target) {
@@ -221,15 +211,12 @@ static NSView *tps_mounted(id vc) {
     return host.superview ? tps_find_carousel(host.superview) : nil;
 }
 
-static unsigned long long tps_item_count(id vc) {
-    if (![vc respondsToSelector:@selector(itemCount)]) return 0;
-    return ((unsigned long long (*)(id, SEL))objc_msgSend)(vc, @selector(itemCount));
-}
 static inline TPSNodeRet tps_node_at(id vc, unsigned long long i) {
     return ((TPSNodeRet (*)(id, SEL, unsigned long long))objc_msgSend)(vc, @selector(nodeAtIndex:), i);
 }
-static inline NSImage *tps_icon_for(id vc, TPSNodeRet *node) {
-    return ((id (*)(id, SEL, const void *))objc_msgSend)(vc, @selector(iconImageForNode:), node);
+static unsigned long long tps_item_count(id vc) {
+    if (![vc respondsToSelector:@selector(itemCount)]) return 0;
+    return ((unsigned long long (*)(id, SEL))objc_msgSend)(vc, @selector(itemCount));
 }
 static NSURL *tps_url_for(TPSNodeRet *node) {
     Class gwc = objc_getClass("TGlobalWindowController");
@@ -280,51 +267,43 @@ static void tps_select_urls(id vc, NSArray<NSURL *> *urls) {
 
 // mirror Finder's gallery nodes -> carousel; rebuild only when the folder^count signature changes
 static void tps_sync(id vc, NSView *carousel, BOOL selectionOnly) {
-    unsigned long long count = 0;
-    @try { count = tps_item_count(vc); } @catch (__unused NSException *e) {}
-
     BOOL rebuilt = NO;
     if (!selectionOnly) {
-        NSURL *folder = tps_current_folder(carousel.window);
-        [TPSCarousel setCurrentFolder:carousel url:folder];
-        unsigned long sig = ((unsigned long)(folder ? folder.path.hash : 0)) ^ ((unsigned long)count << 1);
-        NSNumber *lastSig = objc_getAssociatedObject(carousel, kSigKey);
-        if (!lastSig || lastSig.unsignedLongValue != sig) {
-            NSArray<NSURLResourceKey> *keys = @[NSURLContentModificationDateKey, NSURLFileSizeKey,
-                                                NSURLLocalizedTypeDescriptionKey, NSURLIsDirectoryKey];
-            NSDateFormatter *df = [NSDateFormatter new];
-            df.dateStyle = NSDateFormatterMediumStyle; df.timeStyle = NSDateFormatterShortStyle;
-            NSMutableArray<TPSItem *> *items = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
-            for (unsigned long long i = 0; i < count; i++) {
-                TPSNodeRet node; memset(&node, 0, sizeof(node));
-                @try { node = tps_node_at(vc, i); } @catch (__unused NSException *e) {}
-                NSImage *icon = nil; NSURL *u = nil;
-                @try { u = tps_url_for(&node); } @catch (__unused NSException *e) {}
-                tps_node_release(node.ref);
-                // the file itself as the icon (thumbnail for images, workspace icon otherwise) — NOT
-                // NSWorkspace.iconForFile: (blank gray glyph for PNGs) and NOT Finder's iconImageForNode: (dies on
-                // a cancelled drag). imagekit.m can't reach Swift's tpsFileIcon, so draw the file directly here.
-                if (u) {
-                    icon = [[NSImage alloc] initWithContentsOfFile:u.path];
-                    if (!icon || icon.representations.count == 0) icon = [NSWorkspace.sharedWorkspace iconForFile:u.path];
+        // the gallery's target node names what it shows: a real folder → its directory; a virtual container (search,
+        // Recents) has no file URL → Finder's items. The window's URL only when there's no target node at all.
+        NSURL *target = nil, *restorable = tps_current_folder(carousel.window);
+        const void *t = NULL;
+        @try {
+            t = [vc respondsToSelector:@selector(target)] ? ((const void *(*)(id, SEL))objc_msgSend)(vc, @selector(target)) : NULL;
+            if (t) target = tps_url_for((TPSNodeRet *)t);
+        } @catch (__unused NSException *e) {}
+        NSURL *folder = t ? target : restorable;
+        NSNumber *isDir = nil;
+        [folder getResourceValue:&isDir forKey:NSURLIsDirectoryKey error:NULL];
+        if (!folder.isFileURL || !isDir.boolValue) folder = nil;
+        BOOL hidden = NO;
+        Class ud = objc_getClass("TUserDefaults");
+        if (ud && [ud respondsToSelector:@selector(showAllFiles)]) hidden = ((BOOL (*)(Class, SEL))objc_msgSend)(ud, @selector(showAllFiles));
+        unsigned long long count = 0;
+        if (!folder) @try { count = tps_item_count(vc); } @catch (__unused NSException *e) {}
+        NSString *sig = folder ? [NSString stringWithFormat:@"%@|%d", folder.path, hidden] : [NSString stringWithFormat:@"nodes|%llu|%d", count, hidden];
+        if (![objc_getAssociatedObject(carousel, kSigKey) isEqual:sig]) {
+            CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+            if (folder) [TPSCarousel loadFolder:carousel url:folder showHidden:hidden];
+            else {
+                NSMutableArray<NSURL *> *urls = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
+                for (unsigned long long i = 0; i < count; i++) {
+                    TPSNodeRet node; memset(&node, 0, sizeof(node));
+                    NSURL *u = nil;
+                    @try { node = tps_node_at(vc, i); u = tps_url_for(&node); } @catch (__unused NSException *e) {}
+                    tps_node_release(node.ref);
+                    if (u.isFileURL) [urls addObject:u];
                 }
-                NSString *name = u.lastPathComponent ?: @"?";
-                NSString *mod = @"", *sz = @"", *kind = @"";
-                NSDate *modDate = nil; long long bytes = 0;
-                BOOL isDir = NO;
-                if (u) { @try {
-                    NSDictionary *rv = [u resourceValuesForKeys:keys error:NULL];
-                    NSDate *d = rv[NSURLContentModificationDateKey]; if (d) { mod = [df stringFromDate:d]; modDate = d; }
-                    isDir = [rv[NSURLIsDirectoryKey] boolValue];
-                    NSNumber *fsz = rv[NSURLFileSizeKey]; bytes = fsz.longLongValue;
-                    sz = isDir ? @"--" : (fsz ? [NSByteCountFormatter stringFromByteCount:fsz.longLongValue countStyle:NSByteCountFormatterCountStyleFile] : @"");
-                    kind = rv[NSURLLocalizedTypeDescriptionKey] ?: (isDir ? @"Folder" : @"");
-                } @catch (__unused NSException *e) {} }
-                [items addObject:[[TPSItem alloc] initWithIcon:(icon ?: [NSImage new]) name:name modified:mod size:sz kind:kind url:u
-                                                         isDir:isDir modDate:modDate sizeBytes:isDir ? -1 : bytes]];
+                [TPSCarousel loadItems:carousel urls:urls];
             }
-            [TPSCarousel update:carousel items:items];
-            objc_setAssociatedObject(carousel, kSigKey, @(sig), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            tps_logf([NSString stringWithFormat:@"load: %@ %lu rows %.0f ms (target %@, window %@)", folder ? folder.lastPathComponent : @"<finder items>",
+                      (unsigned long)[TPSCarousel rootCount:carousel], (CFAbsoluteTimeGetCurrent() - t0) * 1000, target.path ?: target, restorable.path]);
+            objc_setAssociatedObject(carousel, kSigKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             rebuilt = YES;
         }
     }
@@ -347,6 +326,7 @@ static void tps_sync(id vc, NSView *carousel, BOOL selectionOnly) {
     }
 }
 
+static void tps_mount_pass(id vc, int tries);
 // one deferred mount+sync per runloop turn (the VC's view isn't parented synchronously in the hooks),
 // coalesced per VC; also lands after Finder's layout pass (no surgery inside a constraint critical section)
 static void tps_schedule(id vc, BOOL selectionOnly) {
@@ -357,16 +337,22 @@ static void tps_schedule(id vc, BOOL selectionOnly) {
     objc_setAssociatedObject(vc, kPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(vc, kSelOnlyKey, @(selectionOnly), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak id wvc = vc;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        id v = wvc;
-        if (!v) return;
-        BOOL selOnly = [objc_getAssociatedObject(v, kSelOnlyKey) boolValue];
-        objc_setAssociatedObject(v, kPendingKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        @try {
-            NSView *carousel = tps_reassert(v);
-            if (carousel) tps_sync(v, carousel, selOnly);
-        } @catch (__unused NSException *e) {}
-    });
+    dispatch_async(dispatch_get_main_queue(), ^{ tps_mount_pass(wvc, 0); });
+}
+static void tps_mount_pass(id vc, int tries) {
+    if (!vc) return;
+    BOOL selOnly = [objc_getAssociatedObject(vc, kSelOnlyKey) boolValue];
+    objc_setAssociatedObject(vc, kPendingKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSView *carousel = nil;
+    @try { carousel = tps_reassert(vc); if (carousel) tps_sync(vc, carousel, selOnly); } @catch (__unused NSException *e) {}
+    if (carousel) { if (tries) tps_logf([NSString stringWithFormat:@"mount: after %d extra passes", tries]); return; }
+    if (tries < 20) {
+        __weak id wvc = vc;
+        dispatch_async(dispatch_get_main_queue(), ^{ tps_mount_pass(wvc, tries + 1); });
+    } else {
+        [(NSViewController *)vc viewIfLoaded].hidden = NO;   // never leave Finder's gallery hidden with nothing over it
+        tps_log("mount: gave up after 20 passes, stock gallery shown");
+    }
 }
 
 // Finder's own drop, the lifecycle its TCollectionView drives: begin TDragAndDrop (= TBaseBrowserViewController's
@@ -540,8 +526,11 @@ static id<NSPasteboardWriting> tps_finder_writer(NSURL *u) {
         if ([cc respondsToSelector:@selector(configurePreviewPane:animated:)])
             ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(cc, @selector(configurePreviewPane:animated:), NO, NO);
     } @catch (__unused NSException *e) {}
-    @try { tps_schedule(self, NO); }
-    @catch (NSException *e) { tps_logf([NSString stringWithFormat:@"configureView EXC %@ — %@", e.name, e.reason]); }
+    @try {
+        [(NSViewController *)self viewIfLoaded].hidden = YES;
+        tps_hero_view(self).hidden = YES;
+        tps_schedule(self, NO);
+    } @catch (NSException *e) { tps_logf([NSString stringWithFormat:@"configureView EXC %@ — %@", e.name, e.reason]); }
 }
 
 - (void)updateLayoutController {   // also the in-place-nav trigger
@@ -587,6 +576,31 @@ static BOOL tps_is_gallery(id container) {
 }
 @end
 
+// Finder's items changed (insert/remove/resort, or the first population): in Finder-items mode (Trash, Recents,
+// search — no directory to watch) rebuild from them. Added onto the gallery class with Finder's own runtime type
+// encoding (the C++ change struct isn't in any header), calling the inherited implementation through.
+static IMP tps_items_orig[2];
+static void tps_items_changed(id self, SEL _cmd, const void *change, int k) {
+    if (tps_items_orig[k]) ((void (*)(id, SEL, const void *))tps_items_orig[k])(self, _cmd, change);
+    @try {
+        NSView *car = tps_mounted(self);
+        if (car && [objc_getAssociatedObject(car, kSigKey) hasPrefix:@"nodes|"]) {
+            objc_setAssociatedObject(car, kSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            tps_schedule(self, NO);
+        }
+    } @catch (__unused NSException *e) {}
+}
+static void tps_items_did_change(id self, SEL _cmd, const void *c) { tps_items_changed(self, _cmd, c, 0); }
+static void tps_source_changed(id self, SEL _cmd, const void *c) { tps_items_changed(self, _cmd, c, 1); }
+static BOOL tps_hook_inherited(Class cls, SEL sel, IMP imp, IMP *orig) {
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return NO;
+    *orig = method_getImplementation(m);
+    if (class_addMethod(cls, sel, imp, method_getTypeEncoding(m))) return YES;   // inherited: our override calls the base
+    *orig = method_setImplementation(class_getInstanceMethod(cls, sel), imp);    // the gallery's own: replace, keep orig
+    return YES;
+}
+
 // gated install (constructor calls this after the kill-switch + bundle gate)
 void imagekit_install(void) {
     Class cls = objc_getClass("TGalleryCollectionViewController");
@@ -596,6 +610,9 @@ void imagekit_install(void) {
     if (objc_getClass("TBrowserContainerController"))
         tps_log(ZKSwizzle(TPS_TBrowserContainerController, TBrowserContainerController)
                 ? "install: container ZKSwizzle OK" : "install: container ZKSwizzle FAILED");
+    BOOL items = tps_hook_inherited(cls, @selector(dataSourceItemsDidChange:), (IMP)tps_items_did_change, &tps_items_orig[0]);
+    BOOL source = tps_hook_inherited(cls, @selector(dataSourceChanged:), (IMP)tps_source_changed, &tps_items_orig[1]);
+    tps_logf([NSString stringWithFormat:@"install: items-changed hooks %d/%d", items, source]);
     if (objc_getClass("TSidebarScrollView"))
         tps_log(ZKSwizzle(TPS_TSidebarScrollView, TSidebarScrollView) ? "install: sidebar ZKSwizzle OK" : "install: sidebar ZKSwizzle FAILED");
 }
