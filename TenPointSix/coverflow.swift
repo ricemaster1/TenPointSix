@@ -1,5 +1,6 @@
 import Cocoa
 import QuartzCore
+import UniformTypeIdentifiers
 
 private func tpsLog(_ s: String) {
     guard let d = "\(Int(Date().timeIntervalSince1970)) \(s)\n".data(using: .utf8) else { return }
@@ -9,7 +10,7 @@ private func tpsLog(_ s: String) {
 }
 
 @objc public final class TPSItem: NSObject {
-    @objc public let icon: NSImage
+    @objc public var icon: NSImage
     @objc public let name: String
     @objc public let modified: String
     @objc public let size: String
@@ -18,6 +19,8 @@ private func tpsLog(_ s: String) {
     @objc public let isDir: Bool
     public let modDate: Date?
     public let sizeBytes: Int64
+    var iconKey: NSString?
+    var thumbPending = false
     @objc public init(icon: NSImage, name: String, modified: String, size: String, kind: String,
                       url: NSURL?, isDir: Bool) {
         self.icon = icon; self.name = name; self.modified = modified; self.size = size; self.kind = kind
@@ -103,19 +106,67 @@ func tpsPasteboardItem(for url: URL) -> NSPasteboardItem {
     return item
 }
 
-func tpsFileIcon(for url: URL, size: CGFloat) -> NSImage {
-    if let img = NSImage(contentsOfFile: url.path), !img.representations.isEmpty {
-        let s = img.size
-        if s.width > 0, s.height > 0 {
-            let k = min(size / s.width, size / s.height)
-            img.size = NSSize(width: s.width * k, height: s.height * k)
-            return img
-        }
-    }
-    let ic = NSWorkspace.shared.icon(forFile: url.path)
+let tpsIconCache: NSCache<NSString, NSImage> = { let c = NSCache<NSString, NSImage>(); c.countLimit = 2000; return c }()
+private var tpsTypeIcons: [String: NSImage] = [:]
+private func tpsTypeIcon(_ t: UTType) -> NSImage {
+    if let i = tpsTypeIcons[t.identifier] { return i }
+    var r = NSRect(x: 0, y: 0, width: 256, height: 256)
+    let src = NSWorkspace.shared.icon(for: t)
+    let i = src.cgImage(forProposedRect: &r, context: nil, hints: nil).map { NSImage(cgImage: $0, size: NSSize(width: 128, height: 128)) } ?? src
+    tpsTypeIcons[t.identifier] = i
+    return i
+}
+func tpsWorkspaceIcon(_ u: URL, size: CGFloat = 128) -> NSImage {
+    let ic = NSWorkspace.shared.icon(forFile: u.path)
     ic.size = NSSize(width: size, height: size)
     return ic
 }
+
+private let tpsItemKeys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey, .localizedTypeDescriptionKey, .isDirectoryKey, .contentTypeKey]
+private let tpsDateFormat: DateFormatter = { let f = DateFormatter(); f.dateStyle = .medium; f.timeStyle = .short; return f }()
+func tpsItem(_ u: URL) -> TPSItem {
+    let rv = try? u.resourceValues(forKeys: Set(tpsItemKeys))
+    let isDir = rv?.isDirectory ?? false
+    let key = "\(u.path)|\(rv?.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0)|\(rv?.fileSize ?? -1)" as NSString
+    var icon = tpsIconCache.object(forKey: key), pending = false
+    if icon == nil {
+        if !isDir, let t = rv?.contentType, t.conforms(to: .image) || t.conforms(to: .pdf) { icon = tpsTypeIcon(t); pending = true }
+        else { let ic = tpsWorkspaceIcon(u); tpsIconCache.setObject(ic, forKey: key); icon = ic }
+    }
+    let it = TPSItem(icon: icon ?? NSImage(), name: u.lastPathComponent, modified: rv?.contentModificationDate.map { tpsDateFormat.string(from: $0) } ?? "",
+                     size: isDir ? "--" : (rv?.fileSize.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? ""),
+                     kind: rv?.localizedTypeDescription ?? (isDir ? "Folder" : ""), url: u as NSURL, isDir: isDir,
+                     modDate: rv?.contentModificationDate, sizeBytes: isDir ? -1 : Int64(rv?.fileSize ?? 0))
+    it.iconKey = key; it.thumbPending = pending
+    return it
+}
+func tpsListing(_ dir: URL, hidden: Bool) -> [TPSItem] {
+    let kids = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: tpsItemKeys, options: hidden ? [] : [.skipsHiddenFiles])) ?? []
+    return kids.sorted { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }.map(tpsItem)
+}
+
+func tpsImageThumb(_ url: URL, size: CGFloat) -> NSImage? {
+    let thumb: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                  kCGImageSourceThumbnailMaxPixelSize: 512]
+    var out: CGImage?
+    if let src = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary), CGImageSourceGetCount(src) > 0 {
+        out = CGImageSourceCreateThumbnailAtIndex(src, 0, thumb as CFDictionary)
+    } else if let page = CGPDFDocument(url as CFURL)?.page(at: 1) {
+        let box = page.getBoxRect(.cropBox), k = 512 / max(box.width, box.height, 1)
+        let w = max(1, Int(box.width * k)), h = max(1, Int(box.height * k))
+        if let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+            ctx.setFillColor(.white); ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            ctx.concatenate(page.getDrawingTransform(.cropBox, rect: CGRect(x: 0, y: 0, width: w, height: h), rotate: 0, preserveAspectRatio: true))
+            ctx.drawPDFPage(page)
+            out = ctx.makeImage()
+        }
+    }
+    guard let cg = out, cg.width > 0, cg.height > 0 else { return nil }
+    let k = min(size / CGFloat(cg.width), size / CGFloat(cg.height))
+    return NSImage(cgImage: cg, size: NSSize(width: CGFloat(cg.width) * k, height: CGFloat(cg.height) * k))
+}
+func tpsFileIcon(for url: URL, size: CGFloat) -> NSImage { tpsImageThumb(url, size: size) ?? tpsWorkspaceIcon(url, size: size) }
 
 func tpsDragGhost(url: URL, name: String, iconSize: CGFloat) -> NSImage {
     let iconA: CGFloat = 0.45, textA: CGFloat = 0.45
@@ -210,13 +261,15 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
 
     func update(images: [NSImage], names: [String], urls: [URL?], selecting new: Int) {
         let key = { (u: URL?) in u?.standardizedFileURL.path ?? "" }
-        var pool: [String: [CALayer]] = [:]
-        for (i, u) in self.urls.enumerated() where i < covers.count { pool[key(u), default: []].append(covers[i]) }
+        var pool: [String: [(CALayer, NSImage?)]] = [:]
+        for (i, u) in self.urls.enumerated() where i < covers.count {
+            pool[key(u), default: []].append((covers[i], i < self.images.count ? self.images[i] : nil))
+        }
         covers = urls.enumerated().map { i, u in
-            if let c = pool[key(u)]?.first { pool[key(u)]?.removeFirst(); return c }
+            if let (c, img) = pool[key(u)]?.first, img === images[i] { pool[key(u)]?.removeFirst(); return c }
             let c = makeCover(images[i], side: CoverFlowGeometry.coverSize); layer?.addSublayer(c); return c
         }
-        pool.values.joined().forEach { $0.removeFromSuperlayer() }
+        pool.values.joined().forEach { $0.0.removeFromSuperlayer() }
         self.names = names; self.urls = urls
         reordering = true; self.images = images; reordering = false
         let at = min(selectedIndex, max(0, covers.count - 1))
@@ -224,6 +277,18 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
         layouts = covers.indices.map { CoverFlowGeometry.slot($0, selected: at) }
         positionAll()
         selectedIndex = max(0, min(new, covers.count - 1))
+    }
+
+    func setImage(_ img: NSImage, at i: Int) {
+        guard i < covers.count, i < images.count else { return }
+        let old = covers[i], c = makeCover(img, side: CoverFlowGeometry.coverSize)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        c.position = old.position; c.transform = old.transform; c.zPosition = old.zPosition; c.isHidden = old.isHidden
+        c.sublayers?.first { $0.name == "fog" }?.opacity = old.sublayers?.first { $0.name == "fog" }?.opacity ?? 0
+        layer?.replaceSublayer(old, with: c)
+        CATransaction.commit()
+        covers[i] = c
+        reordering = true; images[i] = img; reordering = false
     }
 
     private func rebuild() {
@@ -264,8 +329,9 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
         return NSImage(cgImage: c, size: NSSize(width: r.width, height: r.height))
     }
 
+    private let trimmed = NSMapTable<NSImage, NSImage>(keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
     private func makeCover(_ raw: NSImage, side: CGFloat) -> CALayer {
-        let img = trimToOpaque(raw)
+        let img = trimmed.object(forKey: raw) ?? { let t = trimToOpaque(raw); trimmed.setObject(t, forKey: raw); return t }()
         let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil)
         let aspect = (cg.map { $0.height > 0 ? CGFloat($0.width) / CGFloat($0.height) : 1 }) ?? 1
         let iconW = side * min(aspect, 1), iconH = side * min(1 / aspect, 1)
@@ -1403,47 +1469,14 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
     }
 
     func refreshRootsFromFolder() -> [TPSItem] {
-        guard let url = currentFolderURL else { return [] }
-        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey, .localizedTypeDescriptionKey, .isDirectoryKey]
-        let opts: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
-        let df = DateFormatter(); df.dateStyle = .medium; df.timeStyle = .short
-        guard let kids = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: opts) else { return [] }
-        var items: [TPSItem] = []
-        for ku in kids.sorted(by: { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }) {
-            let rv = try? ku.resourceValues(forKeys: Set(keys))
-            let isDir = rv?.isDirectory ?? false
-            let ic = tpsFileIcon(for: ku, size: 128)
-            let mod = rv?.contentModificationDate.map { df.string(from: $0) } ?? ""
-            let sz = isDir ? "--" : (rv?.fileSize.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? "")
-            let kind = rv?.localizedTypeDescription ?? (isDir ? "Folder" : "")
-            items.append(TPSItem(icon: ic, name: ku.lastPathComponent, modified: mod, size: sz, kind: kind, url: ku as NSURL, isDir: isDir,
-                                 modDate: rv?.contentModificationDate, sizeBytes: isDir ? -1 : Int64(rv?.fileSize ?? 0)))
-        }
+        let items = currentFolderURL.map { tpsListing($0, hidden: showHidden) } ?? []
         setRoots(items)
         return items
     }
 
     private func loadChildren(_ node: TPSNode) -> [TPSNode] {
         if let c = node.children { return c }
-        var out: [TPSNode] = []
-        if node.isFolder, let url = node.url {
-            let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey, .localizedTypeDescriptionKey, .isDirectoryKey]
-            let opts: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
-            let df = DateFormatter(); df.dateStyle = .medium; df.timeStyle = .short
-            if let kids = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: opts) {
-                for ku in kids.sorted(by: { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }) {
-                    let rv = try? ku.resourceValues(forKeys: Set(keys))
-                    let isDir = rv?.isDirectory ?? false
-                    let ic = NSWorkspace.shared.icon(forFile: ku.path); ic.size = NSSize(width: 128, height: 128)
-                    let mod = rv?.contentModificationDate.map { df.string(from: $0) } ?? ""
-                    let sz = isDir ? "--" : (rv?.fileSize.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? "")
-                    let kind = rv?.localizedTypeDescription ?? (isDir ? "Folder" : "")
-                    let it = TPSItem(icon: ic, name: ku.lastPathComponent, modified: mod, size: sz, kind: kind, url: ku as NSURL, isDir: isDir,
-                                     modDate: rv?.contentModificationDate, sizeBytes: isDir ? -1 : Int64(rv?.fileSize ?? 0))
-                    out.append(TPSNode(it, parent: node))
-                }
-            }
-        }
+        var out = node.isFolder ? node.url.map { tpsListing($0, hidden: showHidden).map { TPSNode($0, parent: node) } } ?? [] : []
         let cmp = itemComparator(sortColumn, sortAscending)
         out.sort { cmp($0.item, $1.item) }
         node.children = out
@@ -1660,7 +1693,41 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
         (0..<outline.numberOfRows).compactMap { outline.item(atRow: $0) as? TPSNode }.filter { !$0.isSection }
     }
     var onRowsChanged: (() -> Void)?
-    func outlineViewItemDidExpand(_ n: Notification) { onRowsChanged?() }
+    var restoring = false
+    func outlineViewItemDidExpand(_ n: Notification) { if !restoring { onRowsChanged?() } }
+    func expandedPaths() -> Set<String> {
+        Set((0..<outline.numberOfRows).compactMap { r in
+            (outline.item(atRow: r) as? TPSNode).flatMap { outline.isItemExpanded($0) ? $0.url?.standardizedFileURL.path : nil }
+        })
+    }
+    func expand(paths: Set<String>) {
+        var r = 0
+        while r < outline.numberOfRows {
+            if let n = outline.item(atRow: r) as? TPSNode, n.isFolder, let p = n.url?.standardizedFileURL.path, paths.contains(p) {
+                outline.expandItem(n)
+            }
+            r += 1
+        }
+    }
+    func select(paths: Set<String>, caret: String?) -> Bool {
+        func path(_ r: Int) -> String? { (outline.item(atRow: r) as? TPSNode)?.url?.standardizedFileURL.path }
+        let rows = (0..<outline.numberOfRows).filter { path($0).map(paths.contains) ?? false }
+        let c = caret.flatMap { cp in (0..<outline.numberOfRows).first { path($0) == cp } }
+        suppress = true
+        outline.selectRowIndexes(IndexSet(rows), byExtendingSelection: false)
+        if let c { outline.selectRowIndexes(IndexSet(integer: c), byExtendingSelection: true) }
+        suppress = false
+        return c != nil || caret == nil
+    }
+    func selectRow(_ r: Int) {
+        guard outline.numberOfRows > 0 else { return }
+        outline.selectRowIndexes(IndexSet(integer: max(0, min(r, outline.numberOfRows - 1))), byExtendingSelection: false)
+    }
+    var caretRow: Int { outline.selectedRow }
+    func reloadIcon(of node: TPSNode) {
+        let r = outline.row(forItem: node), c = outline.column(withIdentifier: NSUserInterfaceItemIdentifier("name"))
+        if r >= 0, c >= 0 { outline.reloadData(forRowIndexes: IndexSet(integer: r), columnIndexes: IndexSet(integer: c)) }
+    }
     private var caretInClosing = false
     func outlineViewItemWillCollapse(_ n: Notification) {
         let folder = n.userInfo?["NSObject"] as? TPSNode
@@ -1735,33 +1802,117 @@ final class TPSContainer: NSView {
     var currentFolderURL: URL? {
         didSet {
             list.currentFolderURL = currentFolderURL
-            folderSig = nil
-            watchFolder()
+            if currentFolderURL != oldValue { watchFolder() }
         }
     }
-    var onDroppedIntoFolder: (() -> Void)? { didSet { list.onDroppedIntoFolder = onDroppedIntoFolder } }
+    func loadFolder(_ url: URL?, showHidden: Bool) {
+        list.showHidden = showHidden
+        currentFolderURL = url
+        if list.renameField != nil { refreshPending = true; return }
+        _ = list.refreshRootsFromFolder()
+        setFlow(list.visibleNodes())
+        flow.selectedIndex = 0
+        syncScrubber()
+        shownSig = listingSig()
+    }
     var onDraggedOut: (() -> Void)? { didSet { list.onDraggedOut = onDraggedOut } }
 
-    private var folderSig: String?
-    private var folderTimer: Timer?
+    private var stream: FSEventStreamRef?
+    private var refreshQueued = false
     private func watchFolder() {
-        folderTimer?.invalidate()
-        folderTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
-            guard let s = self, let url = s.currentFolderURL else { return }
-            let sig = ((try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []).joined(separator: "\u{1}")
-            guard sig != s.folderSig else { return }
-            let first = s.folderSig == nil
-            s.folderSig = sig
-            if !first { s.refreshFromFolder() }
+        if let s = stream { FSEventStreamStop(s); FSEventStreamInvalidate(s); FSEventStreamRelease(s); stream = nil }
+        guard let url = currentFolderURL else { return }
+        var ctx = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
+        let cb: FSEventStreamCallback = { _, info, n, paths, flags, _ in
+            guard let info else { return }
+            let dirs = Array((unsafeBitCast(paths, to: NSArray.self) as? [String] ?? []).prefix(n))
+            let rootMoved = (0..<n).contains { flags[$0] & FSEventStreamEventFlags(kFSEventStreamEventFlagRootChanged) != 0 }
+            Unmanaged<TPSContainer>.fromOpaque(info).takeUnretainedValue().folderChanged(dirs, rootMoved: rootMoved)
         }
+        let flags = kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagWatchRoot
+        guard let s = FSEventStreamCreate(nil, cb, &ctx, [url.path] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
+                                          0.05, FSEventStreamCreateFlags(flags)) else { return }
+        FSEventStreamSetDispatchQueue(s, .main)
+        FSEventStreamStart(s)
+        stream = s
     }
-    deinit { folderTimer?.invalidate() }
+    private func folderChanged(_ dirs: [String], rootMoved: Bool) {
+        func real(_ p: String) -> String { guard let r = realpath(p, nil) else { return p }; defer { free(r) }; return String(cString: r) }
+        guard let cur = currentFolderURL?.standardizedFileURL.path else { return }
+        let watched = Set(list.expandedPaths().map(real)).union([real(cur)])
+        let hit = rootMoved || dirs.contains { d in watched.contains(d.count > 1 && d.hasSuffix("/") ? String(d.dropLast()) : d) }
+        guard hit, !refreshQueued else { return }
+        refreshQueued = true
+        DispatchQueue.main.async { [weak self] in self?.refreshQueued = false; self?.refreshFromFolder() }
+    }
+    private var shownSig = ""
+    private func listingSig() -> String {
+        guard let cur = currentFolderURL else { return "" }
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
+        let opts: FileManager.DirectoryEnumerationOptions = list.showHidden ? [] : [.skipsHiddenFiles]
+        return ([cur.standardizedFileURL.path] + list.expandedPaths().sorted()).map { d in
+            let kids = (try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: d), includingPropertiesForKeys: keys, options: opts)) ?? []
+            return d + "\u{2}" + kids.map { u -> String in
+                let v = try? u.resourceValues(forKeys: Set(keys))
+                return "\(u.lastPathComponent)\u{1}\(v?.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0)\u{1}\(v?.fileSize ?? -1)"
+            }.sorted().joined(separator: "\u{3}")
+        }.joined(separator: "\u{4}")
+    }
+    deinit { if let s = stream { FSEventStreamStop(s); FSEventStreamInvalidate(s); FSEventStreamRelease(s) } }
 
     private func setFlow(_ nodes: [TPSNode]) {
         flowNodes = nodes
         flow.names = nodes.map { $0.item.name }
         flow.urls = nodes.map { $0.url }
         flow.images = nodes.map { $0.item.icon }
+        requestThumbs()
+    }
+
+    private var thumbQueue: [TPSItem] = []
+    private var thumbsInFlight = Set<ObjectIdentifier>()
+    private var thumbRankedFor = -1
+    var thumbsPending: Int { thumbQueue.count + thumbsInFlight.count }
+    private func requestThumbs() {
+        var seen = Set<ObjectIdentifier>()
+        thumbQueue = flowNodes.compactMap { n in
+            let id = ObjectIdentifier(n.item)
+            return n.item.thumbPending && !thumbsInFlight.contains(id) && seen.insert(id).inserted ? n.item : nil
+        }
+        thumbRankedFor = -1
+        pumpThumbs()
+    }
+    private func pumpThumbs() {
+        if thumbRankedFor != flow.selectedIndex, !thumbQueue.isEmpty {
+            var at: [ObjectIdentifier: Int] = [:]
+            for (i, n) in flowNodes.enumerated() { at[ObjectIdentifier(n.item)] = i }
+            let sel = flow.selectedIndex
+            func d(_ it: TPSItem) -> Int { abs((at[ObjectIdentifier(it)] ?? Int.max / 2) - sel) }
+            thumbQueue.sort { d($0) > d($1) }
+            thumbRankedFor = sel
+        }
+        while thumbsInFlight.count < 4, let it = thumbQueue.popLast() {
+            guard it.thumbPending, let url = it.url as URL? else { continue }
+            if let k = it.iconKey, let hit = tpsIconCache.object(forKey: k) { landThumb(it, hit); continue }
+            let id = ObjectIdentifier(it)
+            thumbsInFlight.insert(id)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let img = tpsImageThumb(url, size: 128)
+                DispatchQueue.main.async { [weak self] in
+                    guard let s = self else { return }
+                    s.thumbsInFlight.remove(id)
+                    s.landThumb(it, img ?? tpsWorkspaceIcon(url))
+                    s.pumpThumbs()
+                }
+            }
+        }
+    }
+    private func landThumb(_ it: TPSItem, _ img: NSImage) {
+        it.icon = img; it.thumbPending = false
+        if let k = it.iconKey { tpsIconCache.setObject(img, forKey: k) }
+        for (i, n) in flowNodes.enumerated() where n.item === it || (n.item.thumbPending && n.item.iconKey == it.iconKey) {
+            n.item.icon = img; n.item.thumbPending = false
+            flow.setImage(img, at: i); list.reloadIcon(of: n)
+        }
     }
     private func syncScrubber() {
         let n = flowNodes.count
@@ -1808,17 +1959,21 @@ final class TPSContainer: NSView {
         setFlow(list.visibleNodes())
         flow.selectedIndex = 0
         syncScrubber()
-        folderSig = nil
     }
 
     private func refreshFromFolder() {
         guard list.currentFolderURL != nil else { return }
         if list.renameField != nil { refreshPending = true; return }
-        let sel = flow.selectedIndex
+        guard listingSig() != shownSig else { return }
+        let open = list.expandedPaths(), row = list.caretRow
+        let sel = Set(list.selectedURLs().map { $0.standardizedFileURL.path }), caret = list.caretNode()?.url?.standardizedFileURL.path
+        list.restoring = true
         _ = list.refreshRootsFromFolder()
-        setFlow(list.visibleNodes())
-        flow.selectedIndex = max(0, min(sel, max(0, flowNodes.count - 1)))
-        syncScrubber()
+        list.expand(paths: open)
+        let kept = list.select(paths: sel, caret: caret)
+        list.restoring = false
+        flowFollowsRows()
+        if !kept { list.selectRow(row) }
     }
 
     private func handleListSelection() {
@@ -1845,6 +2000,8 @@ final class TPSContainer: NSView {
         flow.update(images: nodes.map { $0.item.icon }, names: nodes.map { $0.item.name }, urls: nodes.map { $0.url },
                     selecting: idx)
         syncScrubber()
+        requestThumbs()
+        shownSig = listingSig()
     }
 
     private func flowFollowsCaret(_ caret: TPSNode) {
@@ -1921,6 +2078,7 @@ final class TPSContainer: NSView {
         c(container)?.setRoots(items)
     }
     @objc public static func imageCount(_ container: NSView) -> Int { c(container)?.flow.images.count ?? 0 }
+    @objc public static func thumbsPending(_ container: NSView) -> Int { c(container)?.thumbsPending ?? 0 }
     @objc public static func rootCount(_ container: NSView) -> Int { c(container)?.list.roots.count ?? 0 }
     @objc public static func setContentInsetsTop(_ top: CGFloat, bottom: CGFloat, container: NSView) {
         guard let t = c(container), (t.topInset != top || t.bottomInset != bottom) else { return }
@@ -1933,8 +2091,13 @@ final class TPSContainer: NSView {
     @objc public static func setHiddenToggleHandler(_ container: NSView, handler: @escaping @convention(block) () -> Void) {
         c(container)?.onToggleHidden = { handler() }
     }
-    @objc public static func setDroppedHandler(_ container: NSView, handler: @escaping @convention(block) () -> Void) {
-        c(container)?.onDroppedIntoFolder = { handler() }
+    @objc public static func loadFolder(_ container: NSView, url: NSURL?, showHidden: Bool) {
+        c(container)?.loadFolder(url as URL?, showHidden: showHidden)
+    }
+    @objc public static func loadItems(_ container: NSView, urls: [URL]) {
+        guard let t = c(container) else { return }
+        t.currentFolderURL = nil
+        t.setRoots(urls.map(tpsItem))
     }
     @objc public static func setSelectionHandler(_ container: NSView, handler: @escaping @convention(block) ([URL]) -> Void) {
         c(container)?.onUserSelectNodes = { handler($0) }
@@ -1964,11 +2127,5 @@ final class TPSContainer: NSView {
     @objc public static func beginRename(_ container: NSView, url: NSURL,
                                          end: @escaping @convention(block) (String?) -> Void) -> Bool {
         c(container)?.beginRename(url: url as URL, end: end) ?? false
-    }
-    @objc public static func setCurrentFolder(_ container: NSView, url: NSURL?) {
-        c(container)?.currentFolderURL = url as URL?
-    }
-    @objc public static func invalidateItems(_ container: NSView) {
-        objc_setAssociatedObject(container, "TPS.sig", nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
 }
