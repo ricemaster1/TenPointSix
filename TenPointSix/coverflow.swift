@@ -941,6 +941,7 @@ final class TPSHeaderCorner: NSView {
 
 final class TPSLegacyScroller: NSScroller {
     override class var isCompatibleWithOverlayScrollers: Bool { false }
+    var gutterArt: String?
     private var vertical: Bool { bounds.height > bounds.width }
     private var len: CGFloat { vertical ? bounds.height : bounds.width }
     private var incLen: CGFloat { vertical ? 16 : 17 }
@@ -981,6 +982,7 @@ final class TPSLegacyScroller: NSScroller {
     override func draw(_ dirtyRect: NSRect) {
         let v = vertical ? "v" : "h", active = (window?.isKeyWindow ?? false) || (window?.isMainWindow ?? false)
         NSGraphicsContext.current?.imageInterpolation = .none
+        if let g = gutterArt, !hasKnob { blit(g, 0, len); return }
         blit("scroller-\(v)-start", 0, 18)
         blit("scroller-\(v)-body", 18, len - 44)
         blit("scroller-\(v)-end\(active ? "" : "-inactive")", len - 44, len)
@@ -2079,6 +2081,29 @@ final class TPSContainer: NSView {
     }
     @objc public static func imageCount(_ container: NSView) -> Int { c(container)?.flow.images.count ?? 0 }
     @objc public static func thumbsPending(_ container: NSView) -> Int { c(container)?.thumbsPending ?? 0 }
+    @objc public static func art(_ name: String) -> NSImage? { tpsArt(name) }
+    private static var pixelArtCache: [String: NSImage] = [:]
+    @objc public static func pixelArt(_ name: String) -> NSImage? {
+        if let i = pixelArtCache[name] { return i }
+        guard let src = tpsArt(name), let cg = src.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let r2 = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: cg.width * 2, pixelsHigh: cg.height * 2, bitsPerSample: 8,
+                                        samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 32)?
+                .retagging(with: .sRGB) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: r2)
+        NSGraphicsContext.current?.imageInterpolation = .none
+        NSGraphicsContext.current?.cgContext.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width * 2, height: cg.height * 2))
+        NSGraphicsContext.restoreGraphicsState()
+        let img = NSImage(size: NSSize(width: cg.width, height: cg.height))
+        img.addRepresentation(NSBitmapImageRep(cgImage: cg)); r2.size = img.size; img.addRepresentation(r2)
+        pixelArtCache[name] = img
+        return img
+    }
+    @objc public static func adoptBrowserColumnScroller(_ sv: NSScrollView) {
+        adoptLegacyScrollers(sv)
+        sv.autohidesScrollers = false
+        (sv.verticalScroller as? TPSLegacyScroller)?.gutterArt = "column-gutter"
+    }
     @objc public static func rootCount(_ container: NSView) -> Int { c(container)?.list.roots.count ?? 0 }
     @objc public static func setContentInsetsTop(_ top: CGFloat, bottom: CGFloat, container: NSView) {
         guard let t = c(container), (t.topInset != top || t.bottomInset != bottom) else { return }

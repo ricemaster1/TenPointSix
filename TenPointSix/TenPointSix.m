@@ -3,6 +3,7 @@
 #import <stdio.h>
 #import <time.h>
 #import "imagekit.h"
+#import "columnview.h"
 
 #define TPS_MARK "/tmp/tenpointsix.launch"
 static BOOL tps_crash_guard(void) {
@@ -30,6 +31,7 @@ static void tenpointsix_load(void) {
             if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.finder"]) return;
             if (!tps_crash_guard()) return;
             imagekit_install();
+            columnview_install();
         } @catch (__unused NSException *e) {}
     }
 }
