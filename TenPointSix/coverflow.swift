@@ -2,7 +2,7 @@ import Cocoa
 import QuartzCore
 import UniformTypeIdentifiers
 
-// SL Cover Flow: carousel + filename label + scrubber + outline list. imagekit.m drives it.
+// SL Cover Flow: carousel + filename label + scrubber + outline list.
 private func tpsLog(_ s: String) {
     guard let d = "\(Int(Date().timeIntervalSince1970)) \(s)\n".data(using: .utf8) else { return }
     let p = "/tmp/tenpointsix-debug.log"
@@ -10,7 +10,7 @@ private func tpsLog(_ s: String) {
     else { try? d.write(to: URL(fileURLWithPath: p)) }
 }
 
-// display data for one file/folder (one list row ↔ one cover)
+// display data for one file/folder (one list row <-> one cover)
 @objc public final class TPSItem: NSObject {
     @objc public var icon: NSImage
     @objc public let name: String
@@ -24,11 +24,10 @@ private func tpsLog(_ s: String) {
     public let sizeBytes: Int64     // for Size sorting (folders = -1)
     var iconKey: NSString?          // tpsIconCache key (path|date|size)
     var thumbPending = false        // showing its type icon until the background thumbnail lands
-    @objc public init(icon: NSImage, name: String, modified: String, size: String, kind: String,
-                      url: NSURL?, isDir: Bool) {
-        self.icon = icon; self.name = name; self.modified = modified; self.size = size; self.kind = kind
-        self.url = url; self.isDir = isDir
-        self.modDate = nil; self.sizeBytes = isDir ? -1 : 0
+    @objc public convenience init(icon: NSImage, name: String, modified: String, size: String,
+                                  kind: String, url: NSURL?, isDir: Bool) {
+        self.init(icon: icon, name: name, modified: modified, size: size, kind: kind,
+                  url: url, isDir: isDir, modDate: nil, sizeBytes: isDir ? -1 : 0)
     }
     @objc public init(icon: NSImage, name: String, modified: String, size: String, kind: String,
                       url: NSURL?, isDir: Bool, modDate: Date?, sizeBytes: Int64) {
@@ -940,7 +939,7 @@ final class TPSDisclosureButton: NSButton {
 private let tpsBundle = Bundle(path: ProcessInfo.processInfo.environment["TPS_BUNDLE"] ?? "/private/var/ammonia/core/tweaks/TenPointSix.bundle")
 private var tpsArtCache: [String: NSImage?] = [:]
 // a piece of the bundle's art, optionally cropped (pixel rect, origin top-left), cached including misses
-private func tpsArt(_ name: String, _ crop: CGRect? = nil) -> NSImage? {
+func tpsArt(_ name: String, _ crop: CGRect? = nil) -> NSImage? {
     let key = "\(name)@\(crop.map { "\($0)" } ?? "")"
     if let hit = tpsArtCache[key] { return hit }
     let data = tpsBundle?.url(forResource: name, withExtension: "png").flatMap { try? Data(contentsOf: $0) }
@@ -2286,6 +2285,7 @@ final class TPSContainer: NSView {
         adoptLegacyScrollers(sv)
         sv.autohidesScrollers = false
         (sv.verticalScroller as? TPSLegacyScroller)?.gutterArt = "column-gutter"
+        sv.tile()                               // the column's resize corner is placed off the scroller's frame
     }
     @objc public static func rootCount(_ container: NSView) -> Int { c(container)?.list.roots.count ?? 0 }
     @objc public static func setContentInsetsTop(_ top: CGFloat, bottom: CGFloat, container: NSView) {
