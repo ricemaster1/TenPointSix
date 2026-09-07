@@ -21,11 +21,10 @@ private func tpsLog(_ s: String) {
     public let sizeBytes: Int64
     var iconKey: NSString?
     var thumbPending = false
-    @objc public init(icon: NSImage, name: String, modified: String, size: String, kind: String,
-                      url: NSURL?, isDir: Bool) {
-        self.icon = icon; self.name = name; self.modified = modified; self.size = size; self.kind = kind
-        self.url = url; self.isDir = isDir
-        self.modDate = nil; self.sizeBytes = isDir ? -1 : 0
+    @objc public convenience init(icon: NSImage, name: String, modified: String, size: String,
+                                  kind: String, url: NSURL?, isDir: Bool) {
+        self.init(icon: icon, name: name, modified: modified, size: size, kind: kind,
+                  url: url, isDir: isDir, modDate: nil, sizeBytes: isDir ? -1 : 0)
     }
     @objc public init(icon: NSImage, name: String, modified: String, size: String, kind: String,
                       url: NSURL?, isDir: Bool, modDate: Date?, sizeBytes: Int64) {
@@ -864,7 +863,7 @@ final class TPSDisclosureButton: NSButton {
 
 private let tpsBundle = Bundle(path: ProcessInfo.processInfo.environment["TPS_BUNDLE"] ?? "/private/var/ammonia/core/tweaks/TenPointSix.bundle")
 private var tpsArtCache: [String: NSImage?] = [:]
-private func tpsArt(_ name: String, _ crop: CGRect? = nil) -> NSImage? {
+func tpsArt(_ name: String, _ crop: CGRect? = nil) -> NSImage? {
     let key = "\(name)@\(crop.map { "\($0)" } ?? "")"
     if let hit = tpsArtCache[key] { return hit }
     let data = tpsBundle?.url(forResource: name, withExtension: "png").flatMap { try? Data(contentsOf: $0) }
@@ -2103,6 +2102,7 @@ final class TPSContainer: NSView {
         adoptLegacyScrollers(sv)
         sv.autohidesScrollers = false
         (sv.verticalScroller as? TPSLegacyScroller)?.gutterArt = "column-gutter"
+        sv.tile()
     }
     @objc public static func rootCount(_ container: NSView) -> Int { c(container)?.list.roots.count ?? 0 }
     @objc public static func setContentInsetsTop(_ top: CGFloat, bottom: CGFloat, container: NSView) {

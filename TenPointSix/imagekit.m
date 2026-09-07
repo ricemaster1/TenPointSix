@@ -244,6 +244,18 @@ static void tps_select_urls(id vc, NSArray<NSURL *> *urls) {
     free(buf);
 }
 
+NSArray<NSURL *> *tps_browser_selected_urls(id vc) {
+    NSMutableArray<NSURL *> *out = [NSMutableArray array];
+    if (!vc || ![vc respondsToSelector:@selector(getSelectedNodes:upTo:)] || !tps_nodes_ok()) return out;
+    TPSNodeVec v = {0};
+    @try {
+        ((unsigned long long (*)(id, SEL, void *, unsigned long long))objc_msgSend)(vc, @selector(getSelectedNodes:upTo:), &v, 16);
+        for (void **p = v.begin; p && p < v.end; p++) { NSURL *u = tps_url_for((TPSNodeRet *)p); if (u) [out addObject:u]; }
+    } @catch (__unused NSException *e) {}
+    tps_vec_free(&v);
+    return out;
+}
+
 static void tps_sync(id vc, NSView *carousel, BOOL selectionOnly) {
     BOOL rebuilt = NO;
     if (!selectionOnly) {
