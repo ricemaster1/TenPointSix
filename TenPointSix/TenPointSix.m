@@ -4,6 +4,7 @@
 #import <time.h>
 #import "imagekit.h"
 #import "columnview.h"
+#import "titlebar.h"
 
 #define TPS_MARK "/tmp/tenpointsix.launch"
 static BOOL tps_crash_guard(void) {
@@ -32,6 +33,7 @@ static void tenpointsix_load(void) {
             if (!tps_crash_guard()) return;
             imagekit_install();
             columnview_install();
+            titlebar_install();
         } @catch (__unused NSException *e) {}
     }
 }
