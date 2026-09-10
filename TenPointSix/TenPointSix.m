@@ -4,6 +4,7 @@
 #import <time.h>
 #import "imagekit.h"
 #import "columnview.h"
+#import "titlebar.h"
 
 // Crash-loop breaker: a marker lives from load until Finder has survived 20 s. Finding it at load means the last
 // Finder died young; the second such death in a row flips the kill-switch, so a bad build costs two crashes, not a
@@ -37,6 +38,7 @@ static void tenpointsix_load(void) {
             if (!tps_crash_guard()) return;
             imagekit_install();
             columnview_install();
+            titlebar_install();
         } @catch (__unused NSException *e) {}
     }
 }
