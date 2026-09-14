@@ -6,6 +6,7 @@
 #import "columnview.h"
 #import "titlebar.h"
 #import "growbox.h"
+#import "infowindow.h"
 
 #define TPS_MARK "/tmp/tenpointsix.launch"
 static BOOL tps_crash_guard(void) {
@@ -36,6 +37,7 @@ static void tenpointsix_load(void) {
             columnview_install();
             titlebar_install();
             growbox_install();
+            infowindow_install();
         } @catch (__unused NSException *e) {}
     }
 }
