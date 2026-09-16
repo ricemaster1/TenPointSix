@@ -1,0 +1,221 @@
+#import <Cocoa/Cocoa.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#import "TenPointSix-Swift.h"
+#import "ZKSwizzle.h"
+#import "titlebar.h"
+#import "infowindow.h"
+#import "bottombar.h"
+#import <stdio.h>
+#import <time.h>
+
+static BOOL bb_ours(NSWindow *w) { return [tb_kind(w) isEqualToString:@"unified"]; }
+static BOOL bb_active(NSWindow *w) { return NSApp.isActive && (w.isMainWindow || w.isKeyWindow); }
+static NSFont *bb_font(void) { return [NSFont fontWithName:@"LucidaGrande" size:11]; }
+
+@interface TPSBarBackground : NSView
+@property (copy) NSString *art;
+@end
+@implementation TPSBarBackground
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)p { return nil; }
+- (void)viewDidMoveToWindow {
+    NSArray *names = @[NSWindowDidBecomeMainNotification, NSWindowDidResignMainNotification, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification];
+    for (NSString *n in names) [NSNotificationCenter.defaultCenter removeObserver:self name:n object:nil];
+    [NSNotificationCenter.defaultCenter removeObserver:self name:NSApplicationDidBecomeActiveNotification object:nil];
+    [NSNotificationCenter.defaultCenter removeObserver:self name:NSApplicationDidResignActiveNotification object:nil];
+    if (!self.window) return;
+    for (NSString *n in names) [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(stateChanged) name:n object:self.window];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(stateChanged) name:NSApplicationDidBecomeActiveNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(stateChanged) name:NSApplicationDidResignActiveNotification object:nil];
+}
+- (void)stateChanged {
+    self.needsDisplay = YES;
+    for (NSView *v in self.superview.subviews) if (v != self) [v setNeedsDisplay:YES];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"TPSBarStateChanged" object:self];
+}
+- (void)drawRect:(NSRect)r {
+    NSImage *img = [TPSCarousel pixelArt:[NSString stringWithFormat:@"%@-%@", self.art, bb_active(self.window) ? @"active" : @"inactive"]];
+    if (!img) return;
+    CGFloat h = img.size.height, W = NSWidth(self.bounds);
+    NSDictionary *hints = @{NSImageHintInterpolation: @(NSImageInterpolationNone)};
+    [img drawInRect:NSMakeRect(0, 0, W, h) fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1 respectFlipped:YES hints:hints];
+    if (NSHeight(self.bounds) > h)
+        [img drawInRect:NSMakeRect(0, h, W, NSHeight(self.bounds) - h) fromRect:NSMakeRect(0, 0, 1, 1) operation:NSCompositingOperationCopy fraction:1 respectFlipped:YES hints:hints];
+}
+@end
+
+static TPSBarBackground *bb_background(NSView *host, NSString *art) {
+    TPSBarBackground *bg = nil;
+    for (NSView *v in host.subviews) if ([v isKindOfClass:TPSBarBackground.class]) bg = (TPSBarBackground *)v;
+    if (!bg) {
+        bg = [[TPSBarBackground alloc] initWithFrame:host.bounds];
+        bg.art = art;
+        bg.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [host addSubview:bg positioned:NSWindowBelow relativeTo:nil];
+    }
+    if (!NSEqualRects(bg.frame, host.bounds)) bg.frame = host.bounds;
+    return bg;
+}
+
+static const CGFloat kStatusBarHeight = 24, kPathBarHeight = 23;
+static char kDumpedKey;
+
+static void bb_status_text(NSTextField *t) {
+    if (!t) return;
+    BOOL active = bb_active(t.window);
+    NSShadow *emboss = [NSShadow new];
+    emboss.shadowOffset = NSMakeSize(0, -1); emboss.shadowBlurRadius = 0; emboss.shadowColor = [NSColor colorWithWhite:1 alpha:0.33];
+    if (![t.font.fontName isEqualToString:@"LucidaGrande"]) t.font = bb_font();
+    t.textColor = active ? NSColor.blackColor : [NSColor colorWithWhite:0 alpha:0.54];
+    t.shadow = emboss;
+}
+
+@interface TPS_TStatusBarController : NSViewController @end
+@implementation TPS_TStatusBarController
+- (void)viewDidLayout {
+    ZKOrig(void);
+    NSWindow *w = self.view.window;
+    if (!bb_ours(w)) return;
+    NSView *fx = [self valueForKey:@"visualEffectView"], *sep = [self valueForKey:@"topSeparatorView"];
+    if (sep && !sep.hidden) sep.hidden = YES;
+    TPSBarBackground *bg = bb_background(fx ?: self.view, @"statusbar");
+    NSTextField *text = [[self valueForKey:@"statusTextFldController"] valueForKey:@"view"];
+    if ([text isKindOfClass:NSTextField.class]) {
+        bb_status_text(text);
+        [[NSNotificationCenter defaultCenter] removeObserver:self name:@"TPSBarStateChanged" object:nil];
+        __weak NSTextField *wt = text;
+        [[NSNotificationCenter defaultCenter] addObserverForName:@"TPSBarStateChanged" object:bg queue:nil usingBlock:^(NSNotification *n) { bb_status_text(wt); }];
+    }
+    NSLayoutConstraint *h = [self valueForKey:@"statusBarHeightConstraint"];
+    if (h && h.constant != kStatusBarHeight) h.constant = kStatusBarHeight;
+    if (!objc_getAssociatedObject(w, &kDumpedKey)) {
+        objc_setAssociatedObject(w, &kDumpedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        __weak NSWindow *ww = w;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (ww) tps_dump_window(ww); });
+    }
+}
+@end
+
+@interface TPS_TPathBarController : NSViewController @end
+@implementation TPS_TPathBarController
++ (double)defaultPathBarHeight { return kPathBarHeight; }
+- (void)viewDidLayout {
+    ZKOrig(void);
+    if (!bb_ours(self.view.window)) return;
+    NSView *pc = [self valueForKey:@"pathControl"];
+    for (NSView *v in self.view.subviews)
+        if (v != pc && ![v isKindOfClass:TPSBarBackground.class] && ([v isKindOfClass:NSVisualEffectView.class] || [v isKindOfClass:NSBox.class]
+            || [NSStringFromClass(v.class) containsString:@"Separator"]) && !v.hidden) v.hidden = YES;
+    bb_background(self.view, @"pathbar");
+    [pc setNeedsDisplay:YES];
+}
+@end
+
+static BOOL bb_path_cell(NSPathCell *c, NSView *v) { return [v isKindOfClass:NSPathControl.class] && bb_ours(v.window); }
+
+typedef struct { CGFloat icon, text, textW, sep; BOOL cut; } BBItem;
+static NSArray<NSPathComponentCell *> *bb_cells(NSPathCell *c) { return c.pathComponentCells ?: @[]; }
+static void bb_layout(NSPathCell *c, NSRect f, NSView *v, BBItem *out, NSUInteger n) {
+    NSView *bar = v.superview ?: v;
+    CGFloat x = NSMinX(f) + MAX(0, 12 - [v convertPoint:NSZeroPoint toView:bar].x);
+    NSDictionary *at = @{NSFontAttributeName: bb_font()};
+    NSArray *cells = bb_cells(c);
+    CGFloat nat[n], total = 0;
+    for (NSUInteger i = 0; i < n; i++) {
+        nat[i] = ceil([((NSPathComponentCell *)cells[i]).title sizeWithAttributes:at].width);
+        total += 16 + 5 + nat[i] + (i + 1 < n ? 6 + 5 + 6 : 0);
+    }
+    CGFloat room = NSMaxX(f) - 8 - x, cap = CGFLOAT_MAX;
+    if (total > room && n > 2) {
+        CGFloat fixed = total;
+        for (NSUInteger i = 1; i + 1 < n; i++) fixed -= nat[i];
+        CGFloat avail = MAX(0, room - fixed);
+        NSUInteger m = n - 2;
+        CGFloat sorted[m];
+        for (NSUInteger i = 0; i < m; i++) sorted[i] = nat[i + 1];
+        for (NSUInteger i = 0; i < m; i++) for (NSUInteger j = i + 1; j < m; j++) if (sorted[j] < sorted[i]) { CGFloat t = sorted[i]; sorted[i] = sorted[j]; sorted[j] = t; }
+        CGFloat used = 0;
+        cap = 0;
+        for (NSUInteger i = 0; i < m; i++) {
+            CGFloat c2 = (avail - used) / (m - i);
+            if (sorted[i] > c2) { cap = floor(c2); break; }
+            used += sorted[i]; cap = sorted[i];
+        }
+    }
+    for (NSUInteger i = 0; i < n; i++) {
+        CGFloat w = (i > 0 && i + 1 < n) ? MIN(nat[i], cap) : nat[i];
+        out[i].icon = x; out[i].text = x + 16 + 5; out[i].textW = MAX(0, w); out[i].cut = w < nat[i];
+        out[i].sep = out[i].text + out[i].textW + 6;
+        x = out[i].sep + 5 + 6;
+    }
+}
+
+@interface TPS_NSPathCell : NSPathCell @end
+@implementation TPS_NSPathCell
+- (void)drawWithFrame:(NSRect)f inView:(NSView *)v {
+    if (!bb_path_cell(self, v)) return ZKOrig(void, f, v);
+    NSArray *cells = bb_cells(self);
+    NSUInteger n = cells.count;
+    if (!n) return;
+    BBItem it[n];
+    bb_layout(self, f, v, it, n);
+    NSView *bar = v.superview ?: v;
+    CGFloat top = NSMinY([v convertRect:bar.bounds fromView:bar]);
+    if (!v.isFlipped) top = NSMaxY([v convertRect:bar.bounds fromView:bar]);
+    CGFloat iconY = v.isFlipped ? top + 4 : top - 4 - 16, capTop = v.isFlipped ? top + 7 : top - 7;
+    NSFont *font = bb_font();
+    NSColor *tint = bb_active(v.window) ? [NSColor colorWithSRGBRed:0xde / 255.0 green:0xe4 / 255.0 blue:0xea / 255.0 alpha:1] : [NSColor colorWithWhite:237 / 255.0 alpha:1];
+    NSDictionary *at = @{NSFontAttributeName: font, NSForegroundColorAttributeName: NSColor.blackColor};
+    NSDictionary *hints = @{NSImageHintInterpolation: @(NSImageInterpolationHigh)};
+    for (NSUInteger i = 0; i < n; i++) {
+        NSPathComponentCell *pc = cells[i];
+        [pc.image drawInRect:NSMakeRect(it[i].icon, iconY, 16, 16) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:hints];
+        CGFloat base = v.isFlipped ? capTop + font.capHeight : capTop - font.capHeight;
+        NSRect tr = NSMakeRect(it[i].text, v.isFlipped ? base - font.ascender : base + font.descender, it[i].textW, font.ascender - font.descender);
+        [NSGraphicsContext saveGraphicsState];
+        NSRectClip(tr);
+        [pc.title drawWithRect:NSMakeRect(NSMinX(tr), NSMinY(tr), it[i].textW + 200, NSHeight(tr)) options:NSStringDrawingUsesLineFragmentOrigin attributes:at context:nil];
+        [NSGraphicsContext restoreGraphicsState];
+        if (it[i].cut) {
+            NSGradient *g = [[NSGradient alloc] initWithStartingColor:[tint colorWithAlphaComponent:0] endingColor:tint];
+            [g drawInRect:NSMakeRect(NSMaxX(tr) - 10, NSMinY(tr), 10, NSHeight(tr)) angle:0];
+        }
+        if (i + 1 < n) [[TPSCarousel pixelArt:@"pathbar-separator"] drawInRect:NSMakeRect(it[i].sep, v.isFlipped ? capTop + 2 : capTop - 2 - 6, 5, 6) fromRect:NSZeroRect
+                                                                      operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:@{NSImageHintInterpolation: @(NSImageInterpolationNone)}];
+    }
+}
+- (void)drawInteriorWithFrame:(NSRect)f inView:(NSView *)v { if (!bb_path_cell(self, v)) ZKOrig(void, f, v); }
+- (NSPathComponentCell *)pathComponentCellAtPoint:(NSPoint)p withFrame:(NSRect)f inView:(NSView *)v {
+    if (!bb_path_cell(self, v)) return ZKOrig(NSPathComponentCell *, p, f, v);
+    NSArray *cells = bb_cells(self);
+    NSUInteger n = cells.count;
+    if (!n) return nil;
+    BBItem it[n];
+    bb_layout(self, f, v, it, n);
+    for (NSUInteger i = 0; i < n; i++) if (p.x >= it[i].icon - 3 && p.x < it[i].sep + 3) return cells[i];
+    return nil;
+}
+- (NSRect)rectOfPathComponentCell:(NSPathComponentCell *)c withFrame:(NSRect)f inView:(NSView *)v {
+    if (!bb_path_cell(self, v)) return ZKOrig(NSRect, c, f, v);
+    NSArray *cells = bb_cells(self);
+    NSUInteger n = cells.count, i = [cells indexOfObjectIdenticalTo:c];
+    if (i == NSNotFound) return NSZeroRect;
+    BBItem it[n];
+    bb_layout(self, f, v, it, n);
+    return NSMakeRect(it[i].icon, NSMinY(f), it[i].text + it[i].textW - it[i].icon, NSHeight(f));
+}
+@end
+
+@interface TPS_NSPathControl : NSPathControl @end
+@implementation TPS_NSPathControl
+- (BOOL)wantsUpdateLayer { return bb_ours(self.window) ? NO : ZKOrig(BOOL); }
+@end
+
+void bottombar_install(void) {
+    BOOL s = objc_getClass("TStatusBarController") && ZKSwizzle(TPS_TStatusBarController, TStatusBarController);
+    BOOL p = objc_getClass("TPathBarController") && ZKSwizzle(TPS_TPathBarController, TPathBarController);
+    BOOL c = ZKSwizzle(TPS_NSPathCell, NSPathCell) && ZKSwizzle(TPS_NSPathControl, NSPathControl);
+    FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
+    if (log) { fprintf(log, "%ld install: bottombar TStatusBarController %s TPathBarController %s NSPathCell %s\n", (long)time(NULL), s ? "OK" : "FAILED", p ? "OK" : "FAILED", c ? "OK" : "FAILED"); fclose(log); }
+}

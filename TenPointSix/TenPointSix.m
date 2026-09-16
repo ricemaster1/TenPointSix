@@ -7,6 +7,7 @@
 #import "titlebar.h"
 #import "growbox.h"
 #import "infowindow.h"
+#import "bottombar.h"
 
 #define TPS_MARK "/tmp/tenpointsix.launch"
 static BOOL tps_crash_guard(void) {
@@ -38,6 +39,7 @@ static void tenpointsix_load(void) {
             titlebar_install();
             growbox_install();
             infowindow_install();
+            bottombar_install();
         } @catch (__unused NSException *e) {}
     }
 }
