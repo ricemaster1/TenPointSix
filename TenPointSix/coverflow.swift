@@ -2280,6 +2280,18 @@ final class TPSContainer: NSView {
         pixelArtCache[name] = img
         return img
     }
+    // an SL icon at its own 1x rep plus its own 2x rep (name.png + name@2x.png), sized in points
+    private static var iconCache: [String: NSImage] = [:]
+    @objc public static func icon(_ name: String) -> NSImage? {
+        if let i = iconCache[name] { return i }
+        let rep = { (n: String) in tpsBundle?.url(forResource: n, withExtension: "png").flatMap { try? Data(contentsOf: $0) }.flatMap { NSBitmapImageRep(data: $0) } }
+        guard let r1 = rep(name) else { return nil }
+        let img = NSImage(size: NSSize(width: r1.pixelsWide, height: r1.pixelsHigh))
+        r1.size = img.size; img.addRepresentation(r1)
+        if let r2 = rep(name + "@2x") { r2.size = img.size; img.addRepresentation(r2) }
+        iconCache[name] = img
+        return img
+    }
     // a browser column (⌘3): SL's scroller, slot always reserved, the gutter gradient while there's nothing to scroll
     @objc public static func adoptBrowserColumnScroller(_ sv: NSScrollView) {
         adoptLegacyScrollers(sv)
