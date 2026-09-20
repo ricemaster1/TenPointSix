@@ -229,18 +229,6 @@ static NSURL *tps_url_for(TPSNodeRet *node) {
     return nil;
 }
 
-// a sidebar row's item → its target's URL (+[TSidebarItemCell nodeForItem:] returns the node +1)
-NSURL *tps_url_for_sidebar_item(id item) {
-    Class c = objc_getClass("TSidebarItemCell");
-    if (!item || !c || ![c respondsToSelector:@selector(nodeForItem:)] || !tps_nodes_ok()) return nil;
-    TPSNodeRet n; memset(&n, 0, sizeof(n));
-    @try { n = ((TPSNodeRet (*)(Class, SEL, id))objc_msgSend)(c, @selector(nodeForItem:), item); }
-    @catch (__unused NSException *e) { return nil; }
-    NSURL *u = n.ref ? tps_url_for(&n) : nil;
-    tps_node_release(n.ref);
-    return u;
-}
-
 static NSIndexSet *tps_finder_selection_set(id vc) {
     if (![vc respondsToSelector:@selector(collectionView)]) return [NSIndexSet indexSet];
     @try {
