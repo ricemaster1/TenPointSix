@@ -9,6 +9,7 @@
 #import "infowindow.h"
 #import "bottombar.h"
 #import "sidebar.h"
+#import "toolbar.h"
 
 #define TPS_MARK "/tmp/tenpointsix.launch"
 static BOOL tps_crash_guard(void) {
@@ -42,6 +43,7 @@ static void tenpointsix_load(void) {
             infowindow_install();
             bottombar_install();
             sidebar_install();
+            toolbar_install();
         } @catch (__unused NSException *e) {}
     }
 }

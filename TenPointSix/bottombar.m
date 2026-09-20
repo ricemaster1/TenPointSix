@@ -9,6 +9,7 @@
 #import <stdio.h>
 #import <time.h>
 
+static id bb_kv(id o, NSString *k) { @try { return [o valueForKey:k]; } @catch (__unused NSException *e) { return nil; } }
 static BOOL bb_ours(NSWindow *w) { return [tb_kind(w) isEqualToString:@"unified"]; }
 static BOOL bb_active(NSWindow *w) { return NSApp.isActive && (w.isMainWindow || w.isKeyWindow); }
 static NSFont *bb_font(void) { return [NSFont fontWithName:@"LucidaGrande" size:11]; }
@@ -77,17 +78,17 @@ static void bb_status_text(NSTextField *t) {
     ZKOrig(void);
     NSWindow *w = self.view.window;
     if (!bb_ours(w)) return;
-    NSView *fx = [self valueForKey:@"visualEffectView"], *sep = [self valueForKey:@"topSeparatorView"];
+    NSView *fx = bb_kv(self, @"visualEffectView"), *sep = bb_kv(self, @"topSeparatorView");
     if (sep && !sep.hidden) sep.hidden = YES;
     TPSBarBackground *bg = bb_background(fx ?: self.view, @"statusbar");
-    NSTextField *text = [[self valueForKey:@"statusTextFldController"] valueForKey:@"view"];
+    NSTextField *text = bb_kv(bb_kv(self, @"statusTextFldController"), @"view");
     if ([text isKindOfClass:NSTextField.class]) {
         bb_status_text(text);
         [[NSNotificationCenter defaultCenter] removeObserver:self name:@"TPSBarStateChanged" object:nil];
         __weak NSTextField *wt = text;
         [[NSNotificationCenter defaultCenter] addObserverForName:@"TPSBarStateChanged" object:bg queue:nil usingBlock:^(NSNotification *n) { bb_status_text(wt); }];
     }
-    NSLayoutConstraint *h = [self valueForKey:@"statusBarHeightConstraint"];
+    NSLayoutConstraint *h = bb_kv(self, @"statusBarHeightConstraint");
     if (h && h.constant != kStatusBarHeight) h.constant = kStatusBarHeight;
     if (!objc_getAssociatedObject(w, &kDumpedKey)) {
         objc_setAssociatedObject(w, &kDumpedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -103,7 +104,7 @@ static void bb_status_text(NSTextField *t) {
 - (void)viewDidLayout {
     ZKOrig(void);
     if (!bb_ours(self.view.window)) return;
-    NSView *pc = [self valueForKey:@"pathControl"];
+    NSView *pc = bb_kv(self, @"pathControl");
     for (NSView *v in self.view.subviews)
         if (v != pc && ![v isKindOfClass:TPSBarBackground.class] && ([v isKindOfClass:NSVisualEffectView.class] || [v isKindOfClass:NSBox.class]
             || [NSStringFromClass(v.class) containsString:@"Separator"]) && !v.hidden) v.hidden = YES;

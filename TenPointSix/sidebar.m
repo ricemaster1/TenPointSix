@@ -4,7 +4,6 @@
 #import "TenPointSix-Swift.h"
 #import "ZKSwizzle.h"
 #import "titlebar.h"
-#import "imagekit.h"
 #import "sidebar.h"
 #import <stdio.h>
 #import <time.h>
@@ -13,31 +12,49 @@ static BOOL sb_ours(NSView *v) { return [tb_kind(v.window) isEqualToString:@"uni
 static BOOL sb_active(NSWindow *w) { return NSApp.isActive && (w.isMainWindow || w.isKeyWindow); }
 static NSColor *sb_rgb(int r, int g, int b) { return [NSColor colorWithSRGBRed:r / 255.0 green:g / 255.0 blue:b / 255.0 alpha:1]; }
 
-static NSString *sb_icon_name(NSURL *u, NSString *title) {
-    if (u.isFileURL) {
-        NSString *p = u.path.stringByStandardizingPath, *home = NSHomeDirectory();
-        if ([p isEqualToString:home]) return @"HomeFolderIcon";
+static NSMutableDictionary<NSString *, NSString *> *sb_titles, *sb_devices;
+static void sb_build(void) {
+    if (!sb_titles) {
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSString *home = NSHomeDirectory();
+        NSMutableDictionary *m = [NSMutableDictionary dictionary], *d = [NSMutableDictionary dictionary];
         NSDictionary *inHome = @{@"Desktop": @"ToolbarDesktopFolderIcon", @"Documents": @"ToolbarDocumentsFolderIcon", @"Downloads": @"ToolbarDownloadsFolderIcon",
                                  @"Movies": @"ToolbarMovieFolderIcon", @"Music": @"ToolbarMusicFolderIcon", @"Pictures": @"ToolbarPicturesFolderIcon",
                                  @"Public": @"ToolbarPublicFolderIcon", @"Sites": @"ToolbarSitesFolderIcon", @"Library": @"ToolbarLibraryFolderIcon"};
-        if ([p.stringByDeletingLastPathComponent isEqualToString:home] && inHome[p.lastPathComponent]) return inHome[p.lastPathComponent];
-        if ([p isEqualToString:@"/Applications"] || [p isEqualToString:@"/System/Applications"]) return @"ToolbarAppsFolderIcon";
-        if ([p hasSuffix:@"/Applications/Utilities"]) return @"ToolbarUtilitiesFolderIcon";
-        if ([p hasSuffix:@"/Library/Mobile Documents/com~apple~CloudDocs"]) return @"iDiskGenericIcon";
-        NSNumber *vol = nil, *internal = nil, *ejectable = nil;
-        [u getResourceValue:&vol forKey:NSURLIsVolumeKey error:nil];
-        if (vol.boolValue) {
-            [u getResourceValue:&internal forKey:NSURLVolumeIsInternalKey error:nil];
-            [u getResourceValue:&ejectable forKey:NSURLVolumeIsEjectableKey error:nil];
-            return internal.boolValue ? @"Internal" : ejectable.boolValue ? @"Removable" : @"External";
+        NSArray *keys = @[NSURLVolumeLocalizedNameKey, NSURLVolumeIsInternalKey, NSURLVolumeIsEjectableKey];
+        for (NSURL *v in [fm mountedVolumeURLsIncludingResourceValuesForKeys:keys options:NSVolumeEnumerationSkipHiddenVolumes]) {
+            NSDictionary *r = [v resourceValuesForKeys:keys error:nil];
+            if (r[NSURLVolumeLocalizedNameKey]) d[r[NSURLVolumeLocalizedNameKey]] = [r[NSURLVolumeIsInternalKey] boolValue] ? @"Internal" : [r[NSURLVolumeIsEjectableKey] boolValue] ? @"Removable" : @"External";
         }
-        return nil;
+        for (NSString *k in inHome) m[[fm displayNameAtPath:[home stringByAppendingPathComponent:k]]] = inHome[k];
+        m[[fm displayNameAtPath:@"/Applications"]] = @"ToolbarAppsFolderIcon";
+        m[[fm displayNameAtPath:@"/Applications/Utilities"]] = @"ToolbarUtilitiesFolderIcon";
+        m[[fm displayNameAtPath:home]] = @"HomeFolderIcon";
+        m[@"iCloud Drive"] = @"iDiskGenericIcon"; m[@"Recents"] = m[@"Recent"] = @"Clock"; d[@"Network"] = @"GenericNetworkIcon";
+        if (NSHost.currentHost.localizedName) d[NSHost.currentHost.localizedName] = @"com.apple.macbookpro-15-unibody";
+        sb_titles = m; sb_devices = d;
     }
-    NSString *s = u.absoluteString.lowercaseString;
-    if ([s containsString:@"recent"] || [title isEqualToString:@"Recents"] || [title isEqualToString:@"Recent"]) return @"Clock";
-    if ([s containsString:@"network"] || [title isEqualToString:@"Network"]) return @"GenericNetworkIcon";
-    if ([title isEqualToString:NSHost.currentHost.localizedName]) return @"com.apple.macbookpro-15-unibody";
-    return nil;
+}
+static NSString *sb_icon_name(NSString *title, BOOL devices) {
+    if (!title.length) return nil;
+    sb_build();
+    return (devices ? sb_devices[title] : sb_titles[title]) ?: (devices ? sb_titles[title] : sb_devices[title]);
+}
+static BOOL sb_devices_section(NSOutlineView *ov, id group, NSMapTable *memo) {
+    NSNumber *m = [memo objectForKey:group ?: NSNull.null];
+    if (m) return m.boolValue;
+    sb_build();
+    NSInteger dev = 0, place = 0;
+    for (NSInteger i = 0, n = [ov numberOfChildrenOfItem:group]; i < n; i++) {
+        NSTableCellView *c = [ov viewAtColumn:0 row:[ov rowForItem:[ov child:i ofItem:group]] makeIfNecessary:NO];
+        NSString *t = [c isKindOfClass:NSTableCellView.class] ? c.textField.stringValue : nil;
+        if (!t) continue;
+        BOOL inDev = sb_devices[t] != nil, inPlace = sb_titles[t] != nil;
+        if (inDev && !inPlace) dev++;
+        if (inPlace && !inDev) place++;
+    }
+    [memo setObject:@(dev > place) forKey:group ?: NSNull.null];
+    return dev > place;
 }
 
 static void sb_text(NSTextField *t, NSString *font, NSColor *color, NSShadow *shadow) {
@@ -62,14 +79,6 @@ static NSShadow *sb_shadow(CGFloat white, CGFloat alpha) {
 }
 @end
 
-static NSImage *sb_file_icon(NSString *path) {
-    static NSMutableDictionary<NSString *, NSImage *> *cache;
-    if (!cache) cache = [NSMutableDictionary dictionary];
-    NSImage *i = cache[path];
-    if (!i) { i = [[NSWorkspace.sharedWorkspace iconForFile:path] copy]; i.size = NSMakeSize(16, 16); i.template = NO; cache[path] = i; }
-    return i;
-}
-
 static void sb_style(NSOutlineView *ov, BOOL redraw) {
     if (!sb_ours(ov)) return;
     BOOL active = sb_active(ov.window);
@@ -79,6 +88,7 @@ static void sb_style(NSOutlineView *ov, BOOL redraw) {
     NSScrollView *sv = ov.enclosingScrollView;
     if (!sv.drawsBackground || ![sv.backgroundColor isEqual:bg]) { sv.drawsBackground = YES; sv.backgroundColor = bg; }
     id<NSOutlineViewDelegate> d = ov.delegate;
+    NSMapTable *memo = [NSMapTable strongToStrongObjectsMapTable];
     BOOL canGroup = [d respondsToSelector:@selector(outlineView:isGroupItem:)];
     [ov enumerateAvailableRowViewsUsingBlock:^(NSTableRowView *rv, NSInteger row) {
         id item = [ov itemAtRow:row];
@@ -104,9 +114,8 @@ static void sb_style(NSOutlineView *ov, BOOL redraw) {
         }
         sb_text(cell.textField, sel ? @"LucidaGrande-Bold" : @"LucidaGrande", sel ? NSColor.whiteColor : NSColor.blackColor, sel ? sb_shadow(0, 0.35) : nil);
         if (cell.imageView) {
-            NSURL *u = tps_url_for_sidebar_item(item);
-            NSString *name = sb_icon_name(u, cell.textField.stringValue);
-            NSImage *img = name ? [TPSCarousel icon:[@"sb-" stringByAppendingString:name]] : u.isFileURL ? sb_file_icon(u.path) : nil;
+            NSString *name = sb_icon_name(cell.textField.stringValue, sb_devices_section(ov, [ov parentForItem:item], memo));
+            NSImage *img = name ? [TPSCarousel icon:[@"sb-" stringByAppendingString:name]] : nil;
             if (img && cell.imageView.image != img) { cell.imageView.image = img; cell.imageView.contentTintColor = nil; }
         }
     }];
@@ -143,6 +152,8 @@ static void sb_style(NSOutlineView *ov, BOOL redraw) {
 @end
 
 void sidebar_install(void) {
+    for (NSString *n in @[NSWorkspaceDidMountNotification, NSWorkspaceDidUnmountNotification, NSWorkspaceDidRenameVolumeNotification])
+        [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:n object:nil queue:nil usingBlock:^(NSNotification *x) { sb_titles = nil; sb_devices = nil; }];
     BOOL s = objc_getClass("TSidebarView") && ZKSwizzle(TPS_TSidebarView, TSidebarView);
     BOOL c = objc_getClass("TSidebarItemCell") && ZKSwizzle(TPS_TSidebarItemCell, TSidebarItemCell);
     FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");

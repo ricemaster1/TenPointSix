@@ -290,7 +290,7 @@ void tps_dump_window(NSWindow *w) {
         for (NSView *s in v.subviews) rec(s, depth + 1);
     };
     rec = r;
-    rec(w.contentView, 0);
+    rec(w.contentView.superview ?: w.contentView, 0);
     iw_log(m);
 }
 
