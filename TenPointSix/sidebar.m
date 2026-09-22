@@ -8,154 +8,288 @@
 #import <stdio.h>
 #import <time.h>
 
-static BOOL sb_ours(NSView *v) { return [tb_kind(v.window) isEqualToString:@"unified"]; }
-static BOOL sb_active(NSWindow *w) { return NSApp.isActive && (w.isMainWindow || w.isKeyWindow); }
+static const CGFloat kRow = 20, kGroupGap = 5, kIconX = 23, kTextX = 41, kHeaderTextX = 18, kLabelTop = 1.5;
+
+static BOOL sb_window(NSWindow *w) { return [tb_kind(w) isEqualToString:@"unified"]; }
+static BOOL sb_is(id o, const char *cls) { Class c = objc_getClass(cls); return c && [o isKindOfClass:c]; }
 static NSColor *sb_rgb(int r, int g, int b) { return [NSColor colorWithSRGBRed:r / 255.0 green:g / 255.0 blue:b / 255.0 alpha:1]; }
-
-static NSMutableDictionary<NSString *, NSString *> *sb_titles, *sb_devices;
-static void sb_build(void) {
-    if (!sb_titles) {
-        NSFileManager *fm = NSFileManager.defaultManager;
-        NSString *home = NSHomeDirectory();
-        NSMutableDictionary *m = [NSMutableDictionary dictionary], *d = [NSMutableDictionary dictionary];
-        NSDictionary *inHome = @{@"Desktop": @"ToolbarDesktopFolderIcon", @"Documents": @"ToolbarDocumentsFolderIcon", @"Downloads": @"ToolbarDownloadsFolderIcon",
-                                 @"Movies": @"ToolbarMovieFolderIcon", @"Music": @"ToolbarMusicFolderIcon", @"Pictures": @"ToolbarPicturesFolderIcon",
-                                 @"Public": @"ToolbarPublicFolderIcon", @"Sites": @"ToolbarSitesFolderIcon", @"Library": @"ToolbarLibraryFolderIcon"};
-        NSArray *keys = @[NSURLVolumeLocalizedNameKey, NSURLVolumeIsInternalKey, NSURLVolumeIsEjectableKey];
-        for (NSURL *v in [fm mountedVolumeURLsIncludingResourceValuesForKeys:keys options:NSVolumeEnumerationSkipHiddenVolumes]) {
-            NSDictionary *r = [v resourceValuesForKeys:keys error:nil];
-            if (r[NSURLVolumeLocalizedNameKey]) d[r[NSURLVolumeLocalizedNameKey]] = [r[NSURLVolumeIsInternalKey] boolValue] ? @"Internal" : [r[NSURLVolumeIsEjectableKey] boolValue] ? @"Removable" : @"External";
-        }
-        for (NSString *k in inHome) m[[fm displayNameAtPath:[home stringByAppendingPathComponent:k]]] = inHome[k];
-        m[[fm displayNameAtPath:@"/Applications"]] = @"ToolbarAppsFolderIcon";
-        m[[fm displayNameAtPath:@"/Applications/Utilities"]] = @"ToolbarUtilitiesFolderIcon";
-        m[[fm displayNameAtPath:home]] = @"HomeFolderIcon";
-        m[@"iCloud Drive"] = @"iDiskGenericIcon"; m[@"Recents"] = m[@"Recent"] = @"Clock"; d[@"Network"] = @"GenericNetworkIcon";
-        if (NSHost.currentHost.localizedName) d[NSHost.currentHost.localizedName] = @"com.apple.macbookpro-15-unibody";
-        sb_titles = m; sb_devices = d;
-    }
+static NSString *sb_state(NSWindow *w) {
+    if (!NSApp.isActive || !w.isMainWindow) return @"inactive";
+    return w.isKeyWindow ? @"active" : @"mainnokey";
 }
-static NSString *sb_icon_name(NSString *title, BOOL devices) {
-    if (!title.length) return nil;
-    sb_build();
-    return (devices ? sb_devices[title] : sb_titles[title]) ?: (devices ? sb_titles[title] : sb_devices[title]);
-}
-static BOOL sb_devices_section(NSOutlineView *ov, id group, NSMapTable *memo) {
-    NSNumber *m = [memo objectForKey:group ?: NSNull.null];
-    if (m) return m.boolValue;
-    sb_build();
-    NSInteger dev = 0, place = 0;
-    for (NSInteger i = 0, n = [ov numberOfChildrenOfItem:group]; i < n; i++) {
-        NSTableCellView *c = [ov viewAtColumn:0 row:[ov rowForItem:[ov child:i ofItem:group]] makeIfNecessary:NO];
-        NSString *t = [c isKindOfClass:NSTableCellView.class] ? c.textField.stringValue : nil;
-        if (!t) continue;
-        BOOL inDev = sb_devices[t] != nil, inPlace = sb_titles[t] != nil;
-        if (inDev && !inPlace) dev++;
-        if (inPlace && !inDev) place++;
-    }
-    [memo setObject:@(dev > place) forKey:group ?: NSNull.null];
-    return dev > place;
-}
-
-static void sb_text(NSTextField *t, NSString *font, NSColor *color, NSShadow *shadow) {
-    if (!t) return;
-    if (![t.font.fontName isEqualToString:font]) t.font = [NSFont fontWithName:font size:11];
-    if (![t.textColor isEqual:color]) t.textColor = color;
-    if (!(t.shadow == shadow || [t.shadow.shadowColor isEqual:shadow.shadowColor])) t.shadow = shadow;
+static NSOutlineView *sb_outline(NSView *v) {
+    for (; v; v = v.superview) if (sb_is(v, "TSidebarView")) return (NSOutlineView *)v;
+    return nil;
 }
 static NSShadow *sb_shadow(CGFloat white, CGFloat alpha) {
     NSShadow *s = [NSShadow new];
     s.shadowOffset = NSMakeSize(0, -1); s.shadowBlurRadius = 0; s.shadowColor = [NSColor colorWithWhite:white alpha:alpha];
     return s;
 }
+static void sb_text(NSTextField *t, NSString *font, NSColor *color, NSShadow *shadow) {
+    if (!t) return;
+    if (![t.font.fontName isEqualToString:font]) t.font = [NSFont fontWithName:font size:11];
+    if (![t.textColor isEqual:color]) t.textColor = color;
+    if (!(t.shadow == shadow || [t.shadow.shadowColor isEqual:shadow.shadowColor])) t.shadow = shadow;
+}
+
+static NSMutableDictionary<NSString *, NSString *> *sb_places, *sb_devices;
+static void sb_build(void) {
+    if (sb_places) return;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *home = NSHomeDirectory();
+    NSMutableDictionary *p = [NSMutableDictionary dictionary], *d = [NSMutableDictionary dictionary];
+    NSDictionary *inHome = @{@"Desktop": @"ToolbarDesktopFolderIcon", @"Documents": @"ToolbarDocumentsFolderIcon", @"Downloads": @"ToolbarDownloadsFolderIcon",
+                             @"Movies": @"ToolbarMovieFolderIcon", @"Music": @"ToolbarMusicFolderIcon", @"Pictures": @"ToolbarPicturesFolderIcon",
+                             @"Public": @"ToolbarPublicFolderIcon", @"Sites": @"ToolbarSitesFolderIcon", @"Library": @"ToolbarLibraryFolderIcon"};
+    for (NSString *k in inHome) p[[fm displayNameAtPath:[home stringByAppendingPathComponent:k]]] = inHome[k];
+    p[[fm displayNameAtPath:@"/Applications"]] = @"ToolbarAppsFolderIcon";
+    p[[fm displayNameAtPath:@"/Applications/Utilities"]] = @"ToolbarUtilitiesFolderIcon";
+    p[[fm displayNameAtPath:home]] = @"HomeFolderIcon";
+    p[@"iCloud Drive"] = @"iDiskGenericIcon"; p[@"Recents"] = p[@"Recent"] = @"Clock";
+    NSArray *keys = @[NSURLVolumeLocalizedNameKey, NSURLVolumeIsInternalKey, NSURLVolumeIsEjectableKey];
+    for (NSURL *v in [fm mountedVolumeURLsIncludingResourceValuesForKeys:keys options:NSVolumeEnumerationSkipHiddenVolumes]) {
+        NSDictionary *r = [v resourceValuesForKeys:keys error:nil];
+        if (r[NSURLVolumeLocalizedNameKey]) d[r[NSURLVolumeLocalizedNameKey]] = [r[NSURLVolumeIsInternalKey] boolValue] ? @"Internal" : [r[NSURLVolumeIsEjectableKey] boolValue] ? @"Removable" : @"External";
+    }
+    d[@"Network"] = @"GenericNetworkIcon";
+    if (NSHost.currentHost.localizedName) d[NSHost.currentHost.localizedName] = @"com.apple.macbookpro-15-unibody";
+    sb_places = p; sb_devices = d;
+}
+static NSString *sb_symbol(NSImage *img) {
+    @try { return [[img.representations.firstObject valueForKey:@"_vectorGlyph"] valueForKey:@"_name"]; }
+    @catch (__unused NSException *e) { return nil; }
+}
+static NSString *sb_icon_name(NSString *title, NSString *symbol) {
+    sb_build();
+    NSString *s = symbol.lowercaseString;
+    if (s) {
+        for (NSString *k in @[@"laptop", @"desktopcomputer", @"macbook", @"macmini", @"macpro", @"imac", @"display", @"pc"])
+            if ([s containsString:k]) return @"com.apple.macbookpro-15-unibody";
+        if ([s hasPrefix:@"house"]) return @"HomeFolderIcon";
+        if ([s hasPrefix:@"network"] || [s hasPrefix:@"globe"]) return @"GenericNetworkIcon";
+        if ([s hasPrefix:@"clock"]) return @"Clock";
+        if ([s hasPrefix:@"icloud"]) return @"iDiskGenericIcon";
+        if ([s hasPrefix:@"externaldrive"]) return @"External";
+        if ([s hasPrefix:@"internaldrive"]) return @"Internal";
+        if ([s hasPrefix:@"opticaldisc"]) return @"CD";
+    }
+    return sb_places[title] ?: sb_devices[title];
+}
+
+static char kMineKey, kSymbolKey;
+static BOOL sb_ours(NSImage *img) { return [objc_getAssociatedObject(img, &kMineKey) boolValue]; }
+static NSImage *sb_icon(NSString *name) {
+    NSImage *i = [TPSCarousel icon:[@"sb-" stringByAppendingString:name]];
+    if (i && !sb_ours(i)) objc_setAssociatedObject(i, &kMineKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return i;
+}
+static void sb_apply_icon(NSTableCellView *cell) {
+    NSImageView *iv = cell.imageView;
+    if (!iv || !sb_window(cell.window)) return;
+    NSString *name = sb_icon_name(cell.textField.stringValue, objc_getAssociatedObject(cell, &kSymbolKey));
+    NSImage *img = name ? sb_icon(name) : nil;
+    if (img && iv.image != img) { iv.image = img; iv.contentTintColor = nil; }
+}
+
+@interface TPS_TImageView_sidebar : NSImageView @end
+@implementation TPS_TImageView_sidebar
+- (void)setImage:(NSImage *)img {
+    NSTableCellView *cell = (NSTableCellView *)self.superview;
+    if (img && !sb_ours(img) && sb_is(cell, "TSidebarItemCell") && cell.imageView == self) {
+        NSString *sym = sb_symbol(img);
+        objc_setAssociatedObject(cell, &kSymbolKey, sym, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        NSString *name = !self.window || sb_window(self.window) ? sb_icon_name(cell.textField.stringValue, sym) : nil;
+        NSImage *sl = name ? sb_icon(name) : nil;
+        if (sl) { ZKOrig(void, sl); self.contentTintColor = nil; return; }
+    }
+    ZKOrig(void, img);
+}
+@end
+
+@interface TPSSidebarTriangle : NSButton @property (weak) NSButton *finderToggle; @end
+@implementation TPSSidebarTriangle
+- (BOOL)isFlipped { return YES; }
+- (BOOL)wantsUpdateLayer { return NO; }
+- (void)drawRect:(NSRect)r {
+    NSOutlineView *ov = sb_outline(self);
+    NSInteger row = ov ? [ov rowForView:self] : -1;
+    BOOL open = row >= 0 && [ov isItemExpanded:[ov itemAtRow:row]];
+    NSString *art = [NSString stringWithFormat:@"sidebar-tri-%@%@", open ? @"open" : @"close", self.isHighlighted ? @"-pressed" : @""];
+    [[TPSCarousel pixelArt:art] drawInRect:NSMakeRect(0, 0, 13, 13) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES
+                                     hints:@{NSImageHintInterpolation: @(NSImageInterpolationNone)}];
+}
+- (void)toggle:(id)sender {
+    NSButton *t = self.finderToggle;
+    if (t.action) [NSApp sendAction:t.action to:t.target from:t];
+    else { NSOutlineView *ov = sb_outline(self); id item = [ov itemAtRow:[ov rowForView:self]];
+           if ([ov isItemExpanded:item]) [ov.animator collapseItem:item]; else [ov.animator expandItem:item]; }
+    self.needsDisplay = YES;
+}
+@end
 
 @interface TPSSidebarBand : NSView @end
 @implementation TPSSidebarBand
 - (BOOL)isFlipped { return YES; }
 - (NSView *)hitTest:(NSPoint)p { return nil; }
 - (void)drawRect:(NSRect)r {
-    NSImage *img = [TPSCarousel pixelArt:sb_active(self.window) ? @"sidebar-selection-active" : @"sidebar-selection-inactive"];
-    [img drawInRect:self.bounds fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1 respectFlipped:YES hints:@{NSImageHintInterpolation: @(NSImageInterpolationNone)}];
+    [[TPSCarousel pixelArt:[@"sidebar-selection-" stringByAppendingString:sb_state(self.window)]] drawInRect:self.bounds fromRect:NSZeroRect
+        operation:NSCompositingOperationCopy fraction:1 respectFlipped:YES hints:@{NSImageHintInterpolation: @(NSImageInterpolationNone)}];
 }
 @end
 
-static void sb_style(NSOutlineView *ov, BOOL redraw) {
-    if (!sb_ours(ov)) return;
-    BOOL active = sb_active(ov.window);
-    NSColor *bg = active ? sb_rgb(0xde, 0xe4, 0xea) : sb_rgb(237, 237, 237);
+static void sb_cell_geometry(NSTableCellView *cell);
+static BOOL sb_group_row(NSTableRowView *rv, NSOutlineView *ov) {
+    NSInteger row = [ov rowForView:rv];
+    id<NSOutlineViewDelegate> d = ov.delegate;
+    return row >= 0 && [d respondsToSelector:@selector(outlineView:isGroupItem:)] && [d outlineView:ov isGroupItem:[ov itemAtRow:row]];
+}
+
+static void sb_style_row(NSTableRowView *rv) {
+    NSOutlineView *ov = sb_outline(rv.superview);
+    if (!ov || !sb_window(rv.window)) return;
+    NSString *state = sb_state(rv.window);
+    BOOL main = ![state isEqualToString:@"inactive"];
+    CGFloat H = NSHeight(rv.bounds);
+    if (sb_group_row(rv, ov)) {
+        CGFloat off = H - kRow;
+        NSTextField *t = nil; NSButton *toggle = nil; TPSSidebarTriangle *tri = nil;
+        for (NSView *v in rv.subviews) {
+            if ([v isKindOfClass:TPSSidebarTriangle.class]) tri = (TPSSidebarTriangle *)v;
+            else if ([v isKindOfClass:NSTextField.class]) t = (NSTextField *)v;
+            else if ([v isKindOfClass:NSButton.class]) toggle = (NSButton *)v;
+        }
+        if (toggle && toggle.alphaValue > 0) toggle.alphaValue = 0;
+        if (!tri) {
+            tri = [[TPSSidebarTriangle alloc] initWithFrame:NSZeroRect];
+            tri.bordered = NO; tri.title = @""; tri.target = tri; tri.action = @selector(toggle:);
+            [rv addSubview:tri];
+        }
+        tri.finderToggle = toggle;
+        NSRect trf = NSMakeRect(6, rv.isFlipped ? off + 5 : H - off - 5 - 13, 13, 13);
+        if (!NSEqualRects(tri.frame, trf)) tri.frame = trf;
+        tri.needsDisplay = YES;
+        if (t) {
+            NSString *up = t.stringValue.uppercaseString;
+            if (![t.stringValue isEqualToString:up]) t.stringValue = up;
+            sb_text(t, @"LucidaGrande-Bold", main ? sb_rgb(0x73, 0x81, 0x92) : sb_rgb(97, 97, 97), sb_shadow(1, main ? 0.39 : 0.33));
+            NSFont *f = t.font;
+            CGFloat h = ceil(f.ascender - f.descender) + 1, y = off + 8 + f.capHeight - f.ascender - kLabelTop;
+            NSRect r = NSMakeRect(kHeaderTextX, rv.isFlipped ? y : H - y - h, NSWidth(rv.bounds) - kHeaderTextX - 4, h);
+            if (!NSEqualRects(t.frame, r)) t.frame = r;
+        }
+        return;
+    }
+    BOOL sel = rv.isSelected;
+    TPSSidebarBand *band = nil;
+    for (NSView *v in rv.subviews) if ([v isKindOfClass:TPSSidebarBand.class]) band = (TPSSidebarBand *)v;
+    if (sel && !band) { band = [[TPSSidebarBand alloc] initWithFrame:NSZeroRect]; [rv addSubview:band positioned:NSWindowBelow relativeTo:nil]; }
+    if (band) {
+        CGFloat x = [rv convertPoint:NSZeroPoint fromView:ov].x;
+        NSRect bf = NSMakeRect(x, 0, NSWidth(ov.bounds), H);
+        if (!NSEqualRects(band.frame, bf)) band.frame = bf;
+        if (band.hidden == sel) band.hidden = !sel;
+        band.needsDisplay = YES;
+    }
+    NSTableCellView *cell = [rv viewAtColumn:0];
+    if (![cell isKindOfClass:NSTableCellView.class]) return;
+    sb_text(cell.textField, sel ? @"LucidaGrande-Bold" : @"LucidaGrande", sel ? NSColor.whiteColor : NSColor.blackColor, sel ? sb_shadow(0, 0.35) : nil);
+    if (sb_is(cell, "TSidebarItemCell")) sb_cell_geometry(cell);
+}
+
+@interface TPS_NSTableRowView_sidebar : NSTableRowView @end
+@implementation TPS_NSTableRowView_sidebar
+- (void)layout { ZKOrig(void); if (sb_is(self.superview, "TSidebarView")) sb_style_row(self); }
+- (void)setSelected:(BOOL)s { ZKOrig(void, s); if (sb_is(self.superview, "TSidebarView")) sb_style_row(self); }
+- (void)didAddSubview:(NSView *)v {
+    ZKOrig(void, v);
+    if (sb_is(self.superview, "TSidebarView") && ![v isKindOfClass:TPSSidebarBand.class] && ![v isKindOfClass:TPSSidebarTriangle.class]) sb_style_row(self);
+}
+@end
+
+static BOOL sb_cell_rects(NSView *cell, NSRect *icon, NSRect *text) {
+    NSOutlineView *ov = sb_outline(cell);
+    if (!ov || !sb_window(cell.window)) return NO;
+    CGFloat x0 = [cell convertPoint:NSZeroPoint toView:ov].x, H = NSHeight(cell.bounds), pad = floor((H - kRow) / 2);
+    *icon = NSMakeRect(kIconX - x0, cell.isFlipped ? pad + 2 : H - pad - 2 - 16, 16, 16);
+    NSFont *f = [NSFont fontWithName:@"LucidaGrande" size:11];
+    CGFloat h = ceil(f.ascender - f.descender) + 1, y = pad + 6 + f.capHeight - f.ascender - kLabelTop;
+    *text = NSMakeRect(kTextX - x0, cell.isFlipped ? y : H - y - h, NSWidth(cell.bounds) - (kTextX - x0), h);
+    return YES;
+}
+static void sb_cell_geometry(NSTableCellView *cell) {
+    NSRect i, t;
+    if (!sb_cell_rects(cell, &i, &t)) return;
+    if (cell.imageView && !NSEqualRects(cell.imageView.frame, i)) cell.imageView.frame = i;
+    if (cell.textField && !NSEqualRects(cell.textField.frame, t)) cell.textField.frame = t;
+    sb_apply_icon(cell);
+}
+@interface TPS_TSidebarItemCell : NSTableCellView @end
+@implementation TPS_TSidebarItemCell
+- (void)updateNameAndIcon { ZKOrig(void); sb_apply_icon(self); }
+- (void)layout { ZKOrig(void); sb_cell_geometry(self); }
+- (void)viewDidMoveToWindow { ZKOrig(void); sb_cell_geometry(self); }
+- (void)viewWillDraw { ZKOrig(void); sb_cell_geometry(self); }
+- (NSRect)_imageViewFrame { NSRect i, t; return sb_cell_rects(self, &i, &t) ? i : ZKOrig(NSRect); }
+- (NSRect)_textFieldFrame { NSRect i, t; return sb_cell_rects(self, &i, &t) ? t : ZKOrig(NSRect); }
+- (NSRect)imageRectForBounds:(NSRect)b { NSRect i, t; return sb_cell_rects(self, &i, &t) ? i : ZKOrig(NSRect, b); }
+- (NSRect)titleRectForBounds:(NSRect)b { NSRect i, t; return sb_cell_rects(self, &i, &t) ? t : ZKOrig(NSRect, b); }
+@end
+
+static void sb_outline_style(NSOutlineView *ov) {
+    if (!sb_window(ov.window)) return;
+    NSColor *bg = [sb_state(ov.window) isEqualToString:@"inactive"] ? sb_rgb(237, 237, 237) : sb_rgb(0xde, 0xe4, 0xea);
     if (ov.selectionHighlightStyle != NSTableViewSelectionHighlightStyleNone) ov.selectionHighlightStyle = NSTableViewSelectionHighlightStyleNone;
+    if (ov.usesAutomaticRowHeights) ov.usesAutomaticRowHeights = NO;
     if (![ov.backgroundColor isEqual:bg]) ov.backgroundColor = bg;
     NSScrollView *sv = ov.enclosingScrollView;
     if (!sv.drawsBackground || ![sv.backgroundColor isEqual:bg]) { sv.drawsBackground = YES; sv.backgroundColor = bg; }
-    id<NSOutlineViewDelegate> d = ov.delegate;
-    NSMapTable *memo = [NSMapTable strongToStrongObjectsMapTable];
-    BOOL canGroup = [d respondsToSelector:@selector(outlineView:isGroupItem:)];
-    [ov enumerateAvailableRowViewsUsingBlock:^(NSTableRowView *rv, NSInteger row) {
-        id item = [ov itemAtRow:row];
-        NSTableCellView *cell = [rv viewAtColumn:0];
-        if (![cell isKindOfClass:NSTableCellView.class]) return;
-        if (canGroup && [d outlineView:ov isGroupItem:item]) {
-            NSTextField *t = cell.textField;
-            NSString *up = t.stringValue.uppercaseString;
-            if (t && ![t.stringValue isEqualToString:up]) t.stringValue = up;
-            sb_text(t, @"LucidaGrande-Bold", active ? sb_rgb(0x73, 0x81, 0x92) : sb_rgb(97, 97, 97), sb_shadow(1, active ? 0.39 : 0.33));
-            return;
-        }
-        BOOL sel = rv.isSelected;
-        TPSSidebarBand *band = nil;
-        for (NSView *v in rv.subviews) if ([v isKindOfClass:TPSSidebarBand.class]) band = (TPSSidebarBand *)v;
-        if (sel && !band) { band = [[TPSSidebarBand alloc] initWithFrame:NSZeroRect]; [rv addSubview:band positioned:NSWindowBelow relativeTo:nil]; }
-        if (band) {
-            NSRect f = [rv convertRect:NSMakeRect(0, NSMinY([ov rectOfRow:row]), NSWidth(ov.bounds), 20) fromView:ov];
-            f.origin.y = NSMinY(rv.bounds) + floor((NSHeight(rv.bounds) - 20) / 2);
-            if (!NSEqualRects(band.frame, f)) band.frame = f;
-            if (band.hidden == sel) band.hidden = !sel;
-            if (redraw) band.needsDisplay = YES;
-        }
-        sb_text(cell.textField, sel ? @"LucidaGrande-Bold" : @"LucidaGrande", sel ? NSColor.whiteColor : NSColor.blackColor, sel ? sb_shadow(0, 0.35) : nil);
-        if (cell.imageView) {
-            NSString *name = sb_icon_name(cell.textField.stringValue, sb_devices_section(ov, [ov parentForItem:item], memo));
-            NSImage *img = name ? [TPSCarousel icon:[@"sb-" stringByAppendingString:name]] : nil;
-            if (img && cell.imageView.image != img) { cell.imageView.image = img; cell.imageView.contentTintColor = nil; }
-        }
-    }];
+    [ov enumerateAvailableRowViewsUsingBlock:^(NSTableRowView *rv, NSInteger row) { sb_style_row(rv); }];
 }
 
 @interface TPS_TSidebarView : NSOutlineView @end
 @implementation TPS_TSidebarView
-- (void)layout { ZKOrig(void); sb_style(self, NO); }
-- (void)viewWillDraw { sb_style(self, NO); ZKOrig(void); }
 - (void)viewDidMoveToWindow {
     ZKOrig(void);
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
-    for (NSString *n in @[NSOutlineViewSelectionDidChangeNotification, NSWindowDidBecomeMainNotification, NSWindowDidResignMainNotification,
-                          NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification])
-        [nc removeObserver:self name:n object:nil];
+    NSArray *win = @[NSWindowDidBecomeMainNotification, NSWindowDidResignMainNotification, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification];
+    NSArray *app = @[NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification];
+    for (NSString *n in [win arrayByAddingObjectsFromArray:app]) [nc removeObserver:self name:n object:nil];
     if (!self.window) return;
-    __weak NSOutlineView *ov = self;
-    void (^restyle)(NSNotification *) = ^(NSNotification *n) { NSOutlineView *o = ov; if (o) { sb_style(o, YES); o.needsDisplay = YES; } };
-    [nc addObserverForName:NSOutlineViewSelectionDidChangeNotification object:self queue:nil usingBlock:restyle];
-    for (NSString *n in @[NSWindowDidBecomeMainNotification, NSWindowDidResignMainNotification, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification])
-        [nc addObserverForName:n object:self.window queue:nil usingBlock:restyle];
-    for (NSString *n in @[NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification]) [nc addObserverForName:n object:nil queue:nil usingBlock:restyle];
+    for (NSString *n in win) [nc addObserver:self selector:@selector(tps_restyle) name:n object:self.window];
+    for (NSString *n in app) [nc addObserver:self selector:@selector(tps_restyle) name:n object:nil];
+    sb_outline_style(self);
 }
+- (void)tps_restyle { sb_outline_style(self); }
+- (void)layout { ZKOrig(void); [self enumerateAvailableRowViewsUsingBlock:^(NSTableRowView *rv, NSInteger row) { sb_style_row(rv); }]; }
 @end
 
-@interface TPS_TSidebarItemCell : NSTableCellView @end
-@implementation TPS_TSidebarItemCell
-- (void)updateNameAndIcon {
-    ZKOrig(void);
-    NSView *v = self.superview;
-    while (v && ![v isKindOfClass:NSOutlineView.class]) v = v.superview;
-    if (v) dispatch_async(dispatch_get_main_queue(), ^{ sb_style((NSOutlineView *)v, NO); });
+static CGFloat sb_height(id self, SEL _cmd, NSOutlineView *ov, id item) {
+    if (!sb_window(ov.window)) return ov.rowHeight > 0 ? ov.rowHeight : kRow;
+    BOOL group = [self respondsToSelector:@selector(outlineView:isGroupItem:)] && [self outlineView:ov isGroupItem:item];
+    return group && [ov childIndexForItem:item] > 0 ? kRow + kGroupGap : kRow;
 }
-@end
 
 void sidebar_install(void) {
-    for (NSString *n in @[NSWorkspaceDidMountNotification, NSWorkspaceDidUnmountNotification, NSWorkspaceDidRenameVolumeNotification])
-        [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:n object:nil queue:nil usingBlock:^(NSNotification *x) { sb_titles = nil; sb_devices = nil; }];
-    BOOL s = objc_getClass("TSidebarView") && ZKSwizzle(TPS_TSidebarView, TSidebarView);
+    BOOL v = objc_getClass("TSidebarView") && ZKSwizzle(TPS_TSidebarView, TSidebarView);
     BOOL c = objc_getClass("TSidebarItemCell") && ZKSwizzle(TPS_TSidebarItemCell, TSidebarItemCell);
+    BOOL i = objc_getClass("TImageView") && ZKSwizzle(TPS_TImageView_sidebar, TImageView);
+    BOOL r = ZKSwizzle(TPS_NSTableRowView_sidebar, NSTableRowView);
+    Class vc = objc_getClass("TSidebarViewController");
+    SEL hs = @selector(outlineView:heightOfRowByItem:);
+    BOOL h = vc && !class_getInstanceMethod(vc, hs) && class_addMethod(vc, hs, (IMP)sb_height, "d32@0:8@16@24");
+    SEL as = @selector(outlineView:didAddRowView:forRow:);
+    Method am = vc ? class_getInstanceMethod(vc, as) : NULL;
+    BOOL a = NO;
+    if (am) {
+        IMP o = method_getImplementation(am);
+        method_setImplementation(am, imp_implementationWithBlock(^(id me, NSOutlineView *ov, NSTableRowView *rv, NSInteger row) {
+            ((void (*)(id, SEL, id, id, NSInteger))o)(me, as, ov, rv, row); sb_style_row(rv); }));
+        a = YES;
+    } else if (vc) a = class_addMethod(vc, as, imp_implementationWithBlock(^(id me, NSOutlineView *ov, NSTableRowView *rv, NSInteger row) { sb_style_row(rv); }), "v40@0:8@16@24q32");
+    for (NSString *n in @[NSWorkspaceDidMountNotification, NSWorkspaceDidUnmountNotification, NSWorkspaceDidRenameVolumeNotification])
+        [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:n object:nil queue:nil usingBlock:^(NSNotification *x) { sb_places = nil; sb_devices = nil; }];
     FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
-    if (log) { fprintf(log, "%ld install: sidebar TSidebarView %s TSidebarItemCell %s\n", (long)time(NULL), s ? "OK" : "FAILED", c ? "OK" : "FAILED"); fclose(log); }
+    if (log) { fprintf(log, "%ld install: sidebar TSidebarView %s TSidebarItemCell %s TImageView %s NSTableRowView %s heights %s rows-added %s\n", (long)time(NULL),
+                       v ? "OK" : "FAILED", c ? "OK" : "FAILED", i ? "OK" : "FAILED", r ? "OK" : "FAILED", h ? "OK" : "FAILED", a ? "OK" : "FAILED"); fclose(log); }
 }
