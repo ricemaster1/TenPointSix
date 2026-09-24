@@ -66,7 +66,7 @@ static TPSBarBackground *bb_background(NSView *host, NSString *art) {
 
 // ---- status bar ----
 
-static const CGFloat kStatusBarHeight = 24, kPathBarHeight = 23;
+static const CGFloat kStatusBarHeight = 24, kStatusBarTopHeight = 20, kPathBarHeight = 23;
 static char kDumpedKey;
 
 static void bb_status_text(NSTextField *t) {
@@ -79,6 +79,24 @@ static void bb_status_text(NSTextField *t) {
     t.shadow = emboss;
 }
 
+// SL's status bar runs under the sidebar too: the sidebar's rows and scroller stop above it
+static CGFloat bb_bottom_bar(NSWindow *w) {
+    for (NSView *v in w.contentView.subviews)
+        if ([NSStringFromClass(v.class) isEqualToString:@"TStatusBar"] && !v.hiddenOrHasHiddenAncestor && NSMinY([v convertRect:v.bounds toView:nil]) < 1) return NSHeight(v.frame);
+    return 0;
+}
+static char kAppKitInsetsKey;
+static NSScrollView *bb_sidebar_scroll(NSView *v) {
+    if ([NSStringFromClass(v.class) isEqualToString:@"TSidebarScrollView"]) return (NSScrollView *)v;
+    for (NSView *s in v.subviews) { NSScrollView *f = bb_sidebar_scroll(s); if (f) return f; }
+    return nil;
+}
+static void bb_sidebar_inset(NSWindow *w) {
+    NSScrollView *sv = bb_ours(w) ? bb_sidebar_scroll(w.contentView) : nil;
+    NSValue *v = sv ? objc_getAssociatedObject(sv, &kAppKitInsetsKey) : nil;
+    if (sv) [sv setContentInsets:v ? v.edgeInsetsValue : sv.contentInsets];
+}
+
 @interface TPS_TStatusBarController : NSViewController @end
 @implementation TPS_TStatusBarController
 - (void)viewDidLayout {
@@ -87,7 +105,9 @@ static void bb_status_text(NSTextField *t) {
     if (!bb_ours(w)) return;
     NSView *fx = bb_kv(self, @"visualEffectView"), *sep = bb_kv(self, @"topSeparatorView");
     if (sep && !sep.hidden) sep.hidden = YES;
-    TPSBarBackground *bg = bb_background(fx ?: self.view, @"statusbar");
+    BOOL top = w.toolbar && !w.toolbar.isVisible;                   // toolbar hidden: SL puts it under the title, flat
+    TPSBarBackground *bg = bb_background(fx ?: self.view, top ? @"statusbartop" : @"statusbar");
+    if (![bg.art isEqualToString:top ? @"statusbartop" : @"statusbar"]) { bg.art = top ? @"statusbartop" : @"statusbar"; bg.needsDisplay = YES; }
     NSTextField *text = bb_kv(bb_kv(self, @"statusTextFldController"), @"view");
     if ([text isKindOfClass:NSTextField.class]) {
         bb_status_text(text);
@@ -96,7 +116,9 @@ static void bb_status_text(NSTextField *t) {
         [[NSNotificationCenter defaultCenter] addObserverForName:@"TPSBarStateChanged" object:bg queue:nil usingBlock:^(NSNotification *n) { bb_status_text(wt); }];
     }
     NSLayoutConstraint *h = bb_kv(self, @"statusBarHeightConstraint");
-    if (h && h.constant != kStatusBarHeight) h.constant = kStatusBarHeight;
+    CGFloat want = top ? kStatusBarTopHeight : kStatusBarHeight;
+    if (h && h.constant != want) h.constant = want;
+    bb_sidebar_inset(w);
     if (!objc_getAssociatedObject(w, &kDumpedKey)) {
         objc_setAssociatedObject(w, &kDumpedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         __weak NSWindow *ww = w;
@@ -223,10 +245,45 @@ static void bb_layout(NSPathCell *c, NSRect f, NSView *v, BBItem *out, NSUIntege
 - (BOOL)wantsUpdateLayer { return bb_ours(self.window) ? NO : ZKOrig(BOOL); }
 @end
 
+@interface TPS_TBrowserContentViewController : NSViewController @end
+@implementation TPS_TBrowserContentViewController
+- (NSLayoutConstraint *)makeStatusBarLeadingConstraint {       // SL: the status bar spans the window, sidebar included
+    NSLayoutConstraint *c = ZKOrig(NSLayoutConstraint *);
+    return [c.firstAnchor isKindOfClass:NSLayoutXAxisAnchor.class] ? [(NSLayoutXAxisAnchor *)c.firstAnchor constraintEqualToAnchor:self.view.leadingAnchor] : c;
+}
+@end
+
+@interface TPS_TSidebarScrollView_bars : NSScrollView @end
+@implementation TPS_TSidebarScrollView_bars
+- (void)setContentInsets:(NSEdgeInsets)i {
+    if (!bb_ours(self.window)) return ZKOrig(void, i);
+    objc_setAssociatedObject(self, &kAppKitInsetsKey, [NSValue valueWithEdgeInsets:i], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CGFloat b = bb_bottom_bar(self.window);
+    i.bottom += b;
+    ZKOrig(void, i);
+    NSEdgeInsets s = self.scrollerInsets;
+    if (s.bottom != b) { s.bottom = b; self.scrollerInsets = s; }
+}
+@end
+
+// the path bar's banner at SL's 23 pt, the height Finder lays the files out for
+@interface TPS_NSBannerView : NSView @end
+@implementation TPS_NSBannerView
+- (NSSize)intrinsicContentSize {
+    NSSize s = ZKOrig(NSSize);
+    if (bb_ours(self.window) && [NSStringFromClass(self.nextResponder.class) containsString:@"TPathBarController"]) s.height = kPathBarHeight;
+    return s;
+}
+@end
+
 void bottombar_install(void) {
     BOOL s = objc_getClass("TStatusBarController") && ZKSwizzle(TPS_TStatusBarController, TStatusBarController);
     BOOL p = objc_getClass("TPathBarController") && ZKSwizzle(TPS_TPathBarController, TPathBarController);
     BOOL c = ZKSwizzle(TPS_NSPathCell, NSPathCell) && ZKSwizzle(TPS_NSPathControl, NSPathControl);
+    BOOL l = objc_getClass("TBrowserContentViewController") && ZKSwizzle(TPS_TBrowserContentViewController, TBrowserContentViewController);
+    BOOL i = objc_getClass("TSidebarScrollView") && ZKSwizzle(TPS_TSidebarScrollView_bars, TSidebarScrollView);
+    BOOL b = objc_getClass("NSBannerView") && ZKSwizzle(TPS_NSBannerView, NSBannerView);
     FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
-    if (log) { fprintf(log, "%ld install: bottombar TStatusBarController %s TPathBarController %s NSPathCell %s\n", (long)time(NULL), s ? "OK" : "FAILED", p ? "OK" : "FAILED", c ? "OK" : "FAILED"); fclose(log); }
+    if (log) { fprintf(log, "%ld install: bottombar TStatusBarController %s TPathBarController %s NSPathCell %s statusbar-leading %s sidebar-inset %s banner %s\n", (long)time(NULL), s ? "OK" : "FAILED", p ? "OK" : "FAILED", c ? "OK" : "FAILED",
+                       l ? "OK" : "FAILED", i ? "OK" : "FAILED", b ? "OK" : "FAILED"); fclose(log); }
 }

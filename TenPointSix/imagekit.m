@@ -23,6 +23,20 @@ static const void *kSelKey     = &kSelKey;      // assoc key: last Finder select
 static void tps_log(const char *msg) { FILE *f = fopen(TPS_LOGPATH, "a"); if (!f) return; fprintf(f, "%ld %s\n", (long)time(NULL), msg ? msg : "(null)"); fclose(f); }
 static void tps_logf(NSString *s) { @try { tps_log(s ? s.UTF8String : "(null)"); } @catch (__unused NSException *e) {} }
 
+// Finder's insets change when the toolbar / path bar / status bar come and go: the carousel follows (no stale black bands).
+// A weak link from the hidden host scroll view to its carousel, read in the host's setContentInsets: (no KVO lifetimes).
+static char kInsetCarouselKey;
+@interface TPSWeakBox : NSObject @property (weak) id obj; @end
+@implementation TPSWeakBox @end
+@interface TPS_NSScrollView_insets : NSScrollView @end
+@implementation TPS_NSScrollView_insets
+- (void)setContentInsets:(NSEdgeInsets)i {
+    ZKOrig(void, i);
+    NSView *car = [(TPSWeakBox *)objc_getAssociatedObject(self, &kInsetCarouselKey) obj];
+    if (car) [TPSCarousel setContentInsetsTop:i.top bottom:i.bottom container:car];
+}
+@end
+
 static NSView *tps_find_carousel(NSView *container) {
     for (NSView *s in container.subviews)
         if ([s.identifier isEqualToString:kMountID]) return s;
@@ -105,9 +119,11 @@ static NSView *tps_reassert(id vc) {
     }];
     carousel.frame = container.bounds;
     [container addSubview:carousel positioned:NSWindowAbove relativeTo:nil];
-    if ([host isKindOfClass:[NSScrollView class]]) {   // pass Finder's toolbar/path-bar insets through
+    if ([host isKindOfClass:[NSScrollView class]]) {   // pass Finder's toolbar/path-bar insets through, and keep following them
         NSEdgeInsets ins = [(NSScrollView *)host contentInsets];
         [TPSCarousel setContentInsetsTop:ins.top bottom:ins.bottom container:carousel];
+        TPSWeakBox *box = [TPSWeakBox new]; box.obj = carousel;
+        objc_setAssociatedObject(host, &kInsetCarouselKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     host.hidden = YES;                                     // hide A
     NSView *hero = tps_hero_view(vc);
@@ -116,9 +132,11 @@ static NSView *tps_reassert(id vc) {
     return carousel;
 }
 
+static void tps_teardown(id vc);
 static void tps_teardown(id vc) {
     NSView *host = [(NSViewController *)vc view];
     NSView *container = host.superview;
+    if (host) objc_setAssociatedObject(host, &kInsetCarouselKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (host) host.hidden = NO;
     NSView *hero = tps_hero_view(vc);
     if (hero) hero.hidden = NO;
@@ -628,4 +646,5 @@ void imagekit_install(void) {
     tps_logf([NSString stringWithFormat:@"install: items-changed hooks %d/%d", items, source]);
     if (objc_getClass("TSidebarScrollView"))
         tps_log(ZKSwizzle(TPS_TSidebarScrollView, TSidebarScrollView) ? "install: sidebar ZKSwizzle OK" : "install: sidebar ZKSwizzle FAILED");
+        tps_log(ZKSwizzle(TPS_NSScrollView_insets, NSScrollView) ? "install: carousel insets follow OK" : "install: carousel insets follow FAILED");
 }
