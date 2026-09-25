@@ -85,7 +85,7 @@ static NSPoint tb_light_origin(NSButton *w, NSPoint p) {
 }
 - (NSRect)_calculateToolbarFrameAndUpdateSize:(BOOL)u {
     NSRect r = ZKOrig(NSRect, u);
-    if ([tb_kind(self.window) isEqualToString:@"unified"] && NSHeight(r) > kToolbarRow) { r.origin.y += NSHeight(r) - kToolbarRow; r.size.height = kToolbarRow; }
+    if ([tb_kind(self.window) isEqualToString:@"unified"] && NSHeight(r) > 0 && NSHeight(r) != kToolbarRow) { r.origin.y += NSHeight(r) - kToolbarRow; r.size.height = kToolbarRow; }
     return r;
 }
 @end

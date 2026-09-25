@@ -2098,6 +2098,9 @@ final class TPSContainer: NSView {
         pixelArtCache[name] = img
         return img
     }
+    @objc public static func vector(_ name: String) -> NSImage? {
+        tpsBundle?.url(forResource: name, withExtension: "pdf").flatMap { NSImage(contentsOf: $0) }
+    }
     private static var iconCache: [String: NSImage] = [:]
     @objc public static func icon(_ name: String) -> NSImage? {
         if let i = iconCache[name] { return i }
