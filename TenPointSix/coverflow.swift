@@ -2280,6 +2280,10 @@ final class TPSContainer: NSView {
         pixelArtCache[name] = img
         return img
     }
+    // an SL vector glyph (SArtFile PDF) from the bundle
+    @objc public static func vector(_ name: String) -> NSImage? {
+        tpsBundle?.url(forResource: name, withExtension: "pdf").flatMap { NSImage(contentsOf: $0) }
+    }
     // an SL icon at its own 1x rep plus its own 2x rep (name.png + name@2x.png), sized in points
     private static var iconCache: [String: NSImage] = [:]
     @objc public static func icon(_ name: String) -> NSImage? {
