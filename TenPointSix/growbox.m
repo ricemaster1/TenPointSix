@@ -10,21 +10,42 @@
 static const CGFloat kGrip = 15;
 
 static BOOL gb_ours(NSWindow *w) { return tb_kind(w) && (w.styleMask & NSWindowStyleMaskResizable); }
-static CGFloat gb_margin(NSWindow *w) { return [tb_kind(w) isEqualToString:@"plain"] ? 1 : 4; }
 
 static BOOL gb_in_grip(NSWindow *w, NSPoint p) {
     NSRect f = w.contentView.superview.bounds;
     return NSPointInRect(p, NSMakeRect(NSMaxX(f) - kGrip, NSMinY(f), kGrip, kGrip));
 }
 
-@interface TPSGrowBox : NSView @end
+typedef NS_ENUM(NSInteger, TPSGrowStyle) { TPSGrowBar, TPSGrowBare, TPSGrowCorner };
+
+static BOOL gb_showing(NSScrollView *sv, BOOL vertical) {
+    NSScroller *s = vertical ? sv.verticalScroller : sv.horizontalScroller;
+    return (vertical ? sv.hasVerticalScroller : sv.hasHorizontalScroller) && s && !s.hidden && sv.scrollerStyle == NSScrollerStyleLegacy;
+}
+static TPSGrowStyle gb_style(NSWindow *w) {
+    if ([tb_kind(w) isEqualToString:@"plain"]) return TPSGrowBare;
+    NSView *c = w.contentView, *fv = c.superview;
+    NSView *hit = [c hitTest:NSMakePoint(NSMaxX(fv.bounds) - 7, fv.isFlipped ? NSMaxY(fv.bounds) - 7 : 7)];
+    Class bar = objc_getClass("TStatusBar"), path = objc_getClass("TPathBarController");
+    for (NSView *v = hit; v && v != c; v = v.superview) {
+        if ((bar && [v isKindOfClass:bar]) || (path && [v.nextResponder isKindOfClass:path])) return TPSGrowBar;
+        if ([v isKindOfClass:NSScrollView.class] && (gb_showing((NSScrollView *)v, YES) || gb_showing((NSScrollView *)v, NO))) return TPSGrowCorner;
+    }
+    return TPSGrowBare;
+}
+
+@interface TPSGrowBox : NSView @property TPSGrowStyle style; @end
 @implementation TPSGrowBox
 - (NSView *)hitTest:(NSPoint)p { return nil; }
 - (void)drawRect:(NSRect)r {
-    CGFloat m = gb_margin(self.window);
+    NSDictionary *nn = @{NSImageHintInterpolation: @(NSImageInterpolationNone)};
+    if (self.style == TPSGrowCorner) {
+        [[TPSCarousel pixelArt:@"growbox-corner"] drawInRect:NSMakeRect(0, 0, kGrip, kGrip) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nn];
+        return;
+    }
+    CGFloat m = self.style == TPSGrowBar ? 4 : 1;
     NSRect art = self.isFlipped ? NSMakeRect(kGrip - m - 11, kGrip - m - 11, 11, 11) : NSMakeRect(kGrip - m - 11, m, 11, 11);
-    [[TPSCarousel pixelArt:@"growbox"] drawInRect:art fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1
-                                   respectFlipped:YES hints:@{NSImageHintInterpolation: @(NSImageInterpolationNone)}];
+    [[TPSCarousel pixelArt:@"growbox"] drawInRect:art fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nn];
 }
 @end
 
@@ -35,12 +56,36 @@ static void gb_place(NSWindow *w) {
     for (NSView *v in c.subviews) if ([v isKindOfClass:TPSGrowBox.class]) g = (TPSGrowBox *)v;
     if (!g) {
         g = [[TPSGrowBox alloc] initWithFrame:NSZeroRect];
+        g.wantsLayer = YES;
         g.autoresizingMask = NSViewMinXMargin | (c.isFlipped ? NSViewMinYMargin : NSViewMaxYMargin);
     }
     NSRect want = NSMakeRect(NSMaxX(c.bounds) - kGrip, c.isFlipped ? NSMaxY(c.bounds) - kGrip : NSMinY(c.bounds), kGrip, kGrip);
     if (!NSEqualRects(g.frame, want)) g.frame = want;
     if (c.subviews.lastObject != g) [c addSubview:g positioned:NSWindowAbove relativeTo:nil];
+    TPSGrowStyle st = gb_style(w);
+    if (g.style != st) { g.style = st; g.needsDisplay = YES; }
 }
+void growbox_refresh(NSWindow *w) { gb_place(w); }
+
+@interface TPS_NSScrollView_growbox : NSScrollView @end
+@implementation TPS_NSScrollView_growbox
+- (void)tile {
+    ZKOrig(void);
+    NSWindow *w = self.window;
+    if (![tb_kind(w) isEqualToString:@"unified"] || !gb_ours(w)) return;
+    NSRect f = [self convertRect:self.bounds toView:nil], cb = [w.contentView convertRect:w.contentView.bounds toView:nil];
+    if (NSMaxX(f) < NSMaxX(cb) - 1 || NSMinY(f) > NSMinY(cb) + 1 || gb_style(w) == TPSGrowBar) return gb_place(w);
+    BOOL v = gb_showing(self, YES), h = gb_showing(self, NO);
+    if (v != h) {
+        NSScroller *s = v ? self.verticalScroller : self.horizontalScroller;
+        NSRect sf = s.frame;
+        if (v && NSHeight(sf) > kGrip) { if (!self.isFlipped) sf.origin.y += kGrip; sf.size.height -= kGrip; }
+        if (h && NSWidth(sf) > kGrip) sf.size.width -= kGrip;
+        s.frame = sf;
+    }
+    gb_place(w);
+}
+@end
 
 @interface TPS_NSWindow_growbox : NSWindow @end
 @implementation TPS_NSWindow_growbox
@@ -60,6 +105,7 @@ static void gb_place(NSWindow *w) {
 
 void growbox_install(void) {
     BOOL w = ZKSwizzle(TPS_NSWindow_growbox, NSWindow), f = objc_getClass("NSThemeFrame") && ZKSwizzle(TPS_NSThemeFrame_growbox, NSThemeFrame);
+    BOOL s = ZKSwizzle(TPS_NSScrollView_growbox, NSScrollView);
     FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
-    if (log) { fprintf(log, "%ld install: growbox NSWindow %s NSThemeFrame %s\n", (long)time(NULL), w ? "OK" : "FAILED", f ? "OK" : "FAILED"); fclose(log); }
+    if (log) { fprintf(log, "%ld install: growbox NSWindow %s NSThemeFrame %s scroll-corner %s\n", (long)time(NULL), w ? "OK" : "FAILED", f ? "OK" : "FAILED", s ? "OK" : "FAILED"); fclose(log); }
 }

@@ -6,6 +6,7 @@
 #import "titlebar.h"
 #import "infowindow.h"
 #import "bottombar.h"
+#import "growbox.h"
 #import <stdio.h>
 #import <time.h>
 
@@ -106,11 +107,14 @@ static void bb_sidebar_inset(NSWindow *w) {
         [[NSNotificationCenter defaultCenter] removeObserver:self name:@"TPSBarStateChanged" object:nil];
         __weak NSTextField *wt = text;
         [[NSNotificationCenter defaultCenter] addObserverForName:@"TPSBarStateChanged" object:bg queue:nil usingBlock:^(NSNotification *n) { bb_status_text(wt); }];
+        for (NSView *v in text.superview.subviews)
+            if ([NSStringFromClass(v.class) isEqualToString:@"TImageView"] && v.alphaValue > 0) v.alphaValue = 0;
     }
     NSLayoutConstraint *h = bb_kv(self, @"statusBarHeightConstraint");
     CGFloat want = top ? kStatusBarTopHeight : kStatusBarHeight;
     if (h && h.constant != want) h.constant = want;
     bb_sidebar_inset(w);
+    growbox_refresh(w);
     if (!objc_getAssociatedObject(w, &kDumpedKey)) {
         objc_setAssociatedObject(w, &kDumpedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         __weak NSWindow *ww = w;
@@ -131,6 +135,7 @@ static void bb_sidebar_inset(NSWindow *w) {
             || [NSStringFromClass(v.class) containsString:@"Separator"]) && !v.hidden) v.hidden = YES;
     bb_background(self.view, @"pathbar");
     [pc setNeedsDisplay:YES];
+    growbox_refresh(self.view.window);
 }
 @end
 
@@ -250,8 +255,6 @@ static void bb_layout(NSPathCell *c, NSRect f, NSView *v, BBItem *out, NSUIntege
     CGFloat b = bb_bottom_bar(self.window);
     i.bottom += b;
     ZKOrig(void, i);
-    NSEdgeInsets s = self.scrollerInsets;
-    if (s.bottom != b) { s.bottom = b; self.scrollerInsets = s; }
 }
 @end
 
