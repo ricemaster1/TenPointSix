@@ -194,7 +194,10 @@ static void sb_style_row(NSTableRowView *rv) {
     }
     BOOL sel = rv.isSelected;
     TPSSidebarBand *band = nil;
-    for (NSView *v in rv.subviews) if ([v isKindOfClass:TPSSidebarBand.class]) band = (TPSSidebarBand *)v;
+    for (NSView *v in rv.subviews) {
+        if ([v isKindOfClass:TPSSidebarBand.class]) band = (TPSSidebarBand *)v;
+        else if ([v isKindOfClass:NSButton.class] && !v.hidden) v.hidden = YES;      // AppKit's disclosure on expandable items (AirDrop, Recents, cloud drives): SL has none
+    }
     if (sel && !band) { band = [[TPSSidebarBand alloc] initWithFrame:NSZeroRect]; [rv addSubview:band positioned:NSWindowBelow relativeTo:nil]; }
     if (band) {
         CGFloat x = [rv convertPoint:NSZeroPoint fromView:ov].x;
