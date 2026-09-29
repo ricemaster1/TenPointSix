@@ -800,17 +800,17 @@ final class TPSScrubberView: NSView {
     }
 }
 
-final class TPSDisclosureButton: NSButton {
+@objc(TPSDisclosureButton) public final class TPSDisclosureButton: NSButton {
     private var isExpanded = false, animStart: Date?
     private var animTimer: Timer?
     var isPressed = false {
         didSet { if isPressed != oldValue { needsDisplay = true } }
     }
 
-    override func mouseDown(with e: NSEvent) { isPressed = true; super.mouseDown(with: e) }
-    override func mouseUp(with e: NSEvent) { isPressed = false; super.mouseUp(with: e) }
+    public override func mouseDown(with e: NSEvent) { isPressed = true; super.mouseDown(with: e) }
+    public override func mouseUp(with e: NSEvent) { isPressed = false; super.mouseUp(with: e) }
 
-    func animateToggle(to expanded: Bool) {
+    @objc public func animateToggle(to expanded: Bool) {
         isExpanded = expanded
         animStart = Date()
         animTimer?.invalidate()
@@ -827,7 +827,7 @@ final class TPSDisclosureButton: NSButton {
         isExpanded = expanded; animTimer?.invalidate(); animTimer = nil; animStart = nil; needsDisplay = true
     }
 
-    override func draw(_ dirtyRect: NSRect) {
+    public override func draw(_ dirtyRect: NSRect) {
         var expanded = isExpanded, selected = false, emphasized = false
         var v: NSView? = superview
         while let cur = v {
@@ -2081,6 +2081,7 @@ final class TPSContainer: NSView {
     @objc public static func imageCount(_ container: NSView) -> Int { c(container)?.flow.images.count ?? 0 }
     @objc public static func thumbsPending(_ container: NSView) -> Int { c(container)?.thumbsPending ?? 0 }
     @objc public static func art(_ name: String) -> NSImage? { tpsArt(name) }
+    @objc public static func drawHeaderCell(_ r: NSRect, piece: String, arrow: String?) { tpsDrawHeaderCell(r, piece, arrow: arrow) }
     private static var pixelArtCache: [String: NSImage] = [:]
     @objc public static func pixelArt(_ name: String) -> NSImage? {
         if let i = pixelArtCache[name] { return i }
