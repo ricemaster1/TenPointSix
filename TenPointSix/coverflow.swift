@@ -869,7 +869,7 @@ final class TPSScrubberView: NSView {
 // animates the rotation (~0.12s); ←/→ and expandItem: do NOT animate (SL only animates on click). The outline
 // starts the animation by calling animateToggle from its click path; setExpanded keeps the visual state in sync
 // without animating (reloads, drops, arrow-key expansion in other views).
-final class TPSDisclosureButton: NSButton {
+@objc(TPSDisclosureButton) public final class TPSDisclosureButton: NSButton {
     private var isExpanded = false, animStart: Date?
     private var animTimer: Timer?
     var isPressed = false {   // SL: the triangle goes darker while the mouse is held on it
@@ -877,11 +877,11 @@ final class TPSDisclosureButton: NSButton {
     }
 
     // SL: the triangle darkens while the mouse is held on it (before the click's rotation)
-    override func mouseDown(with e: NSEvent) { isPressed = true; super.mouseDown(with: e) }
-    override func mouseUp(with e: NSEvent) { isPressed = false; super.mouseUp(with: e) }
+    public override func mouseDown(with e: NSEvent) { isPressed = true; super.mouseDown(with: e) }
+    public override func mouseUp(with e: NSEvent) { isPressed = false; super.mouseUp(with: e) }
 
     // SL: only a click animates. Called by the outline on a click-driven toggle.
-    func animateToggle(to expanded: Bool) {
+    @objc public func animateToggle(to expanded: Bool) {
         isExpanded = expanded
         animStart = Date()
         animTimer?.invalidate()
@@ -899,7 +899,7 @@ final class TPSDisclosureButton: NSButton {
         isExpanded = expanded; animTimer?.invalidate(); animTimer = nil; animStart = nil; needsDisplay = true
     }
 
-    override func draw(_ dirtyRect: NSRect) {
+    public override func draw(_ dirtyRect: NSRect) {
         var expanded = isExpanded, selected = false, emphasized = false
         var v: NSView? = superview
         while let cur = v {
@@ -2261,6 +2261,8 @@ final class TPSContainer: NSView {
     @objc public static func imageCount(_ container: NSView) -> Int { c(container)?.flow.images.count ?? 0 }
     @objc public static func thumbsPending(_ container: NSView) -> Int { c(container)?.thumbsPending ?? 0 }
     @objc public static func art(_ name: String) -> NSImage? { tpsArt(name) }
+    // one SL list-header cell (Finder's list view draws its header with it): fill + right edge, the sorted cell's arrow
+    @objc public static func drawHeaderCell(_ r: NSRect, piece: String, arrow: String?) { tpsDrawHeaderCell(r, piece, arrow: arrow) }
     // SL pixel art for views that draw it themselves (NSImageView): adds a nearest-neighbour @2x rep so Retina
     // doesn't smooth it
     private static var pixelArtCache: [String: NSImage] = [:]

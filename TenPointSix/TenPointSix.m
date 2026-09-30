@@ -6,6 +6,7 @@
 #import "columnview.h"
 #import "titlebar.h"
 #import "growbox.h"
+#import "listview.h"
 #import "infowindow.h"
 #import "bottombar.h"
 #import "sidebar.h"
@@ -49,6 +50,7 @@ static void tenpointsix_load(void) {
             bottombar_install();
             sidebar_install();
             toolbar_install();
+            listview_install();
         } @catch (__unused NSException *e) {}
     }
 }
