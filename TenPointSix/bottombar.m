@@ -44,6 +44,11 @@ static NSFont *bb_font(void) { return [NSFont fontWithName:@"LucidaGrande" size:
     [img drawInRect:NSMakeRect(0, 0, W, h) fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1 respectFlipped:YES hints:hints];
     if (NSHeight(self.bounds) > h)
         [img drawInRect:NSMakeRect(0, h, W, NSHeight(self.bounds) - h) fromRect:NSMakeRect(0, 0, 1, 1) operation:NSCompositingOperationCopy fraction:1 respectFlipped:YES hints:hints];
+    NSView *c = self.window.contentView;
+    NSRect f = [self convertRect:self.bounds toView:nil], cb = [c convertRect:c.bounds toView:nil];
+    if (c && NSMaxX(f) >= NSMaxX(cb) - 1 && NSMinY(f) <= NSMinY(cb) + 1)
+        [[TPSCarousel pixelArt:@"growbox"] drawInRect:NSMakeRect(W - 4 - 11, NSHeight(self.bounds) - 4 - 11, 11, 11) fromRect:NSZeroRect
+                                           operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:hints];
 }
 @end
 

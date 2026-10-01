@@ -38,10 +38,21 @@ static void lv_place(NSTextField *t, NSView *host, CGFloat caps, CGFloat x, CGFl
 + (NSArray<NSColor *> *)controlAlternatingRowBackgroundColors { return @[NSColor.whiteColor, lv_rgb(0xedf3fe)]; }
 @end
 
+static NSFont *lv_sl_font(NSFont *f) { return !f || [f.fontName isEqualToString:@"LucidaGrande"] ? f : lv_font(f.pointSize == 13 ? 12 : f.pointSize); }
+
+static void lv_fonts(id vc) {
+    for (NSString *n in @[@"_nameCellViewFont", @"_cellViewFont", @"_monospacedDigitsCellViewFont"]) {
+        Ivar iv = class_getInstanceVariable(object_getClass(vc), n.UTF8String);
+        id f = iv ? object_getIvar(vc, iv) : nil;
+        if ([f isKindOfClass:NSFont.class] && lv_sl_font(f) != f) object_setIvarWithStrongDefault(vc, iv, lv_sl_font(f));
+    }
+}
+
 @interface TPS_TListViewController : NSViewController @end
 @implementation TPS_TListViewController
-- (double)rowHeightForIconAndText { double h = ZKOrig(double); return h == kFinderRow ? kRow : h; }
+- (double)rowHeightForIconAndText { lv_fonts(self); double h = ZKOrig(double); return h == kFinderRow ? kRow : h; }
 - (double)outlineView:(NSOutlineView *)ov heightOfRowByItem:(id)item {
+    lv_fonts(self);
     double h = ZKOrig(double, ov, item);
     if ([self respondsToSelector:@selector(outlineView:isGroupItem:)] && [(id<NSOutlineViewDelegate>)self outlineView:ov isGroupItem:item]) return kHeader;
     return h == kFinderRow ? kRow : h;
@@ -62,10 +73,14 @@ static NSView *lv_list(NSView *v) {
     if (self.enclosingScrollView) [TPSCarousel adoptLegacyScrollers:self.enclosingScrollView];
 }
 - (NSRect)frameOfOutlineCellAtRow:(NSInteger)row {
+    static BOOL busy;
     NSRect f = ZKOrig(NSRect, row);
-    if (NSWidth(f) <= 0) return f;
-    NSRect r = [self rectOfRow:row];
-    return NSMakeRect(6 + [self levelForRow:row] * self.indentationPerLevel, NSMinY(r), 13, 17);
+    NSUInteger oc = [self.tableColumns indexOfObject:self.outlineTableColumn];
+    if (busy || NSWidth(f) <= 0 || oc == NSNotFound) return f;
+    busy = YES;
+    NSRect cell = [self frameOfCellAtColumn:oc row:row];
+    busy = NO;
+    return NSMakeRect(NSMinX(cell) - 20, NSMinY([self rectOfRow:row]), 13, 17);
 }
 - (NSView *)makeViewWithIdentifier:(NSUserInterfaceItemIdentifier)ident owner:(id)owner {
     if (![ident isEqualToString:NSOutlineViewDisclosureButtonKey]) return ZKOrig(NSView *, ident, owner);
@@ -122,24 +137,6 @@ static void lv_header_redraw(NSView *cell) {
     for (NSView *v in cell.superview.subviews) if ([v isKindOfClass:TPSListHeaderBack.class]) v.needsDisplay = YES;
 }
 
-@interface TPS_TListHeaderRowView : NSTableRowView @end
-@implementation TPS_TListHeaderRowView
-- (void)layout {
-    ZKOrig(void);
-    TPSListHeaderBack *bg = nil;
-    for (NSView *v in self.subviews) {
-        if ([v isKindOfClass:TPSListHeaderBack.class]) bg = (TPSListHeaderBack *)v;
-        else if (lv_is(v, "NSBannerView") && v.alphaValue > 0) v.alphaValue = 0;
-    }
-    if (!bg) {
-        bg = [[TPSListHeaderBack alloc] initWithFrame:self.bounds];
-        [self addSubview:bg positioned:NSWindowBelow relativeTo:nil];
-    }
-    if (!NSEqualRects(bg.frame, self.bounds)) bg.frame = self.bounds;
-    bg.needsDisplay = YES;
-}
-@end
-
 static NSInteger lv_column(NSView *cell, NSOutlineView **outline) {
     NSOutlineView *ov = (NSOutlineView *)lv_list(cell);
     if (outline) *outline = ov;
@@ -157,34 +154,58 @@ static BOOL lv_size_column(NSOutlineView *ov, NSInteger col) {
     return NO;
 }
 
-@interface TPS_TListHeaderCellView : NSTableCellView @end
-@implementation TPS_TListHeaderCellView
-- (void)layout {
-    ZKOrig(void);
+static void lv_style_header_cell(NSView *cell) {
     NSOutlineView *ov = nil;
-    NSInteger col = lv_column(self, &ov);
+    NSInteger col = lv_column(cell, &ov);
     BOOL name = ov && col >= 0 && col == (NSInteger)[ov.tableColumns indexOfObject:ov.outlineTableColumn], size = lv_size_column(ov, col);
-    for (NSView *v in self.subviews) {
+    for (NSView *v in cell.subviews) {
         if ([v isKindOfClass:NSTextField.class]) {
             NSTextField *t = (NSTextField *)v;
             if (![t.font.fontName isEqualToString:@"LucidaGrande"] || t.font.pointSize != 11) t.font = lv_font(11);
             if (![t.textColor isEqual:NSColor.blackColor]) t.textColor = NSColor.blackColor;
             NSTextAlignment a = size ? NSTextAlignmentRight : NSTextAlignmentLeft;
             if (t.alignment != a) t.alignment = a;
-            lv_place(t, self, kHeaderCaps, name ? kHeaderNameX : size ? 0 : kHeaderX, size ? kHeaderSizeRight : 0);
-        } else if ((lv_is(v, "TUpdateLayerView") || v == lv_kv(self, @"sortTriangleView")) && v.alphaValue > 0) v.alphaValue = 0;
+            lv_place(t, cell, kHeaderCaps, name ? kHeaderNameX : size ? 0 : kHeaderX, size ? kHeaderSizeRight : 0);
+        } else if ((lv_is(v, "TUpdateLayerView") || v == lv_kv(cell, @"sortTriangleView")) && v.alphaValue > 0) v.alphaValue = 0;
     }
-    lv_header_redraw(self);
+    lv_header_redraw(cell);
 }
+
+@interface TPS_TListHeaderCellView : NSTableCellView @end
+@implementation TPS_TListHeaderCellView
+- (void)layout { ZKOrig(void); lv_style_header_cell(self); }
 - (void)updateLayer { ZKOrig(void); self.layer.backgroundColor = nil; }
 - (void)setPressed:(BOOL)p { ZKOrig(void, p); lv_header_redraw(self); }
 - (void)setSortAscending:(BOOL)a { ZKOrig(void, a); lv_header_redraw(self); }
 - (void)setSortTriangleHidden:(BOOL)h { ZKOrig(void, h); lv_header_redraw(self); }
 @end
 
+@interface TPS_TListHeaderRowView : NSTableRowView @end
+@implementation TPS_TListHeaderRowView
+- (void)layout {
+    ZKOrig(void);
+    TPSListHeaderBack *bg = nil;
+    for (NSView *v in self.subviews) {
+        if ([v isKindOfClass:TPSListHeaderBack.class]) bg = (TPSListHeaderBack *)v;
+        else if (lv_is(v, "NSBannerView") && v.alphaValue > 0) v.alphaValue = 0;
+    }
+    if (!bg) {
+        bg = [[TPSListHeaderBack alloc] initWithFrame:self.bounds];
+        [self addSubview:bg positioned:NSWindowBelow relativeTo:nil];
+    }
+    if (!NSEqualRects(bg.frame, self.bounds)) bg.frame = self.bounds;
+    bg.needsDisplay = YES;
+    for (NSView *v in self.subviews) if (lv_is(v, "TListHeaderCellView") && !v.hidden) lv_style_header_cell(v);
+}
+@end
+
 @interface TPS_TListBaseCellView : NSTableCellView @end
 @implementation TPS_TListBaseCellView
-- (void)setTitleFont:(NSFont *)f { ZKOrig(void, f ? lv_font(f.pointSize == 13 ? 12 : f.pointSize) : f); }
+- (void)setTitleFont:(NSFont *)f { ZKOrig(void, lv_sl_font(f)); }
+@end
+@interface TPS_TListTextField : NSTextField @end
+@implementation TPS_TListTextField
+- (void)setFont:(NSFont *)f { ZKOrig(void, lv_sl_font(f)); }
 @end
 
 static NSTextField *lv_title(NSView *cell) { id t = lv_kv(cell, @"titleTextField"); return [t isKindOfClass:NSTextField.class] ? t : nil; }
@@ -250,6 +271,7 @@ void listview_install(void) {
         {"TListHeaderRowView", objc_getClass("TListHeaderRowView") && ZKSwizzle(TPS_TListHeaderRowView, TListHeaderRowView)},
         {"TListHeaderCellView", objc_getClass("TListHeaderCellView") && ZKSwizzle(TPS_TListHeaderCellView, TListHeaderCellView)},
         {"TListBaseCellView", objc_getClass("TListBaseCellView") && ZKSwizzle(TPS_TListBaseCellView, TListBaseCellView)},
+        {"TListTextField", objc_getClass("TListTextField") && ZKSwizzle(TPS_TListTextField, TListTextField)},
         {"TListNameCellView", objc_getClass("TListNameCellView") && ZKSwizzle(TPS_TListNameCellView, TListNameCellView)},
         {"TListCellView", objc_getClass("TListCellView") && ZKSwizzle(TPS_TListCellView, TListCellView)},
         {"TListSizeCellView", objc_getClass("TListSizeCellView") && ZKSwizzle(TPS_TListSizeCellView, TListSizeCellView)},

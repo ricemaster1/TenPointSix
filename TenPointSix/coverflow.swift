@@ -807,7 +807,7 @@ final class TPSScrubberView: NSView {
         didSet { if isPressed != oldValue { needsDisplay = true } }
     }
 
-    public override func mouseDown(with e: NSEvent) { isPressed = true; super.mouseDown(with: e) }
+    public override func mouseDown(with e: NSEvent) { isPressed = true; super.mouseDown(with: e); isPressed = false }
     public override func mouseUp(with e: NSEvent) { isPressed = false; super.mouseUp(with: e) }
 
     @objc public func animateToggle(to expanded: Bool) {
@@ -1061,8 +1061,30 @@ final class TPSLegacyScroller: NSScroller {
                      NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification]
         names.forEach { NotificationCenter.default.removeObserver(self, name: $0, object: nil) }
         if let w = window { names.forEach { NotificationCenter.default.addObserver(self, selector: #selector(windowStateChanged), name: $0, object: w) } }
+        var v = superview
+        while let cur = v {
+            for g in cur.gestureRecognizers where g.delaysPrimaryMouseButtonEvents && !(g.delegate is TPSScrollerExemption) {
+                let ex = TPSScrollerExemption(g.delegate)
+                objc_setAssociatedObject(g, &tpsExemptionKey, ex, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+                g.delegate = ex
+            }
+            v = cur.superview
+        }
     }
     @objc private func windowStateChanged() { needsDisplay = true }
+}
+
+private var tpsExemptionKey = 0
+private final class TPSScrollerExemption: NSObject, NSGestureRecognizerDelegate {
+    weak var original: NSGestureRecognizerDelegate?
+    init(_ o: NSGestureRecognizerDelegate?) { original = o }
+    func gestureRecognizer(_ g: NSGestureRecognizer, shouldAttemptToRecognizeWith e: NSEvent) -> Bool {
+        var hit = g.view?.window?.contentView?.superview?.hitTest(e.locationInWindow)
+        while let h = hit { if h is TPSLegacyScroller { return false }; hit = h.superview }
+        return original?.gestureRecognizer?(g, shouldAttemptToRecognizeWith: e) ?? true
+    }
+    override func responds(to s: Selector!) -> Bool { super.responds(to: s) || (original?.responds(to: s) ?? false) }
+    override func forwardingTarget(for s: Selector!) -> Any? { original?.responds(to: s) == true ? original : nil }
 }
 
 final class TPSOutline: NSOutlineView {

@@ -38,13 +38,13 @@ static TPSGrowStyle gb_style(NSWindow *w) {
 @implementation TPSGrowBox
 - (NSView *)hitTest:(NSPoint)p { return nil; }
 - (void)drawRect:(NSRect)r {
+    if (self.style == TPSGrowBar) return;
     NSDictionary *nn = @{NSImageHintInterpolation: @(NSImageInterpolationNone)};
     if (self.style == TPSGrowCorner) {
         [[TPSCarousel pixelArt:@"growbox-corner"] drawInRect:NSMakeRect(0, 0, kGrip, kGrip) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nn];
         return;
     }
-    CGFloat m = self.style == TPSGrowBar ? 4 : 1;
-    NSRect art = self.isFlipped ? NSMakeRect(kGrip - m - 11, kGrip - m - 11, 11, 11) : NSMakeRect(kGrip - m - 11, m, 11, 11);
+    NSRect art = self.isFlipped ? NSMakeRect(kGrip - 1 - 11, kGrip - 1 - 11, 11, 11) : NSMakeRect(kGrip - 1 - 11, 1, 11, 11);
     [[TPSCarousel pixelArt:@"growbox"] drawInRect:art fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nn];
 }
 @end
