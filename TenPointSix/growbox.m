@@ -20,7 +20,7 @@ static BOOL gb_in_grip(NSWindow *w, NSPoint p) {
     return NSPointInRect(p, NSMakeRect(NSMaxX(f) - kGrip, NSMinY(f), kGrip, kGrip));
 }
 
-// what's in the window's bottom-right corner sets SL's grow box: a bottom bar → the grip 4 in; a scroll view showing a
+// what's in the window's bottom-right corner sets SL's grow box: a bottom bar → the bar draws the grip 4 in; a scroll view showing a
 // scroller → SL's 15x15 corner box (the scroller stops above/left of it); bare content → the grip 1 in
 typedef NS_ENUM(NSInteger, TPSGrowStyle) { TPSGrowBar, TPSGrowBare, TPSGrowCorner };
 
@@ -44,13 +44,13 @@ static TPSGrowStyle gb_style(NSWindow *w) {
 @implementation TPSGrowBox
 - (NSView *)hitTest:(NSPoint)p { return nil; }
 - (void)drawRect:(NSRect)r {
+    if (self.style == TPSGrowBar) return;                 // the bar draws it (a view over Finder's status bar never showed)
     NSDictionary *nn = @{NSImageHintInterpolation: @(NSImageInterpolationNone)};
     if (self.style == TPSGrowCorner) {
         [[TPSCarousel pixelArt:@"growbox-corner"] drawInRect:NSMakeRect(0, 0, kGrip, kGrip) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nn];
         return;
     }
-    CGFloat m = self.style == TPSGrowBar ? 4 : 1;
-    NSRect art = self.isFlipped ? NSMakeRect(kGrip - m - 11, kGrip - m - 11, 11, 11) : NSMakeRect(kGrip - m - 11, m, 11, 11);
+    NSRect art = self.isFlipped ? NSMakeRect(kGrip - 1 - 11, kGrip - 1 - 11, 11, 11) : NSMakeRect(kGrip - 1 - 11, 1, 11, 11);
     [[TPSCarousel pixelArt:@"growbox"] drawInRect:art fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nn];
 }
 @end
