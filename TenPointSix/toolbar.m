@@ -215,7 +215,7 @@ static void tl_search_setup(NSSearchField *f) {
     if (!tl_search_ours(v)) return ZKOrig(void, f, v);
     tl_search_setup((NSSearchField *)v);
     if (self.placeholderString.length || self.placeholderAttributedString.length) { self.placeholderString = @""; self.placeholderAttributedString = nil; }   // Finder sets "Search" again later
-    NSString *tag = tl_editing((NSControl *)v) ? @"focus" : tl_active(v.window) ? @"active" : @"inactive";
+    NSString *tag = tl_editing((NSControl *)v) && NSApp.isActive && v.window.isKeyWindow ? @"focus" : tl_active(v.window) ? @"active" : @"inactive";   // SL: the ring only in the key window
     NSRect art = NSMakeRect(NSMinX(f), NSMinY(f) + floor((NSHeight(f) - 25) / 2), NSWidth(f), 25);
     tl_slice([NSString stringWithFormat:@"search-%@-fill", tag], NSInsetRect(art, 10, 0));
     tl_slice([NSString stringWithFormat:@"search-%@-left", tag], NSMakeRect(NSMinX(art), NSMinY(art), 26, 25));

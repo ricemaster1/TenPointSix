@@ -103,6 +103,67 @@ static void bb_sidebar_inset(NSWindow *w) {
     if (sv) [sv setContentInsets:v ? v.edgeInsetsValue : sv.contentInsets];
 }
 
+// ---- icon view: SL's icon-size slider on the status bar (small NSSlider on the textured bar; VM pixels per window state) ----
+
+static const CGFloat kSliderTrack = 78, kSliderKnob = 11, kSliderArt = 12, kSliderTop = 7, kSliderRight = 24;
+
+@interface TPSStatusSliderCell : NSSliderCell @end
+@implementation TPSStatusSliderCell
+// the track: 78 wide ending 24 from the bar's right edge, its art 7 under the bar's top (kept inside the control)
+- (NSRect)tps_track {
+    NSView *c = self.controlView, *bar = c;
+    while (bar && ![NSStringFromClass(bar.class) isEqualToString:@"TStatusBar"]) bar = bar.superview;
+    NSRect b = c.bounds;
+    CGFloat right = NSMaxX(b) - 3, top = floor((NSHeight(b) - kSliderArt) / 2);
+    if (bar) {
+        NSPoint p = [c convertPoint:NSMakePoint(NSWidth(bar.bounds) - kSliderRight, bar.isFlipped ? kSliderTop : NSHeight(bar.bounds) - kSliderTop) fromView:bar];
+        right = MIN(NSMaxX(b), MAX(kSliderTrack, p.x));
+        top = MIN(MAX(0, c.isFlipped ? p.y : NSHeight(b) - p.y), NSHeight(b) - kSliderArt);
+    }
+    return NSMakeRect(right - kSliderTrack, c.isFlipped ? top : NSHeight(b) - top - kSliderArt, kSliderTrack, kSliderArt);
+}
+- (CGFloat)knobThickness { return kSliderKnob; }
+- (NSRect)barRectFlipped:(BOOL)f { return [self tps_track]; }
+- (NSRect)knobRectFlipped:(BOOL)f {
+    NSRect t = [self tps_track];
+    double range = self.maxValue - self.minValue, q = range > 0 ? (self.doubleValue - self.minValue) / range : 0;
+    return NSMakeRect(round(NSMinX(t) + q * (NSWidth(t) - kSliderKnob)), NSMinY(t), kSliderKnob, kSliderArt);
+}
+- (void)drawWithFrame:(NSRect)f inView:(NSView *)v {
+    NSString *st = bb_active(v.window) ? @"active" : @"inactive";
+    NSRect t = [self tps_track], k = [self knobRectFlipped:v.isFlipped];
+    NSDictionary *nn = @{NSImageHintInterpolation: @(NSImageInterpolationNone)};
+    void (^piece)(NSString *, NSRect) = ^(NSString *n, NSRect r) {
+        [[TPSCarousel pixelArt:[NSString stringWithFormat:@"statusslider-%@-%@", st, n]] drawInRect:r fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nn];
+    };
+    piece(@"fill", NSInsetRect(t, 6, 0));
+    piece(@"left", NSMakeRect(NSMinX(t), NSMinY(t), 6, kSliderArt));
+    piece(@"right", NSMakeRect(NSMaxX(t) - 6, NSMinY(t), 6, kSliderArt));
+    piece(@"knob", k);
+}
+@end
+
+// Finder's own slider keeps its target/action and value; only its cell is SL's (a custom cell = AppKit's cell drawing path),
+// and it sits where SL's does once Finder's stack has laid it out (its 78-pt track 3 in from its right edge)
+static void bb_status_slider(NSView *v, NSView *bar) {
+    if ([v isKindOfClass:NSSlider.class]) {
+        NSSlider *sl = (NSSlider *)v; NSSliderCell *o = sl.cell;
+        if (![o isKindOfClass:TPSStatusSliderCell.class]) {
+            TPSStatusSliderCell *n = [TPSStatusSliderCell new];
+            n.controlSize = o.controlSize; n.sliderType = o.sliderType; n.minValue = o.minValue; n.maxValue = o.maxValue; n.doubleValue = o.doubleValue;
+            n.altIncrementValue = o.altIncrementValue; n.continuous = o.isContinuous; n.enabled = o.isEnabled; n.tag = o.tag;
+            n.target = o.target; n.action = o.action;
+            sl.cell = n;
+        }
+        if (sl.hiddenOrHasHiddenAncestor || !sl.superview) return;
+        NSRect f = sl.frame;
+        CGFloat want = [sl.superview convertPoint:NSMakePoint(NSWidth(bar.bounds) - kSliderRight + 3, 0) fromView:bar].x;
+        if (fabs(NSMaxX(f) - want) > 0.25 && NSWidth(f) >= kSliderTrack + 3) { f.origin.x = want - NSWidth(f); sl.frame = f; }
+        return;
+    }
+    for (NSView *s in v.subviews) bb_status_slider(s, bar);
+}
+
 @interface TPS_TStatusBarController : NSViewController @end
 @implementation TPS_TStatusBarController
 - (void)viewDidLayout {
@@ -127,6 +188,7 @@ static void bb_sidebar_inset(NSWindow *w) {
     CGFloat want = top ? kStatusBarTopHeight : kStatusBarHeight;
     if (h && h.constant != want) h.constant = want;
     bb_sidebar_inset(w);
+    bb_status_slider(self.view, self.view);
     growbox_refresh(w);
     if (!objc_getAssociatedObject(w, &kDumpedKey)) {
         objc_setAssociatedObject(w, &kDumpedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -284,6 +346,27 @@ static void bb_layout(NSPathCell *c, NSRect f, NSView *v, BBItem *out, NSUIntege
 }
 @end
 
+// SL: with the toolbar showing the status bar can't be hidden (its menu item is off); with the toolbar hidden it can,
+// and bringing the toolbar back brings the status bar with it
+static BOOL bb_call_bool(id o, const char *sel) { SEL s = sel_registerName(sel); return [o respondsToSelector:s] && ((BOOL (*)(id, SEL))objc_msgSend)(o, s); }
+static BOOL bb_status_logic(void) {
+    Class wc = objc_getClass("TBrowserWindowController"), bw = objc_getClass("TBrowserWindow");
+    SEL vs = sel_registerName("validateToggleStatusBar:"), ts = @selector(toggleToolbarShown:), cs = sel_registerName("cmdToggleStatusBar:");
+    Method vm = wc ? class_getInstanceMethod(wc, vs) : NULL, tm = bw ? class_getInstanceMethod(bw, ts) : NULL;
+    if (!vm || !tm || vm == class_getInstanceMethod(class_getSuperclass(wc), vs) || tm == class_getInstanceMethod(class_getSuperclass(bw), ts)) return NO;   // Finder's own, never NSWindow's
+    IMP vo = method_getImplementation(vm), to = method_getImplementation(tm);
+    method_setImplementation(vm, imp_implementationWithBlock(^BOOL(id me, id item) {
+        NSWindow *w = [me window];
+        return ((BOOL (*)(id, SEL, id))vo)(me, vs, item) && !(bb_ours(w) && w.toolbar.isVisible && bb_call_bool(me, "isStatusBarVisible"));
+    }));
+    method_setImplementation(tm, imp_implementationWithBlock(^(NSWindow *me, id sender) {
+        ((void (*)(id, SEL, id))to)(me, ts, sender);
+        id c = me.windowController;
+        if (bb_ours(me) && me.toolbar.isVisible && [c respondsToSelector:cs] && !bb_call_bool(c, "isStatusBarVisible")) ((void (*)(id, SEL, id))objc_msgSend)(c, cs, nil);
+    }));
+    return YES;
+}
+
 void bottombar_install(void) {
     BOOL s = objc_getClass("TStatusBarController") && ZKSwizzle(TPS_TStatusBarController, TStatusBarController);
     BOOL p = objc_getClass("TPathBarController") && ZKSwizzle(TPS_TPathBarController, TPathBarController);
@@ -291,7 +374,8 @@ void bottombar_install(void) {
     BOOL l = objc_getClass("TBrowserContentViewController") && ZKSwizzle(TPS_TBrowserContentViewController, TBrowserContentViewController);
     BOOL i = objc_getClass("TSidebarScrollView") && ZKSwizzle(TPS_TSidebarScrollView_bars, TSidebarScrollView);
     BOOL b = objc_getClass("NSBannerView") && ZKSwizzle(TPS_NSBannerView, NSBannerView);
+    BOOL t = bb_status_logic();
     FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
-    if (log) { fprintf(log, "%ld install: bottombar TStatusBarController %s TPathBarController %s NSPathCell %s statusbar-leading %s sidebar-inset %s banner %s\n", (long)time(NULL), s ? "OK" : "FAILED", p ? "OK" : "FAILED", c ? "OK" : "FAILED",
-                       l ? "OK" : "FAILED", i ? "OK" : "FAILED", b ? "OK" : "FAILED"); fclose(log); }
+    if (log) { fprintf(log, "%ld install: bottombar TStatusBarController %s TPathBarController %s NSPathCell %s statusbar-leading %s sidebar-inset %s banner %s statusbar-with-toolbar %s\n", (long)time(NULL), s ? "OK" : "FAILED", p ? "OK" : "FAILED", c ? "OK" : "FAILED",
+                       l ? "OK" : "FAILED", i ? "OK" : "FAILED", b ? "OK" : "FAILED", t ? "OK" : "FAILED"); fclose(log); }
 }
