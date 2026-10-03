@@ -3,6 +3,7 @@
 #import "TenPointSix-Swift.h"
 #import "ZKSwizzle.h"
 #import "listview.h"
+#import "titlebar.h"
 #import <stdio.h>
 #import <time.h>
 
@@ -244,10 +245,16 @@ static NSTextField *lv_title(NSView *cell) { id t = lv_kv(cell, @"titleTextField
 - (void)drawRect:(NSRect)r { [TPSCarousel drawHeaderCell:NSMakeRect(0, -1, NSWidth(self.bounds), 17) piece:@"clear" arrow:nil]; }
 @end
 
+static void lv_icon_scrollers(NSScrollView *sv) {
+    if ([tb_kind(sv.window) isEqualToString:@"unified"] && lv_is(sv.documentView, "TIconCollectionView")) [TPSCarousel adoptLegacyScrollers:sv];
+}
+
 @interface TPS_TScrollView_list : NSScrollView @end
 @implementation TPS_TScrollView_list
+- (void)viewDidMoveToWindow { ZKOrig(void); lv_icon_scrollers(self); }
 - (void)tile {
     ZKOrig(void);
+    lv_icon_scrollers(self);
     if (!lv_is(self.documentView, "TListView")) return;
     BOOL v = self.hasVerticalScroller && !self.verticalScroller.hidden && self.scrollerStyle == NSScrollerStyleLegacy;
     NSEdgeInsets si = self.scrollerInsets;
