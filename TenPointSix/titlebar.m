@@ -101,6 +101,7 @@ static NSPoint tb_light_origin(NSButton *w, NSPoint p) {
 
 // SL's titlebar background: its 1-px gradient column (highlight, gradient, bottom line) across, under the lights,
 // title and toolbar; Sequoia's material and separator put away
+static void tb_title(NSView *bar);
 @interface TPSTitlebarBackground : NSView @end
 @implementation TPSTitlebarBackground
 - (BOOL)isFlipped { return YES; }
@@ -110,7 +111,7 @@ static NSPoint tb_light_origin(NSButton *w, NSPoint p) {
     for (NSString *n in names) [NSNotificationCenter.defaultCenter removeObserver:self name:n object:nil];
     if (self.window) for (NSString *n in names) [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(windowStateChanged:) name:n object:self.window];
 }
-- (void)windowStateChanged:(NSNotification *)n { self.needsDisplay = YES; }
+- (void)windowStateChanged:(NSNotification *)n { self.needsDisplay = YES; tb_title(self.superview); }
 - (void)drawRect:(NSRect)r {
     NSString *kind = tb_kind(self.window);
     BOOL active = NSApp.isActive && (self.window.isMainWindow || self.window.isKeyWindow);
@@ -119,6 +120,71 @@ static NSPoint tb_light_origin(NSButton *w, NSPoint p) {
               hints:@{NSImageHintInterpolation: @(NSImageInterpolationNone)}];
 }
 @end
+
+// SL's engraved title: Lucida 13, black (59% when the window's behind), a white 0.4 emboss a point under; the proxy icon,
+// 5 pt, then the text, centred as one across the window, caps 6 under its top
+static NSColor *tb_title_ink(NSWindow *w) {
+    return NSApp.isActive && (w.isMainWindow || w.isKeyWindow) ? NSColor.blackColor : [NSColor colorWithWhite:0 alpha:0.59];
+}
+// where SL puts the title (AppKit re-places it and the proxy icon after layout, so their own origin setters do): the icon,
+// 4 pt to the text's origin, the text — centred as one, caps 6 under the window's top (half-point top: baseline snapping)
+static NSTextField *tb_title_field(NSView *bar) {
+    for (NSView *v in bar.subviews) if ([v isKindOfClass:objc_getClass("TPSTitleField")]) return (NSTextField *)v;
+    return nil;
+}
+static NSView *tb_doc(NSView *bar) {
+    for (NSView *v in bar.subviews) if ([NSStringFromClass(v.class) isEqualToString:@"NSThemeDocumentButton"] && !v.hidden) return v;
+    return nil;
+}
+static CGFloat tb_title_pad(NSTextField *t, CGFloat width) {          // where the text starts in the field: its 2-pt inset, or centred
+    return t.alignment == NSTextAlignmentCenter ? floor((width - ceil([t.attributedStringValue size].width)) / 2) : 2;
+}
+static NSPoint tb_title_origin(NSTextField *t, NSPoint p, NSSize sz) {
+    NSView *bar = t.superview, *doc = bar ? tb_doc(bar) : nil;
+    if (!bar || !tb_kind(t.window) || !t.font) return p;
+    CGFloat text = ceil([t.attributedStringValue size].width), dw = doc ? NSWidth(doc.frame) + 4 : 0;
+    CGFloat x = round((NSWidth(bar.bounds) - dw - text) / 2);
+    CGFloat top = round(2 * (6 - (t.font.ascender - t.font.capHeight) - 0.5)) / 2;
+    return NSMakePoint(x + dw - tb_title_pad(t, sz.width), bar.isFlipped ? top : NSHeight(bar.bounds) - top - sz.height);
+}
+static NSPoint tb_doc_origin(NSView *doc, NSPoint p, NSSize sz) {
+    NSTextField *t = doc.superview ? tb_title_field(doc.superview) : nil;
+    if (!t) return p;
+    return NSMakePoint(NSMinX(t.frame) + tb_title_pad(t, NSWidth(t.frame)) - 4 - sz.width, round(NSMidY(t.frame) - sz.height / 2));
+}
+@interface TPS_NSThemeDocumentButton : NSButton @end
+@implementation TPS_NSThemeDocumentButton
+- (void)setFrameOrigin:(NSPoint)p { ZKOrig(void, tb_doc_origin(self, p, self.frame.size)); }
+- (void)setFrame:(NSRect)f { f.origin = tb_doc_origin(self, f.origin, f.size); ZKOrig(void, f); }
+@end
+@interface TPSTitleField : NSTextField @end             // the window's own title field: SL's colour and spot always
+@implementation TPSTitleField
+- (void)tps_follow { NSView *doc = self.superview ? tb_doc(self.superview) : nil; if (doc) [doc setFrameOrigin:doc.frame.origin]; }   // the icon follows the text
+- (void)setFrameOrigin:(NSPoint)p { [super setFrameOrigin:tb_title_origin(self, p, self.frame.size)]; [self tps_follow]; }
+- (void)setFrame:(NSRect)f { f.origin = tb_title_origin(self, f.origin, f.size); [super setFrame:f]; [self tps_follow]; }
+- (void)setTextColor:(NSColor *)c { [super setTextColor:tb_title_ink(self.window)]; }
+- (void)viewWillDraw { [super viewWillDraw]; NSColor *ink = tb_title_ink(self.window); if (![self.textColor isEqual:ink]) [super setTextColor:ink]; }
+@end
+static void tb_title(NSView *bar) {
+    NSWindow *w = bar.window;
+    if (!tb_kind(w) || !w.title.length) return;
+    NSTextField *t = nil;
+    for (NSView *v in bar.subviews) if ([v isKindOfClass:NSTextField.class] && [((NSTextField *)v).stringValue isEqualToString:w.title]) t = (NSTextField *)v;
+    if (!t) return;
+    if (t.class == NSTextField.class) object_setClass(t, TPSTitleField.class);
+    NSAppearance *aqua = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+    if (![t.appearance.name isEqualToString:aqua.name]) t.appearance = aqua;               // the titlebar's vibrancy would blend SL's ink
+    NSFont *f = [NSFont fontWithName:@"LucidaGrande" size:13];
+    if (f && ![t.font isEqual:f]) t.font = f;
+    t.textColor = nil;                                                                      // TPSTitleField puts SL's ink in
+    if (!t.shadow || t.shadow.shadowOffset.height != -1) {
+        NSShadow *sh = [NSShadow new]; sh.shadowOffset = NSMakeSize(0, -1); sh.shadowBlurRadius = 0; sh.shadowColor = [NSColor colorWithWhite:1 alpha:0.4];
+        t.shadow = sh;
+    }
+    NSSize sz = NSMakeSize(ceil([t.attributedStringValue size].width) + 4, ceil(t.font.ascender - t.font.descender) + 1);   // the label's 2-pt pads
+    if (!NSEqualSizes(t.frame.size, sz)) [t setFrameSize:sz];
+    [t setFrameOrigin:t.frame.origin];
+}
 
 static void tb_background(NSView *bar) {
     if (!tb_kind(bar.window)) return;
@@ -138,17 +204,18 @@ static void tb_background(NSView *bar) {
 }
 @interface TPS_NSTitlebarView : NSView @end
 @implementation TPS_NSTitlebarView
-- (void)layout { ZKOrig(void); tb_background(self); }
+- (void)layout { ZKOrig(void); tb_background(self); tb_title(self); }
 @end
 
 void titlebar_install(void) {
-    struct { const char *name; BOOL ok; } r[5] = {
+    struct { const char *name; BOOL ok; } r[6] = {
+        {"NSThemeDocumentButton", objc_getClass("NSThemeDocumentButton") && ZKSwizzle(TPS_NSThemeDocumentButton, NSThemeDocumentButton)},
         {"_NSThemeWidgetCell", objc_getClass("_NSThemeWidgetCell") && ZKSwizzle(TPS__NSThemeWidgetCell, _NSThemeWidgetCell)},
         {"_NSThemeWidget", objc_getClass("_NSThemeWidget") && ZKSwizzle(TPS__NSThemeWidget, _NSThemeWidget)},
         {"TBrowserWindow", objc_getClass("TBrowserWindow") && ZKSwizzle(TPS_TBrowserWindow, TBrowserWindow)},
         {"NSThemeFrame", objc_getClass("NSThemeFrame") && ZKSwizzle(TPS_NSThemeFrame, NSThemeFrame)},
         {"NSTitlebarView", objc_getClass("NSTitlebarView") && ZKSwizzle(TPS_NSTitlebarView, NSTitlebarView)}};
     NSMutableString *m = [NSMutableString stringWithString:@"install: titlebar"];
-    for (int i = 0; i < 5; i++) [m appendFormat:@" %s %@", r[i].name, r[i].ok ? @"OK" : @"FAILED"];
+    for (int i = 0; i < 6; i++) [m appendFormat:@" %s %@", r[i].name, r[i].ok ? @"OK" : @"FAILED"];
     tb_log(m);
 }
