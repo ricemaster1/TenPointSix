@@ -143,13 +143,32 @@ static const CGFloat kSliderTrack = 78, kSliderKnob = 11, kSliderArt = 12, kSlid
 }
 @end
 
+// SL's drawing on Finder's own cell class (TNotifyingSliderCell posts the will/did-change notifications that put the icon
+// view into its live-resize mode while the knob's dragged): a runtime subclass of whatever cell Finder made
+static Class bb_slider_class(Class base) {
+    if ([base instancesRespondToSelector:@selector(tps_track)]) return base;
+    NSString *name = [@"TPSStatusSlider_" stringByAppendingString:NSStringFromClass(base)];
+    Class c = NSClassFromString(name);
+    if (c) return c;
+    c = objc_allocateClassPair(base, name.UTF8String, 0);
+    for (NSString *sel in @[@"tps_track", @"knobThickness", @"barRectFlipped:", @"knobRectFlipped:", @"drawWithFrame:inView:"]) {
+        Method m = class_getInstanceMethod(TPSStatusSliderCell.class, NSSelectorFromString(sel));
+        class_addMethod(c, method_getName(m), method_getImplementation(m), method_getTypeEncoding(m));
+    }
+    objc_registerClassPair(c);
+    return c;
+}
+
 // Finder's own slider keeps its target/action and value; only its cell is SL's (a custom cell = AppKit's cell drawing path),
-// and it sits where SL's does once Finder's stack has laid it out (its 78-pt track 3 in from its right edge)
-static void bb_status_slider(NSView *v, NSView *bar) {
+// and it sits where SL's does once Finder's stack has laid it out (its 78-pt track 3 in from its right edge). SL shows it only
+// on the bottom bar: hidden while the toolbar is (the status bar's then under the title)
+static void bb_status_slider(NSView *v, NSView *bar, id controller, BOOL top) {
     if ([v isKindOfClass:NSSlider.class]) {
         NSSlider *sl = (NSSlider *)v; NSSliderCell *o = sl.cell;
-        if (![o isKindOfClass:TPSStatusSliderCell.class]) {
-            TPSStatusSliderCell *n = [TPSStatusSliderCell new];
+        BOOL show = !top && [bb_kv(controller, @"showIconSizeSlider") boolValue];
+        if (sl.hidden == show) sl.hidden = !show;
+        if (![o respondsToSelector:@selector(tps_track)]) {
+            NSSliderCell *n = [bb_slider_class(o.class) new];
             n.controlSize = o.controlSize; n.sliderType = o.sliderType; n.minValue = o.minValue; n.maxValue = o.maxValue; n.doubleValue = o.doubleValue;
             n.altIncrementValue = o.altIncrementValue; n.continuous = o.isContinuous; n.enabled = o.isEnabled; n.tag = o.tag;
             n.target = o.target; n.action = o.action;
@@ -161,7 +180,7 @@ static void bb_status_slider(NSView *v, NSView *bar) {
         if (fabs(NSMaxX(f) - want) > 0.25 && NSWidth(f) >= kSliderTrack + 3) { f.origin.x = want - NSWidth(f); sl.frame = f; }
         return;
     }
-    for (NSView *s in v.subviews) bb_status_slider(s, bar);
+    for (NSView *s in v.subviews) bb_status_slider(s, bar, controller, top);
 }
 
 @interface TPS_TStatusBarController : NSViewController @end
@@ -188,7 +207,7 @@ static void bb_status_slider(NSView *v, NSView *bar) {
     CGFloat want = top ? kStatusBarTopHeight : kStatusBarHeight;
     if (h && h.constant != want) h.constant = want;
     bb_sidebar_inset(w);
-    bb_status_slider(self.view, self.view);
+    bb_status_slider(self.view, self.view, self, top);
     growbox_refresh(w);
     if (!objc_getAssociatedObject(w, &kDumpedKey)) {
         objc_setAssociatedObject(w, &kDumpedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
