@@ -77,15 +77,42 @@ static NSString *iw_checkbox_art(NSButtonCell *c, NSView *v) {
 
 static NSFont *iw_lucida(CGFloat size, BOOL bold) { return [NSFont fontWithName:bold ? @"LucidaGrande-Bold" : @"LucidaGrande" size:size]; }
 
+static int iw_sl_bezel(NSButtonCell *c, NSView *v) {
+    if (!iw_window(v.window)) return 0;
+    if (iw_is(v, "TPrivsPopUpButton")) return 3;
+    if (c.bezelStyle != NSBezelStyleRounded || iw_checkbox(c)) return 0;
+    if ([c isKindOfClass:NSPopUpButtonCell.class]) return ((NSPopUpButtonCell *)c).pullsDown ? 0 : 2;
+    return 1;
+}
+static BOOL iw_cell_drawn(NSButtonCell *c, NSView *v) { return iw_window(v.window) && (iw_disclosure(c) || iw_checkbox(c) || iw_sl_bezel(c, v)); }
+static void iw_three(NSString *name, NSRect r, CGFloat left, CGFloat right) {
+    NSImage *img = [TPSCarousel pixelArt:name];
+    if (!img) return;
+    CGFloat W = img.size.width, H = img.size.height;
+    NSDictionary *nn = @{NSImageHintInterpolation: @(NSImageInterpolationNone)};
+    [img drawInRect:NSMakeRect(NSMinX(r), NSMinY(r), left, H) fromRect:NSMakeRect(0, 0, left, H) operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nn];
+    [img drawInRect:NSMakeRect(NSMinX(r) + left, NSMinY(r), NSWidth(r) - left - right, H) fromRect:NSMakeRect(left, 0, 1, H) operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nn];
+    [img drawInRect:NSMakeRect(NSMaxX(r) - right, NSMinY(r), right, H) fromRect:NSMakeRect(W - right, 0, right, H) operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nn];
+}
+static BOOL iw_sl_draw_bezel(NSButtonCell *c, NSRect f, NSView *v) {
+    switch (iw_sl_bezel(c, v)) {
+        case 1: iw_three(@"infopush", NSMakeRect(NSMinX(f) + 4, NSMinY(f) + floor((NSHeight(f) - 21) / 2), NSWidth(f) - 7, 21), 10, 12); return YES;
+        case 2: iw_three(@"infopopup-active", NSMakeRect(NSMinX(f) + 2, NSMinY(f) + floor((NSHeight(f) - 23) / 2), NSWidth(f) - 2, 23), 7, 26); return YES;
+        case 3: {
+            for (NSView *s in v.subviews) if (iw_is(s, "NSPopUpIndicatorView") && s.alphaValue > 0) s.alphaValue = 0;
+            iw_art(@"privs-arrows", NSMakeRect(NSMinX(f) + 2, NSMinY(f) + floor((NSHeight(f) - 11) / 2), 5, 11), c.isEnabled ? 1 : 0.5);
+            return YES;
+        }
+    }
+    return NO;
+}
+
 @interface TPS_NSButtonCell_info : NSButtonCell @end
 @implementation TPS_NSButtonCell_info
-- (BOOL)wantsUpdateLayerInView:(NSView *)v {
-    return iw_window(v.window) && (iw_disclosure(self) || iw_checkbox(self)) ? NO : ZKOrig(BOOL, v);
-}
+- (BOOL)wantsUpdateLayerInView:(NSView *)v { return iw_cell_drawn(self, v) ? NO : ZKOrig(BOOL, v); }
 - (BOOL)_needRedrawOnWindowChangedKeyState { return iw_window(self.controlView.window) ? YES : ZKOrig(BOOL); }
-- (BOOL)_wantsSeparatedContentSubviewsInView:(NSView *)v {
-    return iw_window(v.window) && (iw_disclosure(self) || iw_checkbox(self)) ? NO : ZKOrig(BOOL, v);
-}
+- (BOOL)_wantsSeparatedContentSubviewsInView:(NSView *)v { return iw_cell_drawn(self, v) ? NO : ZKOrig(BOOL, v); }
+- (void)drawBezelWithFrame:(NSRect)f inView:(NSView *)v { if (!iw_sl_draw_bezel(self, f, v)) ZKOrig(void, f, v); }
 - (void)drawWithFrame:(NSRect)f inView:(NSView *)v {
     if (!iw_window(v.window)) return ZKOrig(void, f, v);
     if (iw_disclosure(self)) {
@@ -108,7 +135,112 @@ static NSFont *iw_lucida(CGFloat size, BOOL bold) { return [NSFont fontWithName:
 
 @interface TPS_NSButton_info : NSButton @end
 @implementation TPS_NSButton_info
-- (BOOL)wantsUpdateLayer { return iw_window(self.window) && (iw_disclosure(self.cell) || iw_checkbox(self.cell)) ? NO : ZKOrig(BOOL); }
+- (BOOL)wantsUpdateLayer { return [self.cell isKindOfClass:NSButtonCell.class] && iw_cell_drawn(self.cell, self) ? NO : ZKOrig(BOOL); }
+@end
+
+@interface TPS_NSPopUpButtonCell_info : NSPopUpButtonCell @end
+@implementation TPS_NSPopUpButtonCell_info
+- (BOOL)wantsUpdateLayerInView:(NSView *)v { return iw_cell_drawn(self, v) ? NO : ZKOrig(BOOL, v); }
+- (BOOL)_wantsSeparatedContentSubviewsInView:(NSView *)v { return iw_cell_drawn(self, v) ? NO : ZKOrig(BOOL, v); }
+- (void)drawBezelWithFrame:(NSRect)f inView:(NSView *)v { if (!iw_sl_draw_bezel(self, f, v)) ZKOrig(void, f, v); }
+- (NSRect)titleRectForBounds:(NSRect)b {
+    NSRect r = ZKOrig(NSRect, b);
+    if (iw_sl_bezel(self, self.controlView) == 3) { CGFloat x = NSMinX(b) + 11; r.size.width = MAX(0, NSMaxX(b) - x); r.origin.x = x; }
+    return r;
+}
+@end
+
+static BOOL iw_name_field(NSView *v) { return iw_is(v, "TEditTextField") && iw_window(v.window); }
+@interface TPS_NSTextFieldCell_info : NSTextFieldCell @end
+@implementation TPS_NSTextFieldCell_info
+- (void)drawWithFrame:(NSRect)f inView:(NSView *)v {
+    if (!iw_name_field(v)) return ZKOrig(void, f, v);
+    NSImage *img = [TPSCarousel pixelArt:@"infofield"];
+    NSDictionary *nn = @{NSImageHintInterpolation: @(NSImageInterpolationNone)};
+    CGFloat cw[3] = {2, 1, 2}, rh[3] = {3, 1, 2}, xs[3] = {0, 2, 3}, ys[3] = {0, 3, 4};
+    CGFloat dx[3] = {NSMinX(f), NSMinX(f) + 2, NSMaxX(f) - 2}, dw[3] = {2, NSWidth(f) - 4, 2};
+    CGFloat dy[3] = {NSMinY(f), NSMinY(f) + 3, NSMaxY(f) - 2}, dh[3] = {3, NSHeight(f) - 5, 2};
+    if (!v.isFlipped) { dy[0] = NSMaxY(f) - 3; dy[1] = NSMinY(f) + 2; dy[2] = NSMinY(f); }
+    for (int r = 0; r < 3; r++) for (int k = 0; k < 3; k++)
+        [img drawInRect:NSMakeRect(dx[k], dy[r], dw[k], dh[r]) fromRect:NSMakeRect(xs[k], 6 - ys[r] - rh[r], cw[k], rh[r]) operation:NSCompositingOperationCopy
+               fraction:1 respectFlipped:YES hints:nn];
+    [self drawInteriorWithFrame:f inView:v];
+}
+@end
+@interface TPS_TEditTextField_info : NSTextField @end
+@implementation TPS_TEditTextField_info
+- (BOOL)wantsUpdateLayer { return iw_name_field(self) ? NO : ZKOrig(BOOL); }
+@end
+
+static BOOL iw_privs_header(NSTableHeaderView *h) { return [NSStringFromClass([h.tableView.delegate class]) hasPrefix:@"TPrivs"]; }
+@interface TPS_NSTableHeaderView_info : NSTableHeaderView @end
+@implementation TPS_NSTableHeaderView_info
+- (void)setFrameSize:(NSSize)sz { if (iw_privs_header(self)) sz.height = 17; ZKOrig(void, sz); }
+- (void)setFrame:(NSRect)f { if (iw_privs_header(self)) f.size.height = 17; ZKOrig(void, f); }
+- (double)_defaultHeight { return iw_privs_header(self) ? 17 : ZKOrig(double); }
+@end
+@interface TPS_NSTableView_info : NSTableView @end
+@implementation TPS_NSTableView_info
+- (void)tile {
+    ZKOrig(void);
+    NSTableHeaderView *h = self.headerView;
+    if (h && iw_privs_header(h) && NSHeight(h.frame) != 17) { [h setFrameSize:NSMakeSize(NSWidth(h.frame), 17)]; [self.enclosingScrollView tile]; }
+}
+@end
+@interface TPS_NSTableHeaderCell_info : NSTableHeaderCell @end
+@implementation TPS_NSTableHeaderCell_info
+- (void)drawWithFrame:(NSRect)f inView:(NSView *)v {
+    if (![v isKindOfClass:NSTableHeaderView.class] || !iw_privs_header((NSTableHeaderView *)v)) return ZKOrig(void, f, v);
+    [TPSCarousel drawHeaderCell:NSMakeRect(NSMinX(f), v.isFlipped ? NSMinY(f) : NSMaxY(f) - 17, NSWidth(f), 17) piece:@"clear" arrow:nil];
+    NSFont *font = iw_lucida(11, NO);
+    NSDictionary *at = @{NSFontAttributeName: font, NSForegroundColorAttributeName: NSColor.blackColor};
+    CGFloat w = ceil([self.stringValue sizeWithAttributes:at].width), base = 12.5;
+    NSPoint p = NSMakePoint(round(NSMidX(f) - w / 2), v.isFlipped ? NSMinY(f) + base - font.ascender : NSMaxY(f) - base + font.descender);
+    [self.stringValue drawAtPoint:p withAttributes:at];
+}
+@end
+
+static BOOL iw_privs_buttons(NSView *control) { return iw_is(control, "TSegmentedControl") && iw_window(control.window); }
+static NSArray<NSView *> *iw_segments(NSView *control) {
+    NSMutableArray *a = [NSMutableArray array];
+    for (NSView *v in control.subviews) if (iw_is(v, "NSSegmentItemView")) [a addObject:v];
+    [a sortUsingComparator:^NSComparisonResult(NSView *x, NSView *y) { return [@(NSMinX(x.frame)) compare:@(NSMinX(y.frame))]; }];
+    return a;
+}
+static BOOL iw_bool(id o, NSString *k) { @try { return [[o valueForKey:k] boolValue]; } @catch (__unused NSException *e) { return NO; } }
+@interface TPS_NSSegmentItemBezelView_info : NSView @end
+@implementation TPS_NSSegmentItemBezelView_info
+- (BOOL)wantsUpdateLayer { return iw_privs_buttons(self.superview.superview) ? NO : ZKOrig(BOOL); }
+- (void)drawRect:(NSRect)r {
+    NSView *item = self.superview, *control = item.superview;
+    if (!iw_privs_buttons(control)) return ZKOrig(void, r);
+    NSUInteger i = [iw_segments(control) indexOfObjectIdenticalTo:item];
+    for (NSView *v in item.subviews) if (iw_is(v, "NSSegmentItemImageView") && v.alphaValue > 0) v.alphaValue = 0;
+    BOOL en = iw_bool(item, @"enabled"), hi = iw_bool(item, @"highlighted");
+    NSString *art = i == 0 ? (en ? @"privs-plus" : @"privs-plus-disabled") : i == 1 ? (en ? @"privs-minus" : @"privs-minus-disabled") : @"privs-gear";
+    CGFloat w = i == 2 ? 33 : 18, x = i == 1 ? -1 : i == 2 ? NSWidth(self.bounds) - 33 : 0;
+    NSRect a = NSMakeRect(x, floor((NSHeight(self.bounds) - 17) / 2), w, 17);
+    iw_art(art, a, 1);
+    if (hi) { [[NSColor colorWithWhite:0 alpha:0.18] set]; NSRectFillUsingOperation(NSInsetRect(a, 1, 1), NSCompositingOperationSourceAtop); }
+}
+@end
+@interface TPS_TSegmentedControl_info : NSSegmentedControl @end
+@implementation TPS_TSegmentedControl_info
+- (void)layout {
+    ZKOrig(void);
+    if (!iw_privs_buttons(self) || self.segmentCount != 3) return;
+    static char kTries;
+    NSInteger tries = [objc_getAssociatedObject(self, &kTries) integerValue];
+    NSArray<NSView *> *segs = iw_segments(self);
+    if (tries >= 4 || segs.count != 3) return;
+    if (self.segmentDistribution != NSSegmentDistributionFit) self.segmentDistribution = NSSegmentDistributionFit;
+    CGFloat want[3] = {18, 17, 41}; BOOL changed = NO;
+    for (NSInteger k = 0; k < 3; k++) {
+        CGFloat have = NSWidth(segs[k].frame), cur = [self widthForSegment:k];
+        if (have > 0 && have != want[k]) { [self setWidth:(cur > 0 ? cur : have - 5) + want[k] - have forSegment:k]; changed = YES; }
+    }
+    if (changed) { objc_setAssociatedObject(self, &kTries, @(tries + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC); [self invalidateIntrinsicContentSize]; }
+}
 @end
 
 @interface TPS_TButton_info : NSButton @end
@@ -332,7 +464,7 @@ static void iw_style(NSStackView *stack) {
             }
         }
         if ([v isKindOfClass:NSBox.class] && ((NSBox *)v).boxType == NSBoxSeparator && v.alphaValue > 0) v.alphaValue = 0;
-        if ([v isKindOfClass:NSButton.class] && (iw_disclosure(((NSButton *)v).cell) || iw_checkbox(((NSButton *)v).cell))) {
+        if ([v isKindOfClass:NSButton.class] && [((NSButton *)v).cell isKindOfClass:NSButtonCell.class] && iw_cell_drawn(((NSButton *)v).cell, v)) {
             NSButton *b = (NSButton *)v;
             if (iw_disclosure(b.cell)) b.focusRingType = NSFocusRingTypeNone;
             if (b.subviews.count && [b.cell respondsToSelector:@selector(_updateSubviewsInView:includeTitleTextField:)]) {
@@ -510,6 +642,73 @@ static void iw_header_labels(NSStackView *stack) {
 }
 @end
 
+static NSImage *iw_sl_image(NSString *art, CGFloat pt) {
+    static NSMutableDictionary *cache;
+    if (!cache) cache = [NSMutableDictionary dictionary];
+    NSString *key = [NSString stringWithFormat:@"%@@%g", art, pt];
+    if (!cache[key]) {
+        NSImage *src = pt ? [TPSCarousel art:art] : [TPSCarousel pixelArt:art];
+        if (!src) return nil;
+        NSImage *img = src;
+        if (pt) {
+            CGImageRef cg = [src CGImageForProposedRect:NULL context:nil hints:nil];
+            NSBitmapImageRep *rep = cg ? [[NSBitmapImageRep alloc] initWithCGImage:cg] : nil;
+            if (!rep) return nil;
+            rep.size = NSMakeSize(pt, pt);
+            img = [[NSImage alloc] initWithSize:rep.size]; [img addRepresentation:rep];
+        }
+        cache[key] = img;
+    }
+    return cache[key];
+}
+static NSImage *iw_sl_named(NSString *n) {
+    if ([n isEqualToString:NSImageNameLockLockedTemplate]) return iw_sl_image(@"lock-locked", 16.5);
+    if ([n isEqualToString:NSImageNameLockUnlockedTemplate]) return iw_sl_image(@"lock-unlocked", 16.5);
+    if ([n isEqualToString:NSImageNameUser]) return iw_sl_image(@"privs-user", 0);
+    if ([n isEqualToString:NSImageNameUserGroup]) return iw_sl_image(@"privs-group", 0);
+    if ([n isEqualToString:NSImageNameEveryone]) return iw_sl_image(@"privs-everyone", 0);
+    return nil;
+}
+@interface TPS_NSImage_named : NSImage @end
+@implementation TPS_NSImage_named
++ (NSImage *)imageNamed:(NSImageName)n { return iw_sl_named(n) ?: ZKOrig(NSImage *, n); }
+@end
+
+static NSString *iw_privs_art(NSImage *img) {
+    if (!img) return nil;
+    NSString *sym = nil;
+    @try { sym = [[img.representations.firstObject valueForKey:@"_vectorGlyph"] valueForKey:@"_name"]; } @catch (__unused NSException *e) {}
+    NSString *n = sym ?: img.name;
+    if (n.length) {
+        if ([n containsString:@"person.3"] || [n containsString:@"Everyone"]) return @"privs-everyone";
+        if ([n containsString:@"person.2"] || [n containsString:@"Group"]) return @"privs-group";
+        if ([n containsString:@"person"] || [n containsString:@"User"]) return @"privs-user";
+    }
+    CGFloat r = img.size.height > 0 ? img.size.width / img.size.height : 1;
+    return r < 1.25 ? @"privs-user" : r < 1.7 ? @"privs-group" : @"privs-everyone";
+}
+static BOOL iw_is_sl_privs(NSImage *img) {
+    for (NSString *a in @[@"privs-user", @"privs-group", @"privs-everyone"]) if (img == iw_sl_image(a, 0)) return YES;
+    return NO;
+}
+static void iw_privs_row(NSTableCellView *cell) {
+    for (NSView *v in cell.subviews) {
+        if (![v isKindOfClass:NSImageView.class]) continue;
+        NSImageView *iv = (NSImageView *)v;
+        if (iv.image && !iw_is_sl_privs(iv.image)) {
+            NSImage *sl = iw_sl_image(iw_privs_art(iv.image), 0);
+            if (sl) { iv.image = sl; iv.contentTintColor = nil; }
+        }
+        if (iv.imageScaling != NSImageScaleNone) iv.imageScaling = NSImageScaleNone;
+    }
+}
+@interface TPS_TPrivsTableNameCellView : NSTableCellView @end
+@implementation TPS_TPrivsTableNameCellView
+- (void)setObjectValue:(id)o { ZKOrig(void, o); iw_privs_row(self); }
+- (void)layout { ZKOrig(void); iw_privs_row(self); }
+- (void)viewWillDraw { ZKOrig(void); iw_privs_row(self); }
+@end
+
 void infowindow_install(void) {
     BOOL cell = ZKSwizzle(TPS_NSButtonCell_info, NSButtonCell) && ZKSwizzle(TPS_NSButton_info, NSButton);
     BOOL button = objc_getClass("TButton") && ZKSwizzle(TPS_TButton_info, TButton);
@@ -518,11 +717,16 @@ void infowindow_install(void) {
     BOOL dates = objc_getClass("TDateTextField") && ZKSwizzle(TPS_TDateTextField, TDateTextField);
     BOOL rows = objc_getClass("TTitleAndValueView") && ZKSwizzle(TPS_TTitleAndValueView, TTitleAndValueView);
     BOOL scroll = ZKSwizzle(TPS_NSScrollView_info, NSScrollView);
+    BOOL controls = ZKSwizzle(TPS_NSPopUpButtonCell_info, NSPopUpButtonCell) && ZKSwizzle(TPS_NSTextFieldCell_info, NSTextFieldCell) && ZKSwizzle(TPS_NSTableHeaderView_info, NSTableHeaderView)
+        && ZKSwizzle(TPS_NSTableView_info, NSTableView) && ZKSwizzle(TPS_NSTableHeaderCell_info, NSTableHeaderCell) && (!objc_getClass("TEditTextField") || ZKSwizzle(TPS_TEditTextField_info, TEditTextField))
+        && (!objc_getClass("NSSegmentItemBezelView") || ZKSwizzle(TPS_NSSegmentItemBezelView_info, NSSegmentItemBezelView))
+        && (!objc_getClass("TSegmentedControl") || ZKSwizzle(TPS_TSegmentedControl_info, TSegmentedControl));
+    BOOL images = ZKSwizzle(TPS_NSImage_named, NSImage) && objc_getClass("TPrivsTableNameCellView") && ZKSwizzle(TPS_TPrivsTableNameCellView, TPrivsTableNameCellView);
     Class tag = objc_getClass("TInfoWindowTaggingHeaderViewController"), simple = objc_getClass("TInfoWindowSimpleHeaderViewController");
     Method m = tag ? class_getClassMethod(tag, @selector(controller)) : NULL;
     BOOL header = m && simple && class_getClassMethod(simple, @selector(controller)) != m;
     if (header) method_setImplementation(m, imp_implementationWithBlock(^id(id cls) { return ((id (*)(id, SEL))objc_msgSend)(simple, @selector(controller)); }));
-    iw_log([NSString stringWithFormat:@"install: infowindow NSButtonCell %@ TButton %@ TInfoWindowStackView %@ comments %@ header %@ dates %@ rows %@ scroll %@",
+    iw_log([NSString stringWithFormat:@"install: infowindow NSButtonCell %@ TButton %@ TInfoWindowStackView %@ comments %@ header %@ dates %@ rows %@ scroll %@ sl-images %@ sl-controls %@",
             cell ? @"OK" : @"FAILED", button ? @"OK" : @"FAILED", stack ? @"OK" : @"FAILED", comments ? @"OK" : @"FAILED", header ? @"OK" : @"FAILED",
-            dates ? @"OK" : @"FAILED", rows ? @"OK" : @"FAILED", scroll ? @"OK" : @"FAILED"]);
+            dates ? @"OK" : @"FAILED", rows ? @"OK" : @"FAILED", scroll ? @"OK" : @"FAILED", images ? @"OK" : @"FAILED", controls ? @"OK" : @"FAILED"]);
 }
