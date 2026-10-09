@@ -233,6 +233,13 @@ static void tl_search_setup(NSSearchField *f) {
 }
 @end
 
+// Finder's search field is Suggestions' SGTSearchField: its cell answers "Search" from its own getters whatever's set
+@interface TPS_SGTSearchFieldCell : NSSearchFieldCell @end
+@implementation TPS_SGTSearchFieldCell
+- (NSString *)placeholderString { return tl_search_ours(self.controlView) ? @"" : ZKOrig(NSString *); }
+- (NSAttributedString *)placeholderAttributedString { return tl_search_ours(self.controlView) ? nil : ZKOrig(NSAttributedString *); }
+@end
+
 // SL's toolbar row: 32 pt, controls 2 pt under its top; back/forward at x 8, the rest from the sidebar's edge + 6 (where
 // Finder puts back/forward) with SL's gaps, the search field 250 wide 8 from the right edge
 static const CGFloat kSearchArt = 256;      // SL's 250-pt field + the art's 2 + 4 outside columns
@@ -431,7 +438,8 @@ void toolbar_install(void) {
     BOOL p = objc_getClass("NSTitlebarView") && ZKSwizzle(TPS_NSTitlebarView_toolbar, NSTitlebarView);
     BOOL g = objc_getClass("NSSegmentItemBezelView") && ZKSwizzle(TPS_NSSegmentItemBezelView, NSSegmentItemBezelView);
     BOOL v = objc_getClass("NSToolbarView") && ZKSwizzle(TPS_NSToolbarView_tl, NSToolbarView);
-    BOOL sf = ZKSwizzle(TPS_NSSearchField_tl, NSSearchField) && ZKSwizzle(TPS_NSSearchFieldCell_tl, NSSearchFieldCell);
+    BOOL sf = ZKSwizzle(TPS_NSSearchField_tl, NSSearchField) && ZKSwizzle(TPS_NSSearchFieldCell_tl, NSSearchFieldCell)
+        && (!objc_getClass("SGTSearchFieldCell") || ZKSwizzle(TPS_SGTSearchFieldCell, SGTSearchFieldCell));
     tl_log([NSString stringWithFormat:@"install: toolbar TToolbarController %@ NSTitlebarView(pill) %@ segments %@ toolbar-row %@ search %@", c ? @"OK" : @"FAILED", p ? @"OK" : @"FAILED",
             g ? @"OK" : @"FAILED", v ? @"OK" : @"FAILED", sf ? @"OK" : @"FAILED"]);
 }
