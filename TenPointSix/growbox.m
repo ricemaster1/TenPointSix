@@ -23,7 +23,6 @@ static BOOL gb_showing(NSScrollView *sv, BOOL vertical) {
     return (vertical ? sv.hasVerticalScroller : sv.hasHorizontalScroller) && s && !s.hidden && sv.scrollerStyle == NSScrollerStyleLegacy;
 }
 static TPSGrowStyle gb_style(NSWindow *w) {
-    if ([tb_kind(w) isEqualToString:@"plain"]) return TPSGrowBare;
     NSView *c = w.contentView, *fv = c.superview;
     NSView *hit = [c hitTest:NSMakePoint(NSMaxX(fv.bounds) - 7, fv.isFlipped ? NSMaxY(fv.bounds) - 7 : 7)];
     Class bar = objc_getClass("TStatusBar"), path = objc_getClass("TPathBarController");
@@ -99,6 +98,24 @@ void growbox_refresh(NSWindow *w) { gb_place(w); }
 
 @interface TPS_NSThemeFrame_growbox : NSView @end
 @implementation TPS_NSThemeFrame_growbox
+- (id)_cornerMask {
+    NSImage *m = ZKOrig(id);
+    if (!m || !tb_kind(self.window)) return m;
+    static char kSquare;
+    NSImage *sq = objc_getAssociatedObject(m, &kSquare);
+    if (!sq) {
+        sq = [NSImage imageWithSize:m.size flipped:NO drawingHandler:^BOOL(NSRect r) {
+            [m drawInRect:r];
+            [NSColor.blackColor setFill];
+            NSRectFill(NSMakeRect(0, 0, NSWidth(r), floor(NSHeight(r) / 2)));
+            return YES;
+        }];
+        sq.capInsets = m.capInsets;
+        sq.resizingMode = m.resizingMode;
+        objc_setAssociatedObject(m, &kSquare, sq, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return sq;
+}
 - (BOOL)_isInResizeRegion:(NSPoint)p { return gb_ours(self.window) ? gb_in_grip(self.window, p) : ZKOrig(BOOL, p); }
 - (void)layout { ZKOrig(void); gb_place(self.window); }
 @end

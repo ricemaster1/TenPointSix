@@ -145,8 +145,12 @@ static NSPoint tb_doc_origin(NSView *doc, NSPoint p, NSSize sz) {
 @interface TPSTitleField : NSTextField @end
 @implementation TPSTitleField
 - (void)tps_follow { NSView *doc = self.superview ? tb_doc(self.superview) : nil; if (doc) [doc setFrameOrigin:doc.frame.origin]; }
+- (NSSize)tps_size {
+    return self.font ? NSMakeSize(ceil([self.cell cellSizeForBounds:NSMakeRect(0, 0, CGFLOAT_MAX, CGFLOAT_MAX)].width), ceil(self.font.ascender - self.font.descender) + 1) : self.frame.size;
+}
+- (void)setFrameSize:(NSSize)sz { [super setFrameSize:[self tps_size]]; }
 - (void)setFrameOrigin:(NSPoint)p { [super setFrameOrigin:tb_title_origin(self, p, self.frame.size)]; [self tps_follow]; }
-- (void)setFrame:(NSRect)f { f.origin = tb_title_origin(self, f.origin, f.size); [super setFrame:f]; [self tps_follow]; }
+- (void)setFrame:(NSRect)f { f.size = [self tps_size]; f.origin = tb_title_origin(self, f.origin, f.size); [super setFrame:f]; [self tps_follow]; }
 - (void)setTextColor:(NSColor *)c { [super setTextColor:tb_title_ink(self.window)]; }
 - (void)viewWillDraw { [super viewWillDraw]; NSColor *ink = tb_title_ink(self.window); if (![self.textColor isEqual:ink]) [super setTextColor:ink]; }
 @end
@@ -166,8 +170,7 @@ static void tb_title(NSView *bar) {
         NSShadow *sh = [NSShadow new]; sh.shadowOffset = NSMakeSize(0, -1); sh.shadowBlurRadius = 0; sh.shadowColor = [NSColor colorWithWhite:1 alpha:0.4];
         t.shadow = sh;
     }
-    NSSize sz = NSMakeSize(ceil([t.attributedStringValue size].width) + 4, ceil(t.font.ascender - t.font.descender) + 1);
-    if (!NSEqualSizes(t.frame.size, sz)) [t setFrameSize:sz];
+    [t setFrameSize:t.frame.size];
     [t setFrameOrigin:t.frame.origin];
 }
 

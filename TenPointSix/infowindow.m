@@ -4,6 +4,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import "TenPointSix-Swift.h"
 #import "ZKSwizzle.h"
+#import "growbox.h"
 #import "infowindow.h"
 #import <stdio.h>
 #import <time.h>
@@ -97,7 +98,7 @@ static void iw_three(NSString *name, NSRect r, CGFloat left, CGFloat right) {
 static BOOL iw_sl_draw_bezel(NSButtonCell *c, NSRect f, NSView *v) {
     switch (iw_sl_bezel(c, v)) {
         case 1: iw_three(@"infopush", NSMakeRect(NSMinX(f) + 4, NSMinY(f) + floor((NSHeight(f) - 21) / 2), NSWidth(f) - 7, 21), 10, 12); return YES;
-        case 2: iw_three(@"infopopup-active", NSMakeRect(NSMinX(f) + 2, NSMinY(f) + floor((NSHeight(f) - 23) / 2), NSWidth(f) - 2, 23), 7, 26); return YES;
+        case 2: iw_three(iw_active(v.window) ? @"infopopup-active" : @"infopopup-inactive", NSMakeRect(NSMinX(f) + 2, NSMinY(f) + floor((NSHeight(f) - 23) / 2), NSWidth(f) - 2, 23), 7, 26); return YES;
         case 3: {
             for (NSView *s in v.subviews) if (iw_is(s, "NSPopUpIndicatorView") && s.alphaValue > 0) s.alphaValue = 0;
             iw_art(@"privs-arrows", NSMakeRect(NSMinX(f) + 2, NSMinY(f) + floor((NSHeight(f) - 11) / 2), 5, 11), c.isEnabled ? 1 : 0.5);
@@ -113,6 +114,17 @@ static BOOL iw_sl_draw_bezel(NSButtonCell *c, NSRect f, NSView *v) {
 - (BOOL)_needRedrawOnWindowChangedKeyState { return iw_window(self.controlView.window) ? YES : ZKOrig(BOOL); }
 - (BOOL)_wantsSeparatedContentSubviewsInView:(NSView *)v { return iw_cell_drawn(self, v) ? NO : ZKOrig(BOOL, v); }
 - (void)drawBezelWithFrame:(NSRect)f inView:(NSView *)v { if (!iw_sl_draw_bezel(self, f, v)) ZKOrig(void, f, v); }
+- (NSRect)drawTitle:(NSAttributedString *)title withFrame:(NSRect)f inView:(NSView *)v {
+    NSView *cv = self.controlView ?: v;
+    if (iw_sl_bezel(self, cv) != 1) return ZKOrig(NSRect, title, f, v);
+    NSFont *font = iw_lucida(12, NO);
+    NSDictionary *at = @{NSFontAttributeName: font, NSForegroundColorAttributeName: self.isEnabled ? NSColor.blackColor : iw_gray(129)};
+    NSRect b = cv.bounds; CGFloat w = ceil([title.string sizeWithAttributes:at].width);
+    CGFloat pillTop = NSMinY(b) + floor((NSHeight(b) - 21) / 2) + 1, base = pillTop + 5 + font.capHeight;
+    NSPoint p = NSMakePoint(round(NSMinX(b) + 4 + (NSWidth(b) - 7 - w) / 2), cv.isFlipped ? base - font.ascender : NSMaxY(b) - base + font.descender);
+    [title.string drawAtPoint:p withAttributes:at];
+    return NSMakeRect(p.x, p.y, w, font.ascender - font.descender);
+}
 - (void)drawWithFrame:(NSRect)f inView:(NSView *)v {
     if (!iw_window(v.window)) return ZKOrig(void, f, v);
     if (iw_disclosure(self)) {
@@ -143,6 +155,12 @@ static BOOL iw_sl_draw_bezel(NSButtonCell *c, NSRect f, NSView *v) {
 - (BOOL)wantsUpdateLayerInView:(NSView *)v { return iw_cell_drawn(self, v) ? NO : ZKOrig(BOOL, v); }
 - (BOOL)_wantsSeparatedContentSubviewsInView:(NSView *)v { return iw_cell_drawn(self, v) ? NO : ZKOrig(BOOL, v); }
 - (void)drawBezelWithFrame:(NSRect)f inView:(NSView *)v { if (!iw_sl_draw_bezel(self, f, v)) ZKOrig(void, f, v); }
+- (void)drawWithFrame:(NSRect)f inView:(NSView *)v {
+    if (iw_sl_bezel(self, v) != 3) return ZKOrig(void, f, v);
+    if (self.arrowPosition != NSPopUpNoArrow) self.arrowPosition = NSPopUpNoArrow;
+    iw_sl_draw_bezel(self, f, v);
+    [self drawInteriorWithFrame:f inView:v];
+}
 - (NSRect)titleRectForBounds:(NSRect)b {
     NSRect r = ZKOrig(NSRect, b);
     if (iw_sl_bezel(self, self.controlView) == 3) { CGFloat x = NSMinX(b) + 11; r.size.width = MAX(0, NSMaxX(b) - x); r.origin.x = x; }
@@ -316,6 +334,10 @@ static NSString *iw_date(NSDate *d, BOOL header) {
     return [s stringByReplacingOccurrencesOfString:@"\u202F" withString:@" "];
 }
 
+static BOOL iw_in_moreinfo(NSView *v) {
+    for (; v; v = v.superview) if (iw_is(v.nextResponder, "TInfoWindowMoreInfoViewController")) return YES;
+    return NO;
+}
 static BOOL iw_in_header(NSView *v) {
     for (; v; v = v.superview) if (iw_is(v.nextResponder, "TInfoWindowSimpleHeaderViewController")) return YES;
     return NO;
@@ -328,6 +350,12 @@ static void iw_date_apply(NSTextField *t) {
     busy = YES;
     BOOL header = iw_in_header(t);
     NSString *s = iw_date(d, header);
+    if (iw_in_moreinfo(t) && ([NSCalendar.currentCalendar isDateInToday:d] || [NSCalendar.currentCalendar isDateInYesterday:d])) {
+        static NSDateFormatter *hm;
+        if (!hm) { hm = [NSDateFormatter new]; hm.timeStyle = NSDateFormatterShortStyle; }
+        s = [[NSString stringWithFormat:@"%@ %@", [NSCalendar.currentCalendar isDateInToday:d] ? @"Today" : @"Yesterday", [hm stringFromDate:d]]
+             stringByReplacingOccurrencesOfString:@"\u202F" withString:@" "];
+    }
     BOOL changed = ![t.stringValue isEqualToString:s];
     if (changed) t.stringValue = s;
     if (!header && !t.cell.wraps) {
@@ -442,7 +470,9 @@ static void iw_focus_first(NSWindow *w, NSStackView *stack) {
     NSButton *first = iw_header_button(iw_section(stack, "TInfoWindowCommentsViewController"));
     if (!first) return;
     objc_setAssociatedObject(w, &kFocusedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (![w.firstResponder isKindOfClass:NSText.class]) [w makeFirstResponder:first];
+    NSEvent *e = NSApp.currentEvent;
+    BOOL clicked = e.window == w && (e.type == NSEventTypeLeftMouseDown || e.type == NSEventTypeLeftMouseUp);
+    if (!clicked || ![w.firstResponder isKindOfClass:NSText.class]) [w makeFirstResponder:first];
 }
 
 static void iw_style(NSStackView *stack) {
@@ -479,6 +509,11 @@ static void iw_style(NSStackView *stack) {
     });
     NSTextField *cl = iw_header_label(iw_header_button(comments));
     if (cl && ![cl.stringValue isEqualToString:@"Spotlight Comments:"]) cl.stringValue = @"Spotlight Comments:";
+    if (cl && ![cl.font.fontName isEqualToString:@"LucidaGrande"]) cl.font = iw_lucida(11, NO);
+    id cvc = comments.nextResponder;
+    SEL pe = NSSelectorFromString(@"prefExpanded"), ex = NSSelectorFromString(@"expanded"), se = NSSelectorFromString(@"setExpanded:");
+    if ([cvc respondsToSelector:pe] && [cvc respondsToSelector:se] && ((BOOL (*)(id, SEL))objc_msgSend)(cvc, pe) && !((BOOL (*)(id, SEL))objc_msgSend)(cvc, ex))
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(cvc, se, YES);
     NSView *general = iw_section(stack, "TInfoWindowGeneralViewController");
     if (general) { iw_label_row(general); iw_general_rows(general); }
     iw_values(stack, header, w);
@@ -599,7 +634,20 @@ static void iw_header_labels(NSStackView *stack) {
     NSTextField *t = [self respondsToSelector:@selector(titleField)] ? ((id (*)(id, SEL))objc_msgSend)(self, @selector(titleField)) : nil;
     NSView *v = [self respondsToSelector:@selector(valueView)] ? ((id (*)(id, SEL))objc_msgSend)(self, @selector(valueView)) : nil;
     if (!stack || !t || !v || t.hidden) return;
-    CGFloat right = [self convertPoint:NSMakePoint(66, 0) fromView:stack].x, left = [self convertPoint:NSMakePoint(65.5, 0) fromView:stack].x;
+    CGFloat col = 66;
+    NSView *meta = self.superview;
+    while (meta && !iw_is(meta, "TInfoWindowSpotlightMetaDataStackView")) meta = meta.superview;
+    if (meta) {
+        __block CGFloat widest = 0;
+        iw_walk(meta, ^(NSView *r) {
+            if (!iw_is(r, "TTitleAndValueView") || ![r respondsToSelector:@selector(titleField)]) return;
+            NSTextField *lt = ((id (*)(id, SEL))objc_msgSend)(r, @selector(titleField));
+            if (!lt.hidden) widest = MAX(widest, round([lt.attributedStringValue boundingRectWithSize:NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX)
+                                             options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesDeviceMetrics].size.width));
+        });
+        col = 15 + widest + 4;
+    }
+    CGFloat right = [self convertPoint:NSMakePoint(col, 0) fromView:stack].x, left = [self convertPoint:NSMakePoint(col - 0.5, 0) fromView:stack].x;
     if (t.alignment != NSTextAlignmentRight) t.alignment = NSTextAlignmentRight;
     if (NSMaxX(t.frame) != right) [t setFrameOrigin:NSMakePoint(right - NSWidth(t.frame), NSMinY(t.frame))];
     if (NSMinX(v.frame) != left) [v setFrameOrigin:NSMakePoint(left, NSMinY(v.frame))];
@@ -610,7 +658,9 @@ static void iw_header_labels(NSStackView *stack) {
 @implementation TPS_NSScrollView_info
 - (void)tile {
     ZKOrig(void);
-    if (!objc_getAssociatedObject(self, &kGrowCornerKey) || !self.hasVerticalScroller || self.verticalScroller.hidden) return;
+    if (!objc_getAssociatedObject(self, &kGrowCornerKey)) return;
+    growbox_refresh(self.window);
+    if (!self.hasVerticalScroller || self.verticalScroller.hidden) return;
     NSRect f = self.verticalScroller.frame;
     if (NSHeight(f) <= 15) return;
     if (!self.isFlipped) f.origin.y += 15;
@@ -638,6 +688,10 @@ static void iw_header_labels(NSStackView *stack) {
         if (ci <= gi) return;
         [st removeArrangedSubview:c];
         [st insertArrangedSubview:c atIndex:gi];
+        id vc = c.nextResponder;
+        SEL pe = NSSelectorFromString(@"prefExpanded"), ex = NSSelectorFromString(@"expanded"), se = NSSelectorFromString(@"setExpanded:");
+        if ([vc respondsToSelector:pe] && [vc respondsToSelector:se] && ((BOOL (*)(id, SEL))objc_msgSend)(vc, pe) && !((BOOL (*)(id, SEL))objc_msgSend)(vc, ex))
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(vc, se, YES);
     });
 }
 @end
@@ -662,7 +716,7 @@ static NSImage *iw_sl_image(NSString *art, CGFloat pt) {
     return cache[key];
 }
 static NSImage *iw_sl_named(NSString *n) {
-    if ([n isEqualToString:NSImageNameLockLockedTemplate]) return iw_sl_image(@"lock-locked", 16.5);
+    if ([n isEqualToString:NSImageNameLockLockedTemplate]) return iw_sl_image(@"lock-locked-1x", 0);
     if ([n isEqualToString:NSImageNameLockUnlockedTemplate]) return iw_sl_image(@"lock-unlocked", 16.5);
     if ([n isEqualToString:NSImageNameUser]) return iw_sl_image(@"privs-user", 0);
     if ([n isEqualToString:NSImageNameUserGroup]) return iw_sl_image(@"privs-group", 0);
@@ -700,6 +754,15 @@ static void iw_privs_row(NSTableCellView *cell) {
             if (sl) { iv.image = sl; iv.contentTintColor = nil; }
         }
         if (iv.imageScaling != NSImageScaleNone) iv.imageScaling = NSImageScaleNone;
+        NSRect r = NSMakeRect(3, cell.isFlipped ? -1 : NSHeight(cell.bounds) + 1 - 16, 16, 16);
+        if (!NSEqualRects(iv.frame, r)) iv.frame = r;
+    }
+    for (NSView *v in cell.subviews) {
+        if (![v isKindOfClass:NSTextField.class] || v.hidden) continue;
+        NSTextField *t = (NSTextField *)v; NSFont *f = t.font;
+        CGFloat h = ceil(f.ascender - f.descender) + 1, y = 3 + f.capHeight - f.ascender - 1.5;
+        NSRect r = NSMakeRect(24, cell.isFlipped ? y : NSHeight(cell.bounds) - y - h, MAX(0, NSWidth(cell.bounds) - 24), h);
+        if (!NSEqualRects(t.frame, r)) t.frame = r;
     }
 }
 @interface TPS_TPrivsTableNameCellView : NSTableCellView @end
