@@ -11,6 +11,7 @@
 #import "bottombar.h"
 #import "sidebar.h"
 #import "toolbar.h"
+#import "quicklook.h"
 
 #define TPS_MARK "/tmp/tenpointsix.launch"
 static BOOL tps_crash_guard(void) {
@@ -46,6 +47,7 @@ static void tenpointsix_load(void) {
             sidebar_install();
             toolbar_install();
             listview_install();
+            quicklook_install();
         } @catch (__unused NSException *e) {}
     }
 }
