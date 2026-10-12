@@ -124,11 +124,18 @@ static NSView *tb_doc(NSView *bar) {
 static CGFloat tb_title_pad(NSTextField *t, CGFloat width) {
     return t.alignment == NSTextAlignmentCenter ? floor((width - ceil([t.attributedStringValue size].width)) / 2) : 2;
 }
+static CGFloat tb_title_room(NSTextField *t, CGFloat *lo) {
+    NSView *bar = t.superview, *doc = tb_doc(bar);
+    *lo = kLightsX + 2 * kLightsPitch + 14 + 10;
+    CGFloat hi = NSWidth(bar.bounds) - ([tb_kind(t.window) isEqualToString:@"unified"] ? 30 : 11);
+    return MAX(0, hi - *lo - (doc ? NSWidth(doc.frame) + 4 : 0));
+}
 static NSPoint tb_title_origin(NSTextField *t, NSPoint p, NSSize sz) {
     NSView *bar = t.superview, *doc = bar ? tb_doc(bar) : nil;
     if (!bar || !tb_kind(t.window) || !t.font) return p;
-    CGFloat text = ceil([t.attributedStringValue size].width), dw = doc ? NSWidth(doc.frame) + 4 : 0;
-    CGFloat x = round((NSWidth(bar.bounds) - dw - text) / 2);
+    CGFloat lo, room = tb_title_room(t, &lo);
+    CGFloat text = MIN(ceil([t.attributedStringValue size].width), room), dw = doc ? NSWidth(doc.frame) + 4 : 0;
+    CGFloat x = MAX(lo, round((NSWidth(bar.bounds) - dw - text) / 2));
     CGFloat top = round(2 * (6 - (t.font.ascender - t.font.capHeight) - 0.5)) / 2;
     return NSMakePoint(x + dw - tb_title_pad(t, sz.width), bar.isFlipped ? top : NSHeight(bar.bounds) - top - sz.height);
 }
@@ -146,7 +153,10 @@ static NSPoint tb_doc_origin(NSView *doc, NSPoint p, NSSize sz) {
 @implementation TPSTitleField
 - (void)tps_follow { NSView *doc = self.superview ? tb_doc(self.superview) : nil; if (doc) [doc setFrameOrigin:doc.frame.origin]; }
 - (NSSize)tps_size {
-    return self.font ? NSMakeSize(ceil([self.cell cellSizeForBounds:NSMakeRect(0, 0, CGFLOAT_MAX, CGFLOAT_MAX)].width), ceil(self.font.ascender - self.font.descender) + 1) : self.frame.size;
+    if (!self.font) return self.frame.size;
+    CGFloat w = ceil([self.cell cellSizeForBounds:NSMakeRect(0, 0, CGFLOAT_MAX, CGFLOAT_MAX)].width), lo;
+    if (self.superview && tb_kind(self.window)) w = MIN(w, tb_title_room(self, &lo) + 4);
+    return NSMakeSize(w, ceil(self.font.ascender - self.font.descender) + 1);
 }
 - (void)setFrameSize:(NSSize)sz { [super setFrameSize:[self tps_size]]; }
 - (void)setFrameOrigin:(NSPoint)p { [super setFrameOrigin:tb_title_origin(self, p, self.frame.size)]; [self tps_follow]; }
@@ -165,6 +175,7 @@ static void tb_title(NSView *bar) {
     if (![t.appearance.name isEqualToString:aqua.name]) t.appearance = aqua;
     NSFont *f = [NSFont fontWithName:@"LucidaGrande" size:13];
     if (f && ![t.font isEqual:f]) t.font = f;
+    if (t.cell.lineBreakMode != NSLineBreakByTruncatingTail) t.cell.lineBreakMode = NSLineBreakByTruncatingTail;
     t.textColor = nil;
     if (!t.shadow || t.shadow.shadowOffset.height != -1) {
         NSShadow *sh = [NSShadow new]; sh.shadowOffset = NSMakeSize(0, -1); sh.shadowBlurRadius = 0; sh.shadowColor = [NSColor colorWithWhite:1 alpha:0.4];

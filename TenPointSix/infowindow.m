@@ -117,7 +117,7 @@ static BOOL iw_sl_draw_bezel(NSButtonCell *c, NSRect f, NSView *v) {
 - (NSRect)drawTitle:(NSAttributedString *)title withFrame:(NSRect)f inView:(NSView *)v {
     NSView *cv = self.controlView ?: v;
     if (iw_sl_bezel(self, cv) != 1) return ZKOrig(NSRect, title, f, v);
-    NSFont *font = iw_lucida(12, NO);
+    NSFont *font = iw_lucida(11, NO);
     NSDictionary *at = @{NSFontAttributeName: font, NSForegroundColorAttributeName: self.isEnabled ? NSColor.blackColor : iw_gray(129)};
     NSRect b = cv.bounds; CGFloat w = ceil([title.string sizeWithAttributes:at].width);
     CGFloat pillTop = NSMinY(b) + floor((NSHeight(b) - 21) / 2) + 1, base = pillTop + 5 + font.capHeight;
@@ -568,9 +568,19 @@ static void iw_header_labels(NSStackView *stack) {
 - (void)changed {
     NSStackView *s = self.stack;
     if (!s) return;
+    NSWindow *w = self.window;
+    static NSMapTable *last;
+    if (!last) last = [NSMapTable weakToWeakObjectsMapTable];
+    NSResponder *fr = w.firstResponder;
+    BOOL header = NO;
+    for (NSView *sec in s.arrangedSubviews) if (fr && iw_header_button(sec) == (id)fr) header = YES;
+    if (header) [last setObject:fr forKey:w];
+    else if (fr == w && w.isKeyWindow) {
+        NSButton *b = [last objectForKey:w];
+        if (b.window == w && !b.hiddenOrHasHiddenAncestor) dispatch_async(dispatch_get_main_queue(), ^{ if (w.firstResponder == w) [w makeFirstResponder:b]; });
+    }
     iw_header_labels(s);
     self.needsDisplay = YES;
-    NSWindow *w = self.window;
     if (w.isKeyWindow) dispatch_async(dispatch_get_main_queue(), ^{ iw_focus_first(w, s); });
 }
 - (void)drawRect:(NSRect)r {
