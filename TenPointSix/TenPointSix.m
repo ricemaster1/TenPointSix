@@ -12,6 +12,7 @@
 #import "sidebar.h"
 #import "toolbar.h"
 #import "quicklook.h"
+#import "scopebar.h"
 
 #define TPS_MARK "/tmp/tenpointsix.launch"
 static BOOL tps_crash_guard(void) {
@@ -48,6 +49,7 @@ static void tenpointsix_load(void) {
             toolbar_install();
             listview_install();
             quicklook_install();
+            scopebar_install();
         } @catch (__unused NSException *e) {}
     }
 }
