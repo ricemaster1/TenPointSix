@@ -2,17 +2,9 @@
 #import <unistd.h>
 #import <stdio.h>
 #import <time.h>
-#import "imagekit.h"
-#import "columnview.h"
+#import "tpsfinder.h"
 #import "titlebar.h"
 #import "growbox.h"
-#import "listview.h"
-#import "infowindow.h"
-#import "bottombar.h"
-#import "sidebar.h"
-#import "toolbar.h"
-#import "quicklook.h"
-#import "scopebar.h"
 
 #define TPS_MARK "/tmp/tenpointsix.launch"
 static BOOL tps_crash_guard(void) {

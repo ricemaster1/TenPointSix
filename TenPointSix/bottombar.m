@@ -4,8 +4,7 @@
 #import "TenPointSix-Swift.h"
 #import "ZKSwizzle.h"
 #import "titlebar.h"
-#import "infowindow.h"
-#import "bottombar.h"
+#import "tpsfinder.h"
 #import "growbox.h"
 #import <stdio.h>
 #import <time.h>

@@ -7,7 +7,7 @@
 #import <time.h>
 #import "TenPointSix-Swift.h"
 #import "ZKSwizzle.h"
-#import "quicklook.h"
+#import "tpsfinder.h"
 
 static const CGFloat kTitle = 19;
 

@@ -1,0 +1,15 @@
+#pragma once
+#import <Cocoa/Cocoa.h>
+
+void imagekit_install(void);
+void columnview_install(void);
+void infowindow_install(void);
+void bottombar_install(void);
+void sidebar_install(void);
+void toolbar_install(void);
+void listview_install(void);
+void quicklook_install(void);
+void scopebar_install(void);
+
+NSArray<NSURL *> *tps_browser_selected_urls(id browserViewController);
+void tps_dump_window(NSWindow *w);

@@ -5,8 +5,7 @@
 #import <time.h>
 #import "TenPointSix-Swift.h"
 #import "ZKSwizzle.h"
-#import "infowindow.h"
-#import "scopebar.h"
+#import "tpsfinder.h"
 
 static void sb_log(NSString *s) {
     FILE *f = fopen("/tmp/tenpointsix-debug.log", "a");
