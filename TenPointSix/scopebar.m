@@ -5,8 +5,7 @@
 #import <time.h>
 #import "TenPointSix-Swift.h"
 #import "ZKSwizzle.h"
-#import "infowindow.h"
-#import "scopebar.h"
+#import "tpsfinder.h"
 
 // TenPointSix: SL's search scope bar. The chosen scope sits in SL's grey pill (VM pixels) in white Lucida Bold 12 over a dark
 // shadow, the others in #2d2d2d over a white emboss; after a | come SL's Contents / File Name (Sequoia's nib dropped them, its

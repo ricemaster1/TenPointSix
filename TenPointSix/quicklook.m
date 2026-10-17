@@ -7,7 +7,7 @@
 #import <time.h>
 #import "TenPointSix-Swift.h"
 #import "ZKSwizzle.h"
-#import "quicklook.h"
+#import "tpsfinder.h"
 
 // TenPointSix: SL's Quick Look panel. The HUD is VM pixels (solved over two backdrops: it's translucent), with SL's 19-pt
 // title bar (the ×, a centred Lucida 11 title), the fullscreen arrows at the bottom and the grip; Sequoia's top-left

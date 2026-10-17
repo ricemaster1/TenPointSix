@@ -3,7 +3,7 @@
 #import <objc/runtime.h>
 #import "TenPointSix-Swift.h"
 #import "ZKSwizzle.h"
-#import "imagekit.h"
+#import "tpsfinder.h"
 #import <unistd.h>
 #import <stdio.h>
 #import <time.h>

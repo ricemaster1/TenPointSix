@@ -1,0 +1,16 @@
+#pragma once
+#import <Cocoa/Cocoa.h>
+
+// Finder's surfaces (each a no-op outside Finder). The pieces meant to go global later keep their own headers: titlebar.h, growbox.h.
+void imagekit_install(void);     // the gallery swizzles
+void columnview_install(void);   // SL column view
+void infowindow_install(void);   // SL Get Info body
+void bottombar_install(void);    // SL path bar + status bar in browser windows
+void sidebar_install(void);      // SL sidebar in browser windows
+void toolbar_install(void);      // SL toolbar items + toolbar pill in browser windows
+void listview_install(void);     // SL list view
+void quicklook_install(void);    // SL Quick Look panel
+void scopebar_install(void);     // SL search scope bar
+
+NSArray<NSURL *> *tps_browser_selected_urls(id browserViewController);   // Finder's selected nodes as file URLs
+void tps_dump_window(NSWindow *w);                                         // debug: the window's view tree to the log

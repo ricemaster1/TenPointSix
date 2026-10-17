@@ -3,8 +3,7 @@
 #import <objc/message.h>
 #import "TenPointSix-Swift.h"
 #import "ZKSwizzle.h"
-#import "columnview.h"
-#import "imagekit.h"
+#import "tpsfinder.h"
 #import <stdio.h>
 #import <time.h>
 
