@@ -1,4 +1,5 @@
 #import <Cocoa/Cocoa.h>
+#import <CoreServices/CoreServices.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import "TenPointSix-Swift.h"
@@ -60,7 +61,20 @@ static NSString *sb_symbol(NSImage *img) {
     @try { return [[img.representations.firstObject valueForKey:@"_vectorGlyph"] valueForKey:@"_name"]; }
     @catch (__unused NSException *e) { return nil; }
 }
+static NSArray<NSArray<NSString *> *> *sb_searches(void) {
+    return @[@[@"Today", @"((InRange(kMDItemLastUsedDate,$time.today,$time.today(+1)) && (!((_kMDItemGroupId = 9))))) && (true)", @"Clock"],
+             @[@"Yesterday", @"((InRange(kMDItemLastUsedDate,$time.today(-1),$time.today) && (!((_kMDItemGroupId = 9))))) && (true)", @"Clock"],
+             @[@"Past Week", @"((InRange(kMDItemLastUsedDate,$time.this_week,$time.this_week(+1)) && (!((_kMDItemGroupId = 9))))) && (true)", @"Clock"],
+             @[@"All Images", @"(((_kMDItemGroupId = 13))) && (true)", @"SmartFolderIcon"],
+             @[@"All Movies", @"(((_kMDItemGroupId = 7))) && (true)", @"SmartFolderIcon"],
+             @[@"All Documents", @"(((kMDItemContentTypeTree = public.content))) && (true)", @"SmartFolderIcon"]];
+}
+static NSString *sb_search_icon(NSString *title) {
+    for (NSArray *s in sb_searches()) if ([s[0] isEqualToString:title]) return s[2];
+    return nil;
+}
 static NSString *sb_icon_name(NSString *title, NSString *symbol) {
+    if (sb_search_icon(title)) return sb_search_icon(title);
     sb_build();
     NSString *s = symbol.lowercaseString;
     if (s) {
@@ -139,6 +153,40 @@ static void sb_apply_icon(NSTableCellView *cell) {
 @end
 
 static void sb_cell_geometry(NSTableCellView *cell);
+static NSString *sb_row_title(NSOutlineView *ov, NSInteger row, BOOL views) {
+    if (row < 0 || row >= ov.numberOfRows) return nil;
+    NSTableCellView *c = views ? [ov viewAtColumn:0 row:row makeIfNecessary:NO] : nil;
+    if ([c isKindOfClass:NSTableCellView.class] && c.textField.stringValue.length) return c.textField.stringValue;
+    id item = [ov itemAtRow:row];
+    id<NSOutlineViewDataSource> ds = ov.dataSource;
+    if ([ds respondsToSelector:@selector(outlineView:objectValueForTableColumn:byItem:)]) {
+        id v = [ds outlineView:ov objectValueForTableColumn:ov.tableColumns.firstObject byItem:item];
+        if ([v isKindOfClass:NSString.class]) return v;
+    }
+    for (NSString *sel in @[@"displayName", @"name", @"title"])
+        if ([item respondsToSelector:NSSelectorFromString(sel)]) { id t = ((id (*)(id, SEL))objc_msgSend)(item, NSSelectorFromString(sel)); if ([t isKindOfClass:NSString.class]) return t; }
+    return nil;
+}
+static NSHashTable *sb_heads;
+static BOOL sb_search_header_row(NSOutlineView *ov, NSInteger row, BOOL views) {
+    if (!sb_heads) sb_heads = [NSHashTable weakObjectsHashTable];
+    id item = row >= 0 && row < ov.numberOfRows ? [ov itemAtRow:row] : nil;
+    BOOL head = row > 0 && sb_search_icon(sb_row_title(ov, row, views)) && !sb_search_icon(sb_row_title(ov, row - 1, views));
+    if (!views) return head || [sb_heads containsObject:item];
+    if (head && item) [sb_heads addObject:item]; else if (item) [sb_heads removeObject:item];
+    return head;
+}
+
+@interface TPSSidebarSearchHeader : NSView @property NSTextField *label; @end
+@implementation TPSSidebarSearchHeader
+- (BOOL)isFlipped { return YES; }
+- (void)mouseDown:(NSEvent *)e {}
+- (void)drawRect:(NSRect)r {
+    [[TPSCarousel pixelArt:@"sidebar-tri-open"] drawInRect:NSMakeRect(6, kGroupGap + 5, 13, 13) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES
+                                                 hints:@{NSImageHintInterpolation: @(NSImageInterpolationNone)}];
+}
+@end
+
 static BOOL sb_group_row(NSTableRowView *rv, NSOutlineView *ov) {
     NSInteger row = [ov rowForView:rv];
     id<NSOutlineViewDelegate> d = ov.delegate;
@@ -170,7 +218,9 @@ static void sb_style_row(NSTableRowView *rv) {
         if (!NSEqualRects(tri.frame, trf)) tri.frame = trf;
         tri.needsDisplay = YES;
         if (t) {
-            NSString *up = t.stringValue.uppercaseString;
+            id item = [ov itemAtRow:[ov rowForView:rv]];
+            int zone = [item isKindOfClass:NSNumber.class] ? [item intValue] : 0;
+            NSString *up = zone == 1 ? @"DEVICES" : zone == 2 ? @"PLACES" : t.stringValue.uppercaseString;
             if (![t.stringValue isEqualToString:up]) t.stringValue = up;
             sb_text(t, @"LucidaGrande-Bold", main ? sb_rgb(0x73, 0x81, 0x92) : sb_rgb(97, 97, 97), sb_shadow(1, main ? 0.39 : 0.33));
             NSFont *f = t.font;
@@ -180,16 +230,40 @@ static void sb_style_row(NSTableRowView *rv) {
         }
         return;
     }
-    BOOL sel = rv.isSelected;
+    NSInteger row = [ov rowForView:rv];
+    BOOL sel = rv.isSelected, head = sb_search_header_row(ov, row, YES);
+    if (row >= 0 && head != (H >= kGroupGap + 2 * kRow - 0.5))
+        dispatch_async(dispatch_get_main_queue(), ^{ if (row < ov.numberOfRows) [ov noteHeightOfRowsWithIndexesChanged:[NSIndexSet indexSetWithIndex:row]]; });
+    head = head && H >= kGroupGap + 2 * kRow - 0.5;
     TPSSidebarBand *band = nil;
+    TPSSidebarSearchHeader *sh = nil;
     for (NSView *v in rv.subviews) {
         if ([v isKindOfClass:TPSSidebarBand.class]) band = (TPSSidebarBand *)v;
+        else if ([v isKindOfClass:TPSSidebarSearchHeader.class]) sh = (TPSSidebarSearchHeader *)v;
         else if ([v isKindOfClass:NSButton.class] && !v.hidden) v.hidden = YES;
+    }
+    if (head && !sh) {
+        sh = [[TPSSidebarSearchHeader alloc] initWithFrame:NSZeroRect];
+        sh.label = [NSTextField labelWithString:@"SEARCH FOR"];
+        [sh addSubview:sh.label];
+        [rv addSubview:sh positioned:NSWindowAbove relativeTo:nil];
+    }
+    sh.hidden = !head;
+    if (head) {
+        CGFloat x = [rv convertPoint:NSZeroPoint fromView:ov].x, hh = kGroupGap + kRow;
+        NSRect hf = NSMakeRect(x, rv.isFlipped ? 0 : H - hh, NSWidth(ov.bounds), hh);
+        if (!NSEqualRects(sh.frame, hf)) sh.frame = hf;
+        sb_text(sh.label, @"LucidaGrande-Bold", main ? sb_rgb(0x73, 0x81, 0x92) : sb_rgb(97, 97, 97), sb_shadow(1, main ? 0.39 : 0.33));
+        NSFont *f = sh.label.font;
+        CGFloat lh = ceil(f.ascender - f.descender) + 1, ly = kGroupGap + 8 + f.capHeight - f.ascender - kLabelTop;
+        NSRect lf = NSMakeRect(kHeaderTextX - x, ly, NSWidth(hf) - kHeaderTextX - 4, lh);
+        if (!NSEqualRects(sh.label.frame, lf)) sh.label.frame = lf;
+        sh.needsDisplay = YES;
     }
     if (sel && !band) { band = [[TPSSidebarBand alloc] initWithFrame:NSZeroRect]; [rv addSubview:band positioned:NSWindowBelow relativeTo:nil]; }
     if (band) {
         CGFloat x = [rv convertPoint:NSZeroPoint fromView:ov].x;
-        NSRect bf = NSMakeRect(x, 0, NSWidth(ov.bounds), H);
+        NSRect bf = NSMakeRect(x, head && rv.isFlipped ? H - kRow : 0, NSWidth(ov.bounds), head ? kRow : H);
         if (!NSEqualRects(band.frame, bf)) band.frame = bf;
         if (band.hidden == sel) band.hidden = !sel;
         band.needsDisplay = YES;
@@ -213,7 +287,8 @@ static void sb_style_row(NSTableRowView *rv) {
 static BOOL sb_cell_rects(NSView *cell, NSRect *icon, NSRect *text) {
     NSOutlineView *ov = sb_outline(cell);
     if (!ov || !sb_window(cell.window)) return NO;
-    CGFloat x0 = [cell convertPoint:NSZeroPoint toView:ov].x, H = NSHeight(cell.bounds), pad = floor((H - kRow) / 2);
+    CGFloat x0 = [cell convertPoint:NSZeroPoint toView:ov].x, H = NSHeight(cell.bounds);
+    CGFloat pad = H >= kGroupGap + 2 * kRow - 0.5 ? H - kRow : floor((H - kRow) / 2);
     *icon = NSMakeRect(kIconX - x0, cell.isFlipped ? pad + 2 : H - pad - 2 - 16, 16, 16);
     NSFont *f = [NSFont fontWithName:@"LucidaGrande" size:11];
     CGFloat h = ceil(f.ascender - f.descender) + 1, y = pad + 6 + f.capHeight - f.ascender - kLabelTop;
@@ -270,10 +345,74 @@ static void sb_outline_style(NSOutlineView *ov) {
 static CGFloat sb_height(id self, SEL _cmd, NSOutlineView *ov, id item) {
     if (!sb_window(ov.window)) return ov.rowHeight > 0 ? ov.rowHeight : kRow;
     BOOL group = [self respondsToSelector:@selector(outlineView:isGroupItem:)] && [self outlineView:ov isGroupItem:item];
+    if (!group && sb_search_header_row(ov, [ov rowForItem:item], NO)) return kGroupGap + 2 * kRow;
     return group && [ov childIndexForItem:item] > 0 ? kRow + kGroupGap : kRow;
 }
 
+static void sb_zones(void) {
+    Class ud = objc_getClass("TUserDefaults");
+    Method m = ud ? class_getClassMethod(ud, NSSelectorFromString(@"arrayForRegID:")) : NULL;
+    if (m) {
+        IMP o = method_getImplementation(m);
+        method_setImplementation(m, imp_implementationWithBlock(^id(id me, int rid) {
+            if (rid == 0x188) return @[@"devices", @"favorites", @"icloud_drive", @"tags"];
+            return ((id (*)(id, SEL, int))o)(me, NSSelectorFromString(@"arrayForRegID:"), rid);
+        }));
+    }
+    Class vc = objc_getClass("TSidebarViewController");
+    Method z = vc ? class_getInstanceMethod(vc, NSSelectorFromString(@"zoneShowing:")) : NULL;
+    if (z) {
+        IMP o = method_getImplementation(z);
+        method_setImplementation(z, imp_implementationWithBlock(^BOOL(id me, int zone) {
+            return zone == 3 || zone == 4 ? NO : ((BOOL (*)(id, SEL, int))o)(me, NSSelectorFromString(@"zoneShowing:"), zone);
+        }));
+    }
+    FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
+    if (log) { fprintf(log, "%ld install: sidebar zone order %s, zones shown %s\n", (long)time(NULL), m ? "OK" : "FAILED", z ? "OK" : "FAILED"); fclose(log); }
+}
+
+static void sb_seed_searches(void) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSURL *dir = [[fm URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:nil] URLByAppendingPathComponent:@"TenPointSix"];
+    [fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSMutableArray<NSURL *> *urls = [NSMutableArray array];
+    for (NSArray *s in sb_searches()) {
+        NSURL *u = [dir URLByAppendingPathComponent:[s[0] stringByAppendingPathExtension:@"savedSearch"]];
+        [urls addObject:u];
+        if ([fm fileExistsAtPath:u.path]) continue;
+        NSDictionary *q = @{@"CompatibleVersion": @1, @"RawQuery": s[1],
+                            @"RawQueryDict": @{@"FinderFilesOnly": @YES, @"RawQuery": s[1], @"SearchScopes": @[@"kMDQueryScopeComputer"], @"UserFilesOnly": @YES},
+                            @"SearchCriteria": @{@"AnyAttributeContains": @"", @"FXScope": @1396929382, @"FXScopeArrayOfPaths": @[@"kMDQueryScopeComputer"]}};
+        [q writeToURL:u error:nil];
+    }
+    NSURL *marker = [dir URLByAppendingPathComponent:@".searchfor-added"];
+    if ([fm fileExistsAtPath:marker.path]) return;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    LSSharedFileListRef list = LSSharedFileListCreate(NULL, kLSSharedFileListFavoriteItems, NULL);
+    if (!list) return;
+    NSMutableSet *have = [NSMutableSet set];
+    UInt32 seed;
+    for (id it in CFBridgingRelease(LSSharedFileListCopySnapshot(list, &seed))) {
+        NSURL *u = CFBridgingRelease(LSSharedFileListItemCopyResolvedURL((__bridge LSSharedFileListItemRef)it, kLSSharedFileListNoUserInteraction | kLSSharedFileListDoNotMountVolumes, NULL));
+        if (u.path) [have addObject:u.path.stringByStandardizingPath];
+    }
+    NSUInteger before = have.count, missing = 0, added = 0;
+    for (NSURL *u in urls) if (before && ![have containsObject:u.path.stringByStandardizingPath]) {
+        missing++;
+        LSSharedFileListItemRef i = LSSharedFileListInsertItemURL(list, kLSSharedFileListItemLast, NULL, NULL, (__bridge CFURLRef)u, NULL, NULL);
+        if (i) { added++; CFRelease(i); }
+    }
+    CFRelease(list);
+#pragma clang diagnostic pop
+    FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
+    if (log) { fprintf(log, "%ld sidebar: favourites %lu, SEARCH FOR added %lu of %lu\n", (long)time(NULL), (unsigned long)before, (unsigned long)added, (unsigned long)urls.count); fclose(log); }
+    if (before && added == missing) [@"" writeToURL:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
 void sidebar_install(void) {
+    sb_zones();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ sb_seed_searches(); });
     BOOL v = objc_getClass("TSidebarView") && ZKSwizzle(TPS_TSidebarView, TSidebarView);
     BOOL c = objc_getClass("TSidebarItemCell") && ZKSwizzle(TPS_TSidebarItemCell, TSidebarItemCell);
     BOOL i = objc_getClass("TImageView") && ZKSwizzle(TPS_TImageView_sidebar, TImageView);
