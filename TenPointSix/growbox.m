@@ -10,6 +10,11 @@
 static const CGFloat kGrip = 15;
 
 static BOOL gb_ours(NSWindow *w) { return tb_kind(w) && (w.styleMask & NSWindowStyleMaskResizable); }
+static BOOL gb_grip_only(NSWindow *w) {
+    static Class ql;
+    if (!ql) ql = objc_getClass("QLPreviewPanel");
+    return gb_ours(w) || (ql && [w isKindOfClass:ql] && !(w.styleMask & NSWindowStyleMaskFullScreen));
+}
 
 static BOOL gb_in_grip(NSWindow *w, NSPoint p) {
     NSRect f = w.contentView.superview.bounds;
@@ -89,11 +94,11 @@ void growbox_refresh(NSWindow *w) { gb_place(w); }
 @interface TPS_NSWindow_growbox : NSWindow @end
 @implementation TPS_NSWindow_growbox
 - (long long)_resizeDirectionForMouseLocation:(NSPoint)p {
-    if (!gb_ours(self)) return ZKOrig(long long, p);
+    if (!gb_grip_only(self)) return ZKOrig(long long, p);
     return gb_in_grip(self, p) ? 7 : -1;
 }
-- (BOOL)_allowsExteriorResizing { return gb_ours(self) ? NO : ZKOrig(BOOL); }
-- (BOOL)_shouldShowResizeCursor { return gb_ours(self) ? NO : ZKOrig(BOOL); }
+- (BOOL)_allowsExteriorResizing { return gb_grip_only(self) ? NO : ZKOrig(BOOL); }
+- (BOOL)_shouldShowResizeCursor { return gb_grip_only(self) ? NO : ZKOrig(BOOL); }
 @end
 
 @interface TPS_NSThemeFrame_growbox : NSView @end
