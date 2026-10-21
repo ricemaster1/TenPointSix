@@ -2476,7 +2476,7 @@ static CGFloat sb_height(id self, SEL _cmd, NSOutlineView *ov, id item) {
 }
 
 // SL's sections: DEVICES then PLACES (Finder still keys its zones devices / favorites / tags / icloud_drive and reads their order
-// from SidebarZoneOrder1 — answered here, the user's prefs untouched); no Tags or iCloud sections
+// from SidebarZoneOrder1 — answered here, the user's prefs untouched); no Tags or iCloud sections (zoneShowing: isn't what decides)
 static void sb_zones(void) {
     Class ud = objc_getClass("TUserDefaults");
     Method m = ud ? class_getClassMethod(ud, NSSelectorFromString(@"arrayForRegID:")) : NULL;
@@ -2487,16 +2487,31 @@ static void sb_zones(void) {
             return ((id (*)(id, SEL, int))o)(me, NSSelectorFromString(@"arrayForRegID:"), rid);
         }));
     }
+    // Tags and iCloud out of the outline's root (they're last in the order, so every visible row keeps Finder's own index; a
+    // node of theirs computes past numberOfRows and isn't found)
     Class vc = objc_getClass("TSidebarViewController");
-    Method z = vc ? class_getInstanceMethod(vc, NSSelectorFromString(@"zoneShowing:")) : NULL;
+    SEL ns = @selector(outlineView:numberOfChildrenOfItem:), cs = @selector(outlineView:child:ofItem:);
+    Method nm = vc ? class_getInstanceMethod(vc, ns) : NULL, cm = vc ? class_getInstanceMethod(vc, cs) : NULL;
+    BOOL z = nm && cm;
     if (z) {
-        IMP o = method_getImplementation(z);
-        method_setImplementation(z, imp_implementationWithBlock(^BOOL(id me, int zone) {
-            return zone == 3 || zone == 4 ? NO : ((BOOL (*)(id, SEL, int))o)(me, NSSelectorFromString(@"zoneShowing:"), zone);
+        NSInteger (*on)(id, SEL, id, id) = (void *)method_getImplementation(nm);
+        id (*oc)(id, SEL, id, NSInteger, id) = (void *)method_getImplementation(cm);
+        BOOL (^hidden)(id) = ^BOOL(id item) { return [item isKindOfClass:NSNumber.class] && ([item intValue] == 3 || [item intValue] == 4); };
+        method_setImplementation(nm, imp_implementationWithBlock(^NSInteger(id me, NSOutlineView *ov, id item) {
+            NSInteger n = on(me, ns, ov, item), k = 0;
+            if (item) return n;
+            for (NSInteger i = 0; i < n; i++) if (!hidden(oc(me, cs, ov, i, nil))) k++;
+            return k;
+        }));
+        method_setImplementation(cm, imp_implementationWithBlock(^id(id me, NSOutlineView *ov, NSInteger idx, id item) {
+            if (item) return oc(me, cs, ov, idx, item);
+            NSInteger n = on(me, ns, ov, nil), left = idx;
+            for (NSInteger i = 0; i < n; i++) { id c = oc(me, cs, ov, i, nil); if (hidden(c)) continue; if (left-- == 0) return c; }
+            return oc(me, cs, ov, idx, nil);
         }));
     }
     FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
-    if (log) { fprintf(log, "%ld install: sidebar zone order %s, zones shown %s\n", (long)time(NULL), m ? "OK" : "FAILED", z ? "OK" : "FAILED"); fclose(log); }
+    if (log) { fprintf(log, "%ld install: sidebar zone order %s, tags/icloud hidden %s\n", (long)time(NULL), m ? "OK" : "FAILED", z ? "OK" : "FAILED"); fclose(log); }
 }
 
 // the searches as files once, added to the end of Favourites once (a removed one stays removed); Finder's own process may use
@@ -3879,7 +3894,21 @@ static NSString *sc_escape(NSString *s) {
 }
 @end
 
+// SL had no suggestions menu (typing searched; the scope bar narrowed it): Finder's field fetches none in a browser window,
+// and the query is the typed text (Contents / File Name do what the menu's two rows did)
+@interface TPS_SGTSearchField : NSSearchField @end
+@implementation TPS_SGTSearchField
+- (void)_launchSuggestionsWithInput:(id)input readyBlock:(id)block { if (!tb_kind(self.window)) ZKOrig(void, input, block); }
+@end
+@interface TPS_TBrowserContainerController_search : NSObject @end
+@implementation TPS_TBrowserContainerController_search
+- (BOOL)usesSuggestions { return NO; }
+@end
+
 void scopebar_install(void) {
+    BOOL sugg = objc_getClass("SGTSearchField") && ZKSwizzle(TPS_SGTSearchField, SGTSearchField)
+             && objc_getClass("TBrowserContainerController") && ZKSwizzle(TPS_TBrowserContainerController_search, TBrowserContainerController);
+    sc_log([NSString stringWithFormat:@"install: suggestions off %@", sugg ? @"OK" : @"FAILED"]);
     BOOL cell = ZKSwizzle(TPS_NSButtonCell_scope, NSButtonCell);
     BOOL slice = objc_getClass("TSearchScopeSlice") && ZKSwizzle(TPS_TSearchScopeSlice, TSearchScopeSlice);
     BOOL ctrl = objc_getClass("TSearchSliceController") && ZKSwizzle(TPS_TSearchSliceController, TSearchSliceController);
