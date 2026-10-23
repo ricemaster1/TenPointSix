@@ -27,15 +27,28 @@ static BOOL gb_showing(NSScrollView *sv, BOOL vertical) {
     NSScroller *s = vertical ? sv.verticalScroller : sv.horizontalScroller;
     return (vertical ? sv.hasVerticalScroller : sv.hasHorizontalScroller) && s && !s.hidden && sv.scrollerStyle == NSScrollerStyleLegacy;
 }
-static TPSGrowStyle gb_style(NSWindow *w) {
-    NSView *c = w.contentView, *fv = c.superview;
-    NSView *hit = [c hitTest:NSMakePoint(NSMaxX(fv.bounds) - 7, fv.isFlipped ? NSMaxY(fv.bounds) - 7 : 7)];
-    Class bar = objc_getClass("TStatusBar"), path = objc_getClass("TPathBarController");
-    for (NSView *v = hit; v && v != c; v = v.superview) {
-        if ((bar && [v isKindOfClass:bar]) || (path && [v.nextResponder isKindOfClass:path])) return TPSGrowBar;
-        if ([v isKindOfClass:NSScrollView.class] && (gb_showing((NSScrollView *)v, YES) || gb_showing((NSScrollView *)v, NO))) return TPSGrowCorner;
+static TPSGrowStyle gb_under(NSView *v, NSPoint p, Class bar, Class path, BOOL *found) {
+    for (NSView *s in v.subviews.reverseObjectEnumerator) {
+        if (s.hidden || s.alphaValue <= 0 || [s isKindOfClass:objc_getClass("TPSGrowBox")]) continue;
+        NSPoint q = [s convertPoint:p fromView:v];
+        if (!NSPointInRect(q, s.bounds)) continue;
+        if ((bar && [s isKindOfClass:bar]) || (path && [s.nextResponder isKindOfClass:path])) { *found = YES; return TPSGrowBar; }
+        if ([s isKindOfClass:NSScrollView.class]) {
+            *found = YES;
+            return gb_showing((NSScrollView *)s, YES) || gb_showing((NSScrollView *)s, NO) ? TPSGrowCorner : TPSGrowBare;
+        }
+        TPSGrowStyle st = gb_under(s, q, bar, path, found);
+        if (*found) return st;
     }
     return TPSGrowBare;
+}
+static TPSGrowStyle gb_style(NSWindow *w) {
+    NSView *c = w.contentView, *fv = c.superview;
+    static Class bar, path;
+    if (!bar) { bar = objc_getClass("TStatusBar"); path = objc_getClass("TPathBarController"); }
+    NSPoint p = [c convertPoint:NSMakePoint(NSMaxX(fv.bounds) - 7, fv.isFlipped ? NSMaxY(fv.bounds) - 7 : 7) fromView:fv];
+    BOOL found = NO;
+    return gb_under(c, p, bar, path, &found);
 }
 
 @interface TPSGrowBox : NSView @property TPSGrowStyle style; @end
@@ -70,7 +83,6 @@ static void gb_place(NSWindow *w) {
     if (g.style != st) { g.style = st; g.needsDisplay = YES; }
 }
 void growbox_refresh(NSWindow *w) { gb_place(w); }
-
 @interface TPS_NSScrollView_growbox : NSScrollView @end
 @implementation TPS_NSScrollView_growbox
 - (void)tile {

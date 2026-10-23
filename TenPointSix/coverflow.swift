@@ -2055,7 +2055,7 @@ final class TPSContainer: NSView {
         let w = bounds.width, h = bounds.height
         let bottom = max(0, bottomInset), top = max(0, topInset)
         let usableH = max(0, h - top - bottom)
-        let flowH = usableH - flowHeight < CoverFlowGeometry.listMinHeight ? max(0, usableH - CoverFlowGeometry.listMinHeight) : flowHeight
+        let flowH = min(flowHeight, max(usableH - CoverFlowGeometry.listMinHeight, min(CoverFlowGeometry.flowMinHeight, usableH)))
         let listH = usableH - flowH
         list.frame = NSRect(x: 0, y: bottom, width: w, height: listH)
         flow.frame = NSRect(x: 0, y: bottom + listH, width: w, height: flowH)
