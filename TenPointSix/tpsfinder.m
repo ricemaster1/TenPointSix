@@ -1585,6 +1585,9 @@ static void iw_header_labels(NSStackView *stack) {
 - (void)tile {
     ZKOrig(void);
     if (!objc_getAssociatedObject(self, &kGrowCornerKey)) return;
+    NSView *doc = self.documentView;                          // the nib ties doc.width to the clip's, but SL's scroller comes after the
+    CGFloat cw = NSWidth(self.contentView.bounds);            // constraints were solved: the content would sit under it until the next pass
+    if (doc && fabs(NSWidth(doc.frame) - cw) > 0.5) { [doc setFrameSize:NSMakeSize(cw, NSHeight(doc.frame))]; doc.needsLayout = YES; }
     growbox_refresh(self.window);
     if (!self.hasVerticalScroller || self.verticalScroller.hidden) return;
     NSRect f = self.verticalScroller.frame;
@@ -2861,11 +2864,14 @@ static NSSearchField *tl_search_in(NSView *v) {
     return nil;
 }
 
+static const CGFloat kSLMinW = 328, kSLMinH = 384;           // SL's smallest browser window (VM)
 @interface TPS_NSToolbarView_tl : NSView @end
 @implementation TPS_NSToolbarView_tl
 - (void)layout {
     ZKOrig(void);
     if (![tb_kind(self.window) isEqualToString:@"unified"]) return;
+    NSWindow *bw = self.window;
+    if (bw.minSize.width < kSLMinW || bw.minSize.height < kSLMinH) [bw setMinSize:bw.minSize];   // SL's floor (through the hook)
     NSAppearance *aqua = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
     if (![self.appearance.name isEqualToString:aqua.name]) self.appearance = aqua;   // the titlebar's vibrancy plus-darkens SL's light art
     NSArray *viewers = [self.subviews sortedArrayUsingComparator:^NSComparisonResult(NSView *a, NSView *b) { return [@(NSMinX(a.frame)) compare:@(NSMinX(b.frame))]; }];
@@ -3009,6 +3015,21 @@ static void tl_pill(NSView *bar) {
 - (void)layout { ZKOrig(void); tl_pill(self); }
 @end
 
+// SL's smallest browser window (VM: 328 x 384) keeps its sidebar and its view buttons; Sequoia's collapses the one and folds the
+// others into a pop-up (SL sends what doesn't fit to the » menu)
+@interface TPS_TBrowserWindow_min : NSWindow @end
+@implementation TPS_TBrowserWindow_min
+- (void)setMinSize:(NSSize)s { ZKOrig(void, NSMakeSize(MAX(s.width, kSLMinW), MAX(s.height, kSLMinH))); }
+@end
+@interface TPS_TSidebarSplitViewItem : NSSplitViewItem @end
+@implementation TPS_TSidebarSplitViewItem
+- (BOOL)canCollapseFromWindowResize { return NO; }
+@end
+@interface TPS_NSToolbarItemGroup : NSToolbarItem @end
+@implementation TPS_NSToolbarItemGroup
+- (NSToolbarItemGroupControlRepresentation)controlRepresentation { return NSToolbarItemGroupControlRepresentationExpanded; }
+@end
+
 void toolbar_install(void) {
     BOOL c = objc_getClass("TToolbarController") && ZKSwizzle(TPS_TToolbarController, TToolbarController);
     BOOL p = objc_getClass("NSTitlebarView") && ZKSwizzle(TPS_NSTitlebarView_toolbar, NSTitlebarView);
@@ -3016,8 +3037,11 @@ void toolbar_install(void) {
     BOOL v = objc_getClass("NSToolbarView") && ZKSwizzle(TPS_NSToolbarView_tl, NSToolbarView);
     BOOL sf = ZKSwizzle(TPS_NSSearchField_tl, NSSearchField) && ZKSwizzle(TPS_NSSearchFieldCell_tl, NSSearchFieldCell)
         && (!objc_getClass("SGTSearchFieldCell") || ZKSwizzle(TPS_SGTSearchFieldCell, SGTSearchFieldCell));
-    tl_log([NSString stringWithFormat:@"install: toolbar TToolbarController %@ NSTitlebarView(pill) %@ segments %@ toolbar-row %@ search %@", c ? @"OK" : @"FAILED", p ? @"OK" : @"FAILED",
-            g ? @"OK" : @"FAILED", v ? @"OK" : @"FAILED", sf ? @"OK" : @"FAILED"]);
+    BOOL mw = objc_getClass("TBrowserWindow") && ZKSwizzle(TPS_TBrowserWindow_min, TBrowserWindow);
+    BOOL sv = objc_getClass("TSidebarSplitViewItem") && ZKSwizzle(TPS_TSidebarSplitViewItem, TSidebarSplitViewItem);
+    BOOL ig = ZKSwizzle(TPS_NSToolbarItemGroup, NSToolbarItemGroup);
+    tl_log([NSString stringWithFormat:@"install: toolbar TToolbarController %@ NSTitlebarView(pill) %@ segments %@ toolbar-row %@ search %@ min-size %@ sidebar-stays %@ groups-expanded %@",
+            c ? @"OK" : @"FAILED", p ? @"OK" : @"FAILED", g ? @"OK" : @"FAILED", v ? @"OK" : @"FAILED", sf ? @"OK" : @"FAILED", mw ? @"OK" : @"FAILED", sv ? @"OK" : @"FAILED", ig ? @"OK" : @"FAILED"]);
 }
 
 #pragma mark - listview
@@ -3286,6 +3310,21 @@ static NSTextField *lv_title(NSView *cell) { id t = lv_kv(cell, @"titleTextField
 static void lv_icon_scrollers(NSScrollView *sv) {           // icon view too: SL's scrollers (browser windows; the desktop keeps none)
     if ([tb_kind(sv.window) isEqualToString:@"unified"] && lv_is(sv.documentView, "TIconCollectionView")) [TPSCarousel adoptLegacyScrollers:sv];
 }
+// Finder sizes the grid for overlay scrollers (the scroll view's full width): under SL's it'd run a scroller's width past the clip —
+// a horizontal scroller, then a vertical with nothing to scroll. A width at most one scroller past the clip is the clip's.
+static NSSize lv_icon_width(NSView *doc, NSSize s) {
+    NSClipView *clip = [doc.superview isKindOfClass:NSClipView.class] ? (NSClipView *)doc.superview : nil;
+    NSScrollView *sv = (NSScrollView *)clip.superview;
+    if (![sv isKindOfClass:NSScrollView.class] || sv.scrollerStyle != NSScrollerStyleLegacy || ![sv.verticalScroller isKindOfClass:NSClassFromString(@"TenPointSix.TPSLegacyScroller")]) return s;
+    CGFloat cw = NSWidth(clip.bounds), sw = [NSScroller scrollerWidthForControlSize:NSControlSizeRegular scrollerStyle:NSScrollerStyleLegacy];
+    if (s.width > cw && s.width <= cw + sw + 0.5) s.width = cw;
+    return s;
+}
+@interface TPS_TIconCollectionView : NSCollectionView @end
+@implementation TPS_TIconCollectionView
+- (void)setFrameSize:(NSSize)s { ZKOrig(void, lv_icon_width(self, s)); }
+- (void)setFrame:(NSRect)f { f.size = lv_icon_width(self, f.size); ZKOrig(void, f); }
+@end
 
 @interface TPS_TScrollView_list : NSScrollView @end
 @implementation TPS_TScrollView_list
@@ -3293,7 +3332,12 @@ static void lv_icon_scrollers(NSScrollView *sv) {           // icon view too: SL
 - (void)tile {
     ZKOrig(void);
     lv_icon_scrollers(self);
-    if (!lv_is(self.documentView, "TListView")) return;
+    NSView *doc = self.documentView;
+    if (lv_is(doc, "TIconCollectionView")) {                  // a scroller that just came narrows the clip: the grid follows now
+        NSSize want = lv_icon_width(doc, doc.frame.size);
+        if (want.width != NSWidth(doc.frame)) [doc setFrameSize:want];
+    }
+    if (!lv_is(doc, "TListView")) return;
     BOOL v = self.hasVerticalScroller && !self.verticalScroller.hidden && self.scrollerStyle == NSScrollerStyleLegacy;
     NSEdgeInsets si = self.scrollerInsets;
     if (si.top != (v ? kHeader : 0)) { si.top = v ? kHeader : 0; self.scrollerInsets = si; }
@@ -3320,7 +3364,8 @@ void listview_install(void) {
         {"TListNameCellView", objc_getClass("TListNameCellView") && ZKSwizzle(TPS_TListNameCellView, TListNameCellView)},
         {"TListCellView", objc_getClass("TListCellView") && ZKSwizzle(TPS_TListCellView, TListCellView)},
         {"TListSizeCellView", objc_getClass("TListSizeCellView") && ZKSwizzle(TPS_TListSizeCellView, TListSizeCellView)},
-        {"TScrollView", objc_getClass("TScrollView") && ZKSwizzle(TPS_TScrollView_list, TScrollView)}};
+        {"TScrollView", objc_getClass("TScrollView") && ZKSwizzle(TPS_TScrollView_list, TScrollView)},
+        {"TIconCollectionView", objc_getClass("TIconCollectionView") && ZKSwizzle(TPS_TIconCollectionView, TIconCollectionView)}};
     NSMutableString *m = [NSMutableString stringWithString:@"install: list view"];
     for (size_t i = 0; i < sizeof r / sizeof r[0]; i++) [m appendFormat:@" %s %@", r[i].name, r[i].ok ? @"OK" : @"FAILED"];
     lv_log(m);

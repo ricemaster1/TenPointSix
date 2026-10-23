@@ -2232,8 +2232,9 @@ final class TPSContainer: NSView {
         let w = bounds.width, h = bounds.height
         let bottom = max(0, bottomInset), top = max(0, topInset)   // Finder's path/status bars + toolbar
         let usableH = max(0, h - top - bottom)
-        // -[TFlowSplitView adjustSubviews]: the pane keeps its height, the list takes the rest down to 128, then the pane gives
-        let flowH = usableH - flowHeight < CoverFlowGeometry.listMinHeight ? max(0, usableH - CoverFlowGeometry.listMinHeight) : flowHeight
+        // -[TFlowSplitView adjustSubviews]: the pane keeps its height, the list takes the rest down to 128, then the pane gives —
+        // down to its 180 (SL's smallest window: pane 179, list 109), after that the list does
+        let flowH = min(flowHeight, max(usableH - CoverFlowGeometry.listMinHeight, min(CoverFlowGeometry.flowMinHeight, usableH)))
         let listH = usableH - flowH
         list.frame = NSRect(x: 0, y: bottom, width: w, height: listH)
         flow.frame = NSRect(x: 0, y: bottom + listH, width: w, height: flowH)
