@@ -3395,6 +3395,91 @@ static void ql_style(NSView *bg) {
 }
 @end
 
+@interface TPSQLFullscreenControls : NSView @property (weak) NSButton *exit, *close; @property NSString *hover; @end
+@implementation TPSQLFullscreenControls
+- (BOOL)isFlipped { return YES; }
+- (void)updateTrackingAreas {
+    for (NSTrackingArea *t in self.trackingAreas) [self removeTrackingArea:t];
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:self.bounds options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways owner:self userInfo:nil]];
+}
+- (void)mouseMoved:(NSEvent *)e {
+    NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+    NSString *h = NSPointInRect(p, [self.subviews.firstObject frame]) ? @"Exit Full Screen" : NSPointInRect(p, [self.subviews.lastObject frame]) ? @"Close" : nil;
+    if (h != self.hover && ![h isEqual:self.hover]) { self.hover = h; self.needsDisplay = YES; }
+}
+- (void)mouseExited:(NSEvent *)e { self.hover = nil; self.needsDisplay = YES; }
+- (void)place {
+    CGFloat bx = floor((NSWidth(self.bounds) - 153) / 2), top = NSHeight(self.bounds) - 73, cx[2] = {41.5, 111};
+    for (int i = 0; i < 2; i++) { NSButton *b = self.subviews[i]; NSSize z = b.image.size;
+        NSRect f = NSMakeRect(round(bx + cx[i] - z.width / 2), round(top + 36 - z.height / 2), z.width, z.height);
+        if (!NSEqualRects(b.frame, f)) b.frame = f; }
+}
+- (void)fit { if (!NSEqualRects(self.frame, self.superview.bounds)) self.frame = self.superview.bounds; [self place]; }
+- (void)viewDidMoveToSuperview {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    if (!self.superview) return;
+    self.superview.postsFrameChangedNotifications = YES;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(fit) name:NSViewFrameDidChangeNotification object:self.superview];
+}
+- (void)drawRect:(NSRect)r {
+    NSRect box = NSMakeRect(floor((NSWidth(self.bounds) - 153) / 2), NSHeight(self.bounds) - 73, 153, 73);
+    NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box, 0.5, 0.5) xRadius:8 yRadius:8];
+    [[NSColor colorWithWhite:0 alpha:0.85] setFill]; [p fill];
+    [[NSColor colorWithWhite:54 / 255.0 alpha:1] setStroke]; [p stroke];
+    if (!self.hover) return;
+    NSFont *f = [NSFont fontWithName:@"LucidaGrande-Bold" size:14];
+    NSDictionary *a = @{NSFontAttributeName: f, NSForegroundColorAttributeName: NSColor.whiteColor};
+    NSView *b = [self.hover isEqualToString:@"Close"] ? self.subviews.lastObject : self.subviews.firstObject;
+    CGFloat w = ceil([self.hover sizeWithAttributes:a].width);
+    [self.hover drawAtPoint:NSMakePoint(round(NSMidX(b.frame) - w / 2), NSMinY(box) - 16 - f.ascender) withAttributes:a];
+}
+@end
+static void ql_fs_controls(NSView *container) {
+    NSImage *ex = [TPSCarousel pixelArt:@"qlfs-exit"], *cl = [TPSCarousel pixelArt:@"qlfs-close"];
+    NSView *content = container.window.contentView, *host = content.superview;
+    if (!ex || !cl || !host) return;
+    NSMutableArray<NSButton *> *bs = [NSMutableArray array];
+    NSMutableArray *q = [NSMutableArray arrayWithObject:container];
+    while (q.count) { NSView *v = q.firstObject; [q removeObjectAtIndex:0]; if (ql_is(v, "QLControlButton")) [bs addObject:(NSButton *)v]; [q addObjectsFromArray:v.subviews]; }
+    [bs sortUsingComparator:^NSComparisonResult(NSView *a, NSView *b) { return [@(NSMinX([a convertRect:a.bounds toView:nil])) compare:@(NSMinX([b convertRect:b.bounds toView:nil]))]; }];
+    if (bs.count < 2) return;
+    TPSQLFullscreenControls *c = nil;
+    for (NSView *v in host.subviews) if ([v isKindOfClass:TPSQLFullscreenControls.class]) c = (TPSQLFullscreenControls *)v;
+    if (!c) {
+        c = [[TPSQLFullscreenControls alloc] initWithFrame:NSZeroRect];
+        for (NSImage *img in @[ex, cl]) {
+            NSButton *b = [NSButton buttonWithImage:img target:nil action:@selector(performClick:)];
+            b.bordered = NO; b.imageScaling = NSImageScaleNone; [b setButtonType:NSButtonTypeMomentaryChange];
+            [c addSubview:b];
+        }
+        [host addSubview:c positioned:NSWindowAbove relativeTo:nil];
+    }
+    c.exit = bs[bs.count - 2]; c.close = bs.lastObject;
+    [c.subviews.firstObject setTarget:c.exit]; [c.subviews.lastObject setTarget:c.close];
+    for (NSButton *b in bs) {
+        if (b == c.exit || b == c.close) { if (b.alphaValue > 0) b.alphaValue = 0; } else if (!b.hidden) b.hidden = YES;
+    }
+    q = [NSMutableArray arrayWithObject:content];
+    while (q.count) { NSView *v = q.firstObject; [q removeObjectAtIndex:0]; [q addObjectsFromArray:v.subviews];
+        if (ql_is(v, "QLPreviewControlSeparator") && !v.hidden) v.hidden = YES;
+        if (ql_is(v, "QLModernAquaHUDBackgroudView") && v.alphaValue > 0) v.alphaValue = 0; }
+    [c fit];
+}
+@interface TPS_QLControlsContainerView : NSView @end
+@implementation TPS_QLControlsContainerView
+- (void)layout { ZKOrig(void); if (ql_is(self.window, "QLFullscreenControlsPanel")) ql_fs_controls(self); }
+@end
+static NSRect ql_fs_panel_frame(NSWindow *w, NSRect f) {
+    if (![TPSCarousel pixelArt:@"qlfs-exit"] || ![TPSCarousel pixelArt:@"qlfs-close"]) return f;
+    NSScreen *s = w.screen ?: NSScreen.mainScreen;
+    return NSMakeRect(round(NSMidX(s.frame) - 80), NSMinY(s.frame) + 73, 160, 73 + 34);
+}
+@interface TPS_QLFullscreenControlsPanel : NSWindow @end
+@implementation TPS_QLFullscreenControlsPanel
+- (void)setFrame:(NSRect)f display:(BOOL)d { ZKOrig(void, ql_fs_panel_frame(self, f), d); }
+- (void)setFrame:(NSRect)f display:(BOOL)d animate:(BOOL)a { ZKOrig(void, ql_fs_panel_frame(self, f), d, a); }
+@end
+
 @interface TPS_QLPreviewTitleBarView : NSStackView @end
 @implementation TPS_QLPreviewTitleBarView
 - (void)layout { ZKOrig(void); if (objc_getAssociatedObject(self, &kHiddenKey)) ql_bar(self, ql_panel(self.window)); }
@@ -3415,29 +3500,33 @@ static NSWindow *ql_layer_window(CALayer *l) {
     return nil;
 }
 static CALayer *ql_ivar(id o, const char *name) { Ivar iv = class_getInstanceVariable(object_getClass(o), name); return iv ? object_getIvar(o, iv) : nil; }
+static BOOL ql_fullscreen(NSWindow *w) { return ql_is(w, "QLFullscreenWindow"); }
 static BOOL ql_layer_sl(CALayer *l) {
     NSWindow *w = ql_layer_window(l);
-    return [objc_getAssociatedObject(l, &kSLKey) boolValue] && (!w || ql_panel(w));
+    return [objc_getAssociatedObject(l, &kSLKey) boolValue] && (!w || ql_panel(w) || ql_fullscreen(w));
 }
 static BOOL ql_bundle_sl(id bundle) {
     id owner = [bundle respondsToSelector:@selector(owner)] ? ((id (*)(id, SEL))objc_msgSend)(bundle, @selector(owner)) : nil;
     NSView *view = [owner respondsToSelector:@selector(previewView)] ? ((id (*)(id, SEL))objc_msgSend)(owner, @selector(previewView)) : nil;
-    BOOL sl = ql_is(view, "QLPanelPreviewView") && (!view.window || ql_panel(view.window));
+    BOOL sl = ql_is(view, "QLPanelPreviewView") && (!view.window || ql_panel(view.window) || ql_fullscreen(view.window));
     CALayer *l = ql_ivar(bundle, "_imageAndTextLayer");
     if (l) objc_setAssociatedObject(l, &kSLKey, @(sl), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return sl;
 }
 static void ql_generic_layout(CALayer *l) {
     CALayer *box = ql_ivar(l, "_imageLayerContainer"), *text = ql_ivar(l, "_textLayer");
-    CGFloat H = NSHeight(l.bounds);
+    CGFloat W = NSWidth(l.bounds), H = NSHeight(l.bounds);
+    CGRect b = ql_fullscreen(ql_layer_window(l)) ? CGRectMake(round(W / 4 - 128), round(H / 2 - 128), 256, 256)
+                                                 : CGRectMake(36, H - 23 - 256, 256, 256);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    box.frame = CGRectMake(36, H - 23 - 256, 256, 256);
+    box.frame = b;
+    for (CALayer *s in box.sublayers) if (!CGRectEqualToRect(s.frame, box.bounds)) s.frame = box.bounds;
     if (text) {
-        CGFloat tw = MAX(0, NSWidth(l.bounds) - 311 - 15), th = NSHeight(text.frame);
+        CGFloat tx = CGRectGetMaxX(b) + 19, tw = MAX(0, W - tx - 15), th = NSHeight(text.frame);
         SEL fit = NSSelectorFromString(@"sizeToFitInSize:");
         if ([text respondsToSelector:fit]) th = ceil(((CGSize (*)(id, SEL, CGSize))objc_msgSend)(text, fit, CGSizeMake(tw, 1e4)).height);
-        text.frame = CGRectMake(311, H - 22.16 - th, tw, th);
+        text.frame = CGRectMake(tx, CGRectGetMaxY(b) + 0.84 - th, tw, th);
     }
     [CATransaction commit];
     NSView *bg = ql_layer_window(l).contentView.superview.subviews.firstObject;
@@ -3494,7 +3583,7 @@ static NSAttributedString *ql_sl_spacing(NSAttributedString *a) {
 @interface TPS_QLImageAndTextLayer : CALayer @end
 @implementation TPS_QLImageAndTextLayer
 - (void)layoutSublayers { ZKOrig(void); if (ql_layer_sl(self)) ql_generic_layout(self); }
-- (CGSize)optimalSize { return ql_layer_sl(self) ? CGSizeMake(627 - 10, 364 - 43) : ZKOrig(CGSize); }
+- (CGSize)optimalSize { return ql_layer_sl(self) && !ql_fullscreen(ql_layer_window(self)) ? CGSizeMake(627 - 10, 364 - 43) : ZKOrig(CGSize); }
 @end
 
 void quicklook_install(void) {
@@ -3502,7 +3591,9 @@ void quicklook_install(void) {
     BOOL bg = objc_getClass("QLPreviewBackgroundView") && ZKSwizzle(TPS_QLPreviewBackgroundView, QLPreviewBackgroundView);
     BOOL panel = objc_getClass("QLPreviewPanel") && ZKSwizzle(TPS_QLPreviewPanel, QLPreviewPanel);
     BOOL layer = objc_getClass("QLImageAndTextLayer") && ZKSwizzle(TPS_QLImageAndTextLayer, QLImageAndTextLayer);
-    BOOL bar = objc_getClass("QLPreviewTitleBarView") && ZKSwizzle(TPS_QLPreviewTitleBarView, QLPreviewTitleBarView);
+    BOOL bar = objc_getClass("QLPreviewTitleBarView") && ZKSwizzle(TPS_QLPreviewTitleBarView, QLPreviewTitleBarView)
+            && objc_getClass("QLControlsContainerView") && ZKSwizzle(TPS_QLControlsContainerView, QLControlsContainerView)
+            && objc_getClass("QLFullscreenControlsPanel") && ZKSwizzle(TPS_QLFullscreenControlsPanel, QLFullscreenControlsPanel);
     BOOL bundle = objc_getClass("QLImageAndTextDisplayBundle") && ZKSwizzle(TPS_QLImageAndTextDisplayBundle, QLImageAndTextDisplayBundle)
                && objc_getClass("QLCustomTextLayer") && ZKSwizzle(TPS_QLCustomTextLayer, QLCustomTextLayer);
     ql_log([NSString stringWithFormat:@"install: QuickLookUI %s, background %@ panel %@ titlebar %@ generic %@ bundle %@", h ? "loaded" : dlerror(), bg ? @"OK" : @"FAILED",
