@@ -2245,6 +2245,12 @@ static void sb_apply_icon(NSTableCellView *cell) {
 // ---- rows ----
 
 // SL's source-list triangle at the header's left; it works Finder's own show/hide
+// SL's PLACES / SEARCH FOR open or closed (both live in Finder's favourites here)
+static BOOL sb_places_shut, sb_search_shut;
+static NSString *const kPlacesShutKey = @"TPSSidebarPlacesClosed", *const kSearchShutKey = @"TPSSidebarSearchForClosed";
+static CGFloat sb_head_h(void) { return kGroupGap + (sb_search_shut ? 1 : 2) * kRow; }
+static BOOL sb_zone(id item, int z) { return [item isKindOfClass:NSNumber.class] && [item intValue] == z; }
+static void sb_toggle_shut(NSOutlineView *ov, BOOL places);
 @interface TPSSidebarTriangle : NSButton @property (weak) NSButton *finderToggle; @end
 @implementation TPSSidebarTriangle
 - (BOOL)isFlipped { return YES; }
@@ -2252,16 +2258,20 @@ static void sb_apply_icon(NSTableCellView *cell) {
 - (void)drawRect:(NSRect)r {
     NSOutlineView *ov = sb_outline(self);
     NSInteger row = ov ? [ov rowForView:self] : -1;
-    BOOL open = row >= 0 && [ov isItemExpanded:[ov itemAtRow:row]];
+    id item = row >= 0 ? [ov itemAtRow:row] : nil;
+    BOOL open = sb_zone(item, 2) ? !sb_places_shut : row >= 0 && [ov isItemExpanded:item];
     NSString *art = [NSString stringWithFormat:@"sidebar-tri-%@%@", open ? @"open" : @"close", self.isHighlighted ? @"-pressed" : @""];
     [[TPSCarousel pixelArt:art] drawInRect:NSMakeRect(0, 0, 13, 13) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES
                                      hints:@{NSImageHintInterpolation: @(NSImageInterpolationNone)}];
 }
-- (void)toggle:(id)sender {
+- (void)toggle:(id)sender {                                              // Finder's own zone toggle (it saves the state it re-applies)
+    NSOutlineView *ov = sb_outline(self); id item = [ov itemAtRow:[ov rowForView:self]], ds = ov.dataSource;
     NSButton *t = self.finderToggle;
-    if (t.action) [NSApp sendAction:t.action to:t.target from:t];        // it's hidden: performClick: would ignore it
-    else { NSOutlineView *ov = sb_outline(self); id item = [ov itemAtRow:[ov rowForView:self]];
-           if ([ov isItemExpanded:item]) [ov.animator collapseItem:item]; else [ov.animator expandItem:item]; }
+    if (sb_zone(item, 2)) sb_toggle_shut(ov, YES);
+    else if (item && [ds respondsToSelector:@selector(expandCollapseZone:expand:)])
+        ((void (*)(id, SEL, id, BOOL))objc_msgSend)(ds, @selector(expandCollapseZone:expand:), item, ![ov isItemExpanded:item]);
+    else if (t.action) [NSApp sendAction:t.action to:t.target from:t];   // it's hidden: performClick: would ignore it
+    else if ([ov isItemExpanded:item]) [ov.animator collapseItem:item]; else [ov.animator expandItem:item];
     self.needsDisplay = YES;
 }
 @end
@@ -2278,11 +2288,14 @@ static void sb_apply_icon(NSTableCellView *cell) {
 @end
 
 static void sb_cell_geometry(NSTableCellView *cell);
+static NSString *sb_item_title(NSOutlineView *ov, id item);
 static NSString *sb_row_title(NSOutlineView *ov, NSInteger row, BOOL views) {   // the row's name: its cell (never from -heightOfRow), else the item
     if (row < 0 || row >= ov.numberOfRows) return nil;
     NSTableCellView *c = views ? [ov viewAtColumn:0 row:row makeIfNecessary:NO] : nil;
     if ([c isKindOfClass:NSTableCellView.class] && c.textField.stringValue.length) return c.textField.stringValue;
-    id item = [ov itemAtRow:row];
+    return sb_item_title(ov, [ov itemAtRow:row]);
+}
+static NSString *sb_item_title(NSOutlineView *ov, id item) {                   // Finder's objectValue is the item's name
     id<NSOutlineViewDataSource> ds = ov.dataSource;
     if ([ds respondsToSelector:@selector(outlineView:objectValueForTableColumn:byItem:)]) {
         id v = [ds outlineView:ov objectValueForTableColumn:ov.tableColumns.firstObject byItem:item];
@@ -2302,14 +2315,49 @@ static BOOL sb_search_header_row(NSOutlineView *ov, NSInteger row, BOOL views) {
     return head;
 }
 
+// SL's PLACES and SEARCH FOR close apart, but both are Finder's favourites here: favourites stays open and its rows are hidden
+// instead (hidden rows keep their indices — Finder maps nodes to rows by its own count); SEARCH FOR keeps its first row for the header
+static void sb_apply_shut(NSOutlineView *ov, BOOL animate) {
+    NSMutableIndexSet *hide = [NSMutableIndexSet indexSet], *ours = [NSMutableIndexSet indexSet];
+    BOOL first = YES;
+    for (NSInteger r = 0; r < ov.numberOfRows; r++) {
+        id it = [ov itemAtRow:r];
+        if (sb_zone(it, 2) && ![ov isItemExpanded:it]) {
+            id ds = ov.dataSource;
+            if ([ds respondsToSelector:@selector(expandCollapseZone:expand:)]) ((void (*)(id, SEL, id, BOOL))objc_msgSend)(ds, @selector(expandCollapseZone:expand:), it, YES);
+            else [ov expandItem:it];
+            return;                                                           // rows changed: the next layout comes back
+        }
+        if (!sb_zone([ov parentForItem:it], 2)) continue;
+        [ours addIndex:r];
+        if (sb_search_icon(sb_item_title(ov, it))) { if (!first && sb_search_shut) [hide addIndex:r]; first = NO; }
+        else if (sb_places_shut) [hide addIndex:r];
+    }
+    NSMutableIndexSet *show = [ov.hiddenRowIndexes mutableCopy], *add = [hide mutableCopy];
+    [show removeIndexes:hide]; [show removeIndexes:[show indexesPassingTest:^BOOL(NSUInteger i, BOOL *stop) { return ![ours containsIndex:i]; }]];
+    [add removeIndexes:ov.hiddenRowIndexes];
+    if (show.count) [ov unhideRowsAtIndexes:show withAnimation:animate ? NSTableViewAnimationSlideDown : NSTableViewAnimationEffectNone];
+    if (add.count) [ov hideRowsAtIndexes:add withAnimation:animate ? NSTableViewAnimationSlideUp : NSTableViewAnimationEffectNone];
+}
+
 // SEARCH FOR's header, over the top 25 pt of its first row (5 gap + SL's 20-pt header): clicks there select nothing
-@interface TPSSidebarSearchHeader : NSView @property NSTextField *label; @end
+@interface TPSSidebarSearchHeader : NSView @property NSTextField *label; @property BOOL armed, pressed; @end
 @implementation TPSSidebarSearchHeader
 - (BOOL)isFlipped { return YES; }
-- (void)mouseDown:(NSEvent *)e {}
+- (NSRect)tri { return NSMakeRect(6, kGroupGap + 5, 13, 13); }
+- (BOOL)inTri:(NSEvent *)e { return NSPointInRect([self convertPoint:e.locationInWindow fromView:nil], NSInsetRect(self.tri, -3, -3)); }
+- (void)press:(BOOL)p { if (self.pressed != p) { self.pressed = p; self.needsDisplay = YES; } }
+- (void)mouseDown:(NSEvent *)e { self.armed = [self inTri:e]; [self press:self.armed]; }
+- (void)mouseDragged:(NSEvent *)e { [self press:self.armed && [self inTri:e]]; }
+- (void)mouseUp:(NSEvent *)e {
+    BOOL hit = self.armed && [self inTri:e];
+    self.armed = NO; [self press:NO];
+    if (hit) sb_toggle_shut(sb_outline(self), NO);
+}
 - (void)drawRect:(NSRect)r {
-    [[TPSCarousel pixelArt:@"sidebar-tri-open"] drawInRect:NSMakeRect(6, kGroupGap + 5, 13, 13) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES
-                                                 hints:@{NSImageHintInterpolation: @(NSImageInterpolationNone)}];
+    NSString *art = [NSString stringWithFormat:@"sidebar-tri-%@%@", sb_search_shut ? @"close" : @"open", self.pressed ? @"-pressed" : @""];
+    [[TPSCarousel pixelArt:art] drawInRect:self.tri fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES
+                                     hints:@{NSImageHintInterpolation: @(NSImageInterpolationNone)}];
 }
 @end
 
@@ -2358,9 +2406,10 @@ static void sb_style_row(NSTableRowView *rv) {
     }
     NSInteger row = [ov rowForView:rv];
     BOOL sel = rv.isSelected, head = sb_search_header_row(ov, row, YES);
-    if (row >= 0 && head != (H >= kGroupGap + 2 * kRow - 0.5))                   // its height was asked before its name was known: ask again
+    if (row >= 0 && head != (H >= sb_head_h() - 0.5))                            // its height was asked before its name was known: ask again
         dispatch_async(dispatch_get_main_queue(), ^{ if (row < ov.numberOfRows) [ov noteHeightOfRowsWithIndexesChanged:[NSIndexSet indexSetWithIndex:row]]; });
-    head = head && H >= kGroupGap + 2 * kRow - 0.5;
+    head = head && H >= sb_head_h() - 0.5;
+    BOOL shut = head && sb_search_shut;                                           // SEARCH FOR closed: its header alone
     TPSSidebarBand *band = nil;
     TPSSidebarSearchHeader *sh = nil;
     for (NSView *v in rv.subviews) {
@@ -2391,11 +2440,12 @@ static void sb_style_row(NSTableRowView *rv) {
         CGFloat x = [rv convertPoint:NSZeroPoint fromView:ov].x;
         NSRect bf = NSMakeRect(x, head && rv.isFlipped ? H - kRow : 0, NSWidth(ov.bounds), head ? kRow : H);   // under SEARCH FOR: the item's 20 pt only
         if (!NSEqualRects(band.frame, bf)) band.frame = bf;
-        if (band.hidden == sel) band.hidden = !sel;
+        if (band.hidden != (!sel || shut)) band.hidden = !sel || shut;
         band.needsDisplay = YES;
     }
     NSTableCellView *cell = [rv viewAtColumn:0];
     if (![cell isKindOfClass:NSTableCellView.class]) return;
+    if (cell.hidden != shut) cell.hidden = shut;
     sb_text(cell.textField, sel ? @"LucidaGrande-Bold" : @"LucidaGrande", sel ? NSColor.whiteColor : NSColor.blackColor, sel ? sb_shadow(0, 0.35) : nil);
     if (sb_is(cell, "TSidebarItemCell")) sb_cell_geometry(cell);
 }
@@ -2415,7 +2465,7 @@ static BOOL sb_cell_rects(NSView *cell, NSRect *icon, NSRect *text) {
     NSOutlineView *ov = sb_outline(cell);
     if (!ov || !sb_window(cell.window)) return NO;
     CGFloat x0 = [cell convertPoint:NSZeroPoint toView:ov].x, H = NSHeight(cell.bounds);
-    CGFloat pad = H >= kGroupGap + 2 * kRow - 0.5 ? H - kRow : floor((H - kRow) / 2);                     // under SEARCH FOR: the bottom 20 pt
+    CGFloat pad = H >= sb_head_h() - 0.5 ? H - kRow : floor((H - kRow) / 2);                              // under SEARCH FOR: the bottom 20 pt
     *icon = NSMakeRect(kIconX - x0, cell.isFlipped ? pad + 2 : H - pad - 2 - 16, 16, 16);
     NSFont *f = [NSFont fontWithName:@"LucidaGrande" size:11];
     CGFloat h = ceil(f.ascender - f.descender) + 1, y = pad + 6 + f.capHeight - f.ascender - kLabelTop;
@@ -2461,20 +2511,42 @@ static void sb_outline_style(NSOutlineView *ov) {
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     NSArray *win = @[NSWindowDidBecomeMainNotification, NSWindowDidResignMainNotification, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification];
     NSArray *app = @[NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification];
-    for (NSString *n in [win arrayByAddingObjectsFromArray:app]) [nc removeObserver:self name:n object:nil];
+    NSArray *own = @[NSOutlineViewItemDidExpandNotification, NSOutlineViewItemDidCollapseNotification];
+    for (NSString *n in [[win arrayByAddingObjectsFromArray:app] arrayByAddingObjectsFromArray:own]) [nc removeObserver:self name:n object:nil];
     if (!self.window) return;
+    for (NSString *n in own) [nc addObserver:self selector:@selector(tps_restyle) name:n object:self];
     for (NSString *n in win) [nc addObserver:self selector:@selector(tps_restyle) name:n object:self.window];
     for (NSString *n in app) [nc addObserver:self selector:@selector(tps_restyle) name:n object:nil];
     sb_outline_style(self);
 }
 - (void)tps_restyle { sb_outline_style(self); }
-- (void)layout { ZKOrig(void); [self enumerateAvailableRowViewsUsingBlock:^(NSTableRowView *rv, NSInteger row) { sb_style_row(rv); }]; }
+- (void)layout {
+    ZKOrig(void);
+    [self enumerateAvailableRowViewsUsingBlock:^(NSTableRowView *rv, NSInteger row) { sb_style_row(rv); }];
+    if (!sb_window(self.window)) return;
+    __weak NSOutlineView *ov = self;                                          // rows come and go under Finder's reloads: re-hide after
+    dispatch_async(dispatch_get_main_queue(), ^{ if (ov) sb_apply_shut(ov, NO); });
+}
 @end
+
+static void sb_toggle_shut(NSOutlineView *ov, BOOL places) {
+    if (!ov) return;
+    BOOL *flag = places ? &sb_places_shut : &sb_search_shut;
+    *flag = !*flag;
+    [NSUserDefaults.standardUserDefaults setBool:*flag forKey:places ? kPlacesShutKey : kSearchShutKey];
+    NSInteger head = -1;
+    for (NSInteger r = 0; r < ov.numberOfRows && head < 0; r++) if (sb_search_header_row(ov, r, YES)) head = r;
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) {
+        if (head >= 0) [ov noteHeightOfRowsWithIndexesChanged:[NSIndexSet indexSetWithIndex:head]];
+        sb_apply_shut(ov, YES);
+    } completionHandler:^{ sb_outline_style(ov); }];
+    sb_outline_style(ov);
+}
 
 static CGFloat sb_height(id self, SEL _cmd, NSOutlineView *ov, id item) {
     if (!sb_window(ov.window)) return ov.rowHeight > 0 ? ov.rowHeight : kRow;
     BOOL group = [self respondsToSelector:@selector(outlineView:isGroupItem:)] && [self outlineView:ov isGroupItem:item];
-    if (!group && sb_search_header_row(ov, [ov rowForItem:item], NO)) return kGroupGap + 2 * kRow;               // SEARCH FOR's header + its first search
+    if (!group && sb_search_header_row(ov, [ov rowForItem:item], NO)) return sb_head_h();                         // SEARCH FOR's header (+ its first search)
     return group && [ov childIndexForItem:item] > 0 ? kRow + kGroupGap : kRow;
 }
 
@@ -2578,6 +2650,15 @@ void sidebar_install(void) {
             ((void (*)(id, SEL, id, id, NSInteger))o)(me, as, ov, rv, row); sb_style_row(rv); }));
         a = YES;
     } else if (vc) a = class_addMethod(vc, as, imp_implementationWithBlock(^(id me, NSOutlineView *ov, NSTableRowView *rv, NSInteger row) { sb_style_row(rv); }), "v40@0:8@16@24q32");
+    sb_places_shut = [NSUserDefaults.standardUserDefaults boolForKey:kPlacesShutKey];
+    sb_search_shut = [NSUserDefaults.standardUserDefaults boolForKey:kSearchShutKey];
+    SEL ss = @selector(outlineView:shouldSelectItem:);                          // SEARCH FOR closed: its header row isn't a search to open
+    Method sm = vc ? class_getInstanceMethod(vc, ss) : NULL;
+    if (sm) {
+        IMP o = method_getImplementation(sm);
+        method_setImplementation(sm, imp_implementationWithBlock(^BOOL(id me, NSOutlineView *ov, id item) {
+            return !(sb_search_shut && [sb_heads containsObject:item]) && ((BOOL (*)(id, SEL, id, id))o)(me, ss, ov, item); }));
+    }
     for (NSString *n in @[NSWorkspaceDidMountNotification, NSWorkspaceDidUnmountNotification, NSWorkspaceDidRenameVolumeNotification])
         [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:n object:nil queue:nil usingBlock:^(NSNotification *x) { sb_places = nil; sb_devices = nil; }];
     FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
@@ -4036,7 +4117,7 @@ static NSString *sc_escape(NSString *s) {
 // and the query is the typed text (Contents / File Name do what the menu's two rows did)
 @interface TPS_SGTSearchField : NSSearchField @end
 @implementation TPS_SGTSearchField
-- (void)_launchSuggestionsWithInput:(id)input readyBlock:(id)block { if (!tb_kind(self.window)) ZKOrig(void, input, block); }
+- (void)_launchSuggestionsWithInput:(id)input readyBlock:(void (^)(void))block { if (!tb_kind(self.window)) ZKOrig(void, input, block); }
 @end
 @interface TPS_TBrowserContainerController_search : NSObject @end
 @implementation TPS_TBrowserContainerController_search
@@ -4044,9 +4125,10 @@ static NSString *sc_escape(NSString *s) {
 @end
 
 void scopebar_install(void) {
-    BOOL sugg = objc_getClass("SGTSearchField") && ZKSwizzle(TPS_SGTSearchField, SGTSearchField)
-             && objc_getClass("TBrowserContainerController") && ZKSwizzle(TPS_TBrowserContainerController_search, TBrowserContainerController);
-    sc_log([NSString stringWithFormat:@"install: suggestions off %@", sugg ? @"OK" : @"FAILED"]);
+    dlopen("/System/Library/PrivateFrameworks/Suggestions.framework/Suggestions", RTLD_LAZY);      // SGTSearchField's; not loaded yet at install
+    BOOL field = objc_getClass("SGTSearchField") && ZKSwizzle(TPS_SGTSearchField, SGTSearchField);
+    BOOL uses = objc_getClass("TBrowserContainerController") && ZKSwizzle(TPS_TBrowserContainerController_search, TBrowserContainerController);
+    sc_log([NSString stringWithFormat:@"install: suggestions off: field %@ controller %@", field ? @"OK" : @"FAILED", uses ? @"OK" : @"FAILED"]);
     BOOL cell = ZKSwizzle(TPS_NSButtonCell_scope, NSButtonCell);
     BOOL slice = objc_getClass("TSearchScopeSlice") && ZKSwizzle(TPS_TSearchScopeSlice, TSearchScopeSlice);
     BOOL ctrl = objc_getClass("TSearchSliceController") && ZKSwizzle(TPS_TSearchSliceController, TSearchSliceController);
