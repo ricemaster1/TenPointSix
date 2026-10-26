@@ -2042,6 +2042,19 @@ final class TPSContainer: NSView {
         if let c = list.caretNode() { flowFollowsCaret(c) }
     }
 
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        guard newWindow == nil, let old = window, let fr = old.firstResponder as? NSView, fr.isDescendant(of: self) else { return }
+        DispatchQueue.main.async { [weak old] in
+            guard let old, old.firstResponder === old || old.firstResponder == nil,
+                  let wc = old.windowController, wc.responds(to: NSSelectorFromString("activeBrowserViewController")),
+                  let vc = wc.perform(NSSelectorFromString("activeBrowserViewController"))?.takeUnretainedValue() as? NSObject else { return }
+            let sel = NSSelectorFromString("makeBrowserViewFirstResponder")
+            guard vc.responds(to: sel) else { return }
+            _ = unsafeBitCast(vc.method(for: sel), to: (@convention(c) (AnyObject, Selector) -> Bool).self)(vc, sel)
+        }
+    }
+
     func grabFocusIfNeeded() {
         guard let win = window else { return }
         let fr = win.firstResponder
