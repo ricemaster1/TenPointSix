@@ -2432,13 +2432,47 @@ static void sb_zones(void) {
     if (log) { fprintf(log, "%ld install: sidebar zone order %s, tags/icloud hidden %s\n", (long)time(NULL), m ? "OK" : "FAILED", z ? "OK" : "FAILED"); fclose(log); }
 }
 
-static void sb_seed_searches(void) {
+static NSURL *sb_search_dir(void) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSURL *dir = [[fm URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:nil] URLByAppendingPathComponent:@"TenPointSix"];
     [fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    return dir;
+}
+static NSURL *sb_search_url(NSString *title) { return [sb_search_dir() URLByAppendingPathComponent:[title stringByAppendingPathExtension:@"savedSearch"]]; }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+static void sb_favs(void (^each)(LSSharedFileListRef list, LSSharedFileListItemRef item, NSString *path)) {
+    LSSharedFileListRef list = LSSharedFileListCreate(NULL, kLSSharedFileListFavoriteItems, NULL);
+    if (!list) return;
+    UInt32 seed;
+    for (id it in CFBridgingRelease(LSSharedFileListCopySnapshot(list, &seed))) {
+        NSURL *u = CFBridgingRelease(LSSharedFileListItemCopyResolvedURL((__bridge LSSharedFileListItemRef)it, kLSSharedFileListNoUserInteraction | kLSSharedFileListDoNotMountVolumes, NULL));
+        each(list, (__bridge LSSharedFileListItemRef)it, u.path.stringByStandardizingPath);
+    }
+    each(list, NULL, nil);
+    CFRelease(list);
+}
+static NSSet<NSString *> *sb_fav_paths(void) {
+    NSMutableSet *have = [NSMutableSet set];
+    sb_favs(^(LSSharedFileListRef l, LSSharedFileListItemRef i, NSString *p) { if (p) [have addObject:p]; });
+    return have;
+}
+static void sb_fav_set(NSURL *u, BOOL on) {
+    NSString *want = u.path.stringByStandardizingPath;
+    __block BOOL there = NO;
+    sb_favs(^(LSSharedFileListRef l, LSSharedFileListItemRef i, NSString *p) {
+        if (i && [p isEqualToString:want]) { there = YES; if (!on) LSSharedFileListItemRemove(l, i); }
+        if (!i && on && !there) { LSSharedFileListItemRef n = LSSharedFileListInsertItemURL(l, kLSSharedFileListItemLast, NULL, NULL, (__bridge CFURLRef)u, NULL, NULL); if (n) CFRelease(n); }
+    });
+}
+#pragma clang diagnostic pop
+
+static void sb_seed_searches(void) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSURL *dir = sb_search_dir();
     NSMutableArray<NSURL *> *urls = [NSMutableArray array];
     for (NSArray *s in sb_searches()) {
-        NSURL *u = [dir URLByAppendingPathComponent:[s[0] stringByAppendingPathExtension:@"savedSearch"]];
+        NSURL *u = sb_search_url(s[0]);
         [urls addObject:u];
         if ([fm fileExistsAtPath:u.path]) continue;
         NSDictionary *q = @{@"CompatibleVersion": @1, @"RawQuery": s[1],
@@ -2448,33 +2482,119 @@ static void sb_seed_searches(void) {
     }
     NSURL *marker = [dir URLByAppendingPathComponent:@".searchfor-added"];
     if ([fm fileExistsAtPath:marker.path]) return;
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    LSSharedFileListRef list = LSSharedFileListCreate(NULL, kLSSharedFileListFavoriteItems, NULL);
-    if (!list) return;
-    NSMutableSet *have = [NSMutableSet set];
-    UInt32 seed;
-    for (id it in CFBridgingRelease(LSSharedFileListCopySnapshot(list, &seed))) {
-        NSURL *u = CFBridgingRelease(LSSharedFileListItemCopyResolvedURL((__bridge LSSharedFileListItemRef)it, kLSSharedFileListNoUserInteraction | kLSSharedFileListDoNotMountVolumes, NULL));
-        if (u.path) [have addObject:u.path.stringByStandardizingPath];
-    }
+    NSSet *have = sb_fav_paths();
     NSUInteger before = have.count, missing = 0, added = 0;
     for (NSURL *u in urls) if (before && ![have containsObject:u.path.stringByStandardizingPath]) {
         missing++;
-        LSSharedFileListItemRef i = LSSharedFileListInsertItemURL(list, kLSSharedFileListItemLast, NULL, NULL, (__bridge CFURLRef)u, NULL, NULL);
-        if (i) { added++; CFRelease(i); }
+        sb_fav_set(u, YES);
+        if ([sb_fav_paths() containsObject:u.path.stringByStandardizingPath]) added++;
     }
-    CFRelease(list);
-#pragma clang diagnostic pop
     FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
     if (log) { fprintf(log, "%ld sidebar: favourites %lu, SEARCH FOR added %lu of %lu\n", (long)time(NULL), (unsigned long)before, (unsigned long)added, (unsigned long)urls.count); fclose(log); }
     if (before && added == missing) [@"" writeToURL:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
+struct TSidebarPaneObservableState { bool a, b, c, d, e, f, g, h; };
+static char kPrefOursKey, kPrefURLKey;
+@interface TPSPrefSearchRow : NSStackView @property NSButton *box; @end
+@implementation TPSPrefSearchRow
+- (void)toggle:(NSButton *)b { sb_fav_set(objc_getAssociatedObject(self, &kPrefURLKey), b.state == NSControlStateValueOn); }
+- (void)mouseDown:(NSEvent *)e { [self.box performClick:nil]; }
+@end
+static NSString *sb_pref_title(NSView *v) {
+    if ([v isKindOfClass:NSTextField.class]) return ((NSTextField *)v).stringValue;
+    id t = [v respondsToSelector:@selector(title)] ? ((id (*)(id, SEL))objc_msgSend)(v, @selector(title)) : nil;
+    return [t isKindOfClass:NSString.class] ? t : @"";
+}
+static NSButton *sb_pref_box(NSView *row) { Ivar iv = class_getInstanceVariable(object_getClass(row), "_checkbox"); id b = iv ? object_getIvar(row, iv) : nil; return [b isKindOfClass:NSButton.class] ? b : nil; }
+static void sb_pref_states(NSStackView *stack) {
+    NSSet *have = sb_fav_paths();
+    for (TPSPrefSearchRow *v in stack.arrangedSubviews) if ([v isKindOfClass:TPSPrefSearchRow.class])
+        v.box.state = [have containsObject:[objc_getAssociatedObject(v, &kPrefURLKey) path].stringByStandardizingPath] ? NSControlStateValueOn : NSControlStateValueOff;
+}
+static void sb_prefs(id pane) {
+    Ivar iv = class_getInstanceVariable(object_getClass(pane), "_stackView");
+    NSStackView *stack = iv ? object_getIvar(pane, iv) : nil;
+    Class row = objc_getClass("TSidebarPrefsCheckboxView");
+    if (![stack isKindOfClass:NSStackView.class] || !row) return;
+    for (NSView *v in stack.arrangedSubviews.copy) if (objc_getAssociatedObject(v, &kPrefOursKey)) { [stack removeArrangedSubview:v]; [v removeFromSuperview]; }
+    NSDictionary *kinds = @{@"favourites": @"P", @"favorites": @"P", @"places": @"P", @"locations": @"D", @"devices": @"D", @"icloud": @"X", @"tags": @"X"};
+    NSMutableDictionary<NSString *, NSView *> *title = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSMutableArray<NSView *> *> *rows = [NSMutableDictionary dictionary];
+    NSString *kind = nil;
+    for (NSView *v in stack.arrangedSubviews) {
+        if (![v isKindOfClass:row]) {
+            kind = kinds[sb_pref_title(v).lowercaseString] ?: @"?";
+            if ([kind isEqualToString:@"X"]) { if (!rows[kind]) rows[kind] = [NSMutableArray array]; [rows[kind] addObject:v]; }
+            else if (!title[kind]) title[kind] = v; else kind = @"?";
+            continue;
+        }
+        if (!rows[kind ?: @"?"]) rows[kind ?: @"?"] = [NSMutableArray array];
+        [rows[kind ?: @"?"] addObject:v];
+    }
+    if (!title[@"P"] || !title[@"D"] || title[@"?"]) return;
+    NSArray *places = @[@"Desktop", @"Applications", @"Documents"], *extra = @[@"Recent", @"Recents", @"AirDrop", @"Downloads", @"Movies", @"Music", @"Pictures"];
+    NSArray *shared = @[@"Connected servers", @"Bonjour computers"];
+    NSMutableArray *dev = [NSMutableArray array], *shr = [NSMutableArray array], *plc = [NSMutableArray array], *gone = [NSMutableArray array];
+    for (NSView *v in rows[@"D"]) [[shared containsObject:sb_pref_title(v)] ? shr : dev addObject:v];
+    NSView *cloud = nil; for (NSView *v in dev) if ([sb_pref_title(v) isEqualToString:@"Cloud Storage"]) cloud = v;
+    if (cloud) { [dev removeObject:cloud]; NSUInteger cd = [dev indexOfObjectPassingTest:^BOOL(NSView *v, NSUInteger i, BOOL *st) { return [sb_pref_title(v) hasPrefix:@"CDs"]; }];
+                 [dev insertObject:cloud atIndex:cd == NSNotFound ? dev.count : cd]; }
+    [shr sortUsingComparator:^NSComparisonResult(NSView *a, NSView *b) { return [@([shared indexOfObject:sb_pref_title(a)]) compare:@([shared indexOfObject:sb_pref_title(b)])]; }];
+    for (NSView *v in rows[@"P"]) { NSString *t = sb_pref_title(v); [[extra containsObject:t] ? gone : plc addObject:v]; }
+    [plc sortUsingComparator:^NSComparisonResult(NSView *a, NSView *b) {
+        NSUInteger x = [places indexOfObject:sb_pref_title(a)], y = [places indexOfObject:sb_pref_title(b)];
+        return [@(x == NSNotFound ? -1 : (long)x) compare:@(y == NSNotFound ? -1 : (long)y)]; }];
+    [gone addObjectsFromArray:rows[@"X"] ?: @[]];
+    NSTextField *(^newTitle)(NSString *) = ^NSTextField *(NSString *s) {
+        NSTextField *t = [pane respondsToSelector:@selector(newTextField)] ? ((id (*)(id, SEL))objc_msgSend)(pane, @selector(newTextField)) : [NSTextField labelWithString:s];
+        t.stringValue = s; objc_setAssociatedObject(t, &kPrefOursKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); return t;
+    };
+    NSView *like = dev.firstObject ?: plc.firstObject;
+    NSButton *lb = sb_pref_box(like);
+    Ivar ti = like ? class_getInstanceVariable(object_getClass(like), "_titleField") : NULL;
+    NSTextField *lt = ti ? object_getIvar(like, ti) : nil;
+    NSMutableArray *srch = [NSMutableArray array];
+    for (NSArray *s in sb_searches()) {
+        TPSPrefSearchRow *v = [TPSPrefSearchRow new];
+        v.orientation = NSUserInterfaceLayoutOrientationHorizontal; v.spacing = 5; v.alignment = NSLayoutAttributeCenterY;
+        v.box = [NSButton checkboxWithTitle:@"" target:v action:@selector(toggle:)];
+        v.box.controlSize = lb ? lb.controlSize : NSControlSizeRegular;
+        NSImageView *iv = [NSImageView imageViewWithImage:sb_icon(s[2]) ?: [NSImage new]];
+        [iv.widthAnchor constraintEqualToConstant:16].active = YES; [iv.heightAnchor constraintEqualToConstant:16].active = YES;
+        NSTextField *t = [NSTextField labelWithString:s[0]];
+        if ([lt isKindOfClass:NSTextField.class]) { t.font = lt.font; t.textColor = lt.textColor; }
+        [v addArrangedSubview:v.box]; [v addArrangedSubview:iv]; [v addArrangedSubview:t];
+        objc_setAssociatedObject(v, &kPrefOursKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(v, &kPrefURLKey, sb_search_url(s[0]), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [srch addObject:v];
+    }
+    ((NSTextField *)title[@"D"]).stringValue = @"DEVICES"; ((NSTextField *)title[@"P"]).stringValue = @"PLACES";
+    NSMutableArray<NSView *> *want = [NSMutableArray arrayWithObject:title[@"D"]];
+    [want addObjectsFromArray:dev];
+    if (shr.count) { [want addObject:newTitle(@"SHARED")]; [want addObjectsFromArray:shr]; }
+    [want addObject:title[@"P"]]; [want addObjectsFromArray:plc];
+    if (srch.count) { [want addObject:newTitle(@"SEARCH FOR")]; [want addObjectsFromArray:srch]; }
+    for (NSView *v in gone) v.hidden = YES;
+    for (NSUInteger i = 0; i < want.count; i++) { want[i].hidden = NO; [stack insertArrangedSubview:want[i] atIndex:i]; }
+    sb_pref_states(stack);
+}
+@interface TPS_TSidebarPaneController : NSViewController @end
+@implementation TPS_TSidebarPaneController
+- (void)populateWithState:(const struct TSidebarPaneObservableState *)st { ZKOrig(void, st); sb_prefs(self); }
+- (void)updateItemCheckedState {
+    ZKOrig(void);
+    Ivar iv = class_getInstanceVariable(object_getClass(self), "_stackView");
+    NSStackView *stack = iv ? object_getIvar(self, iv) : nil;
+    if ([stack isKindOfClass:NSStackView.class]) sb_pref_states(stack);
+}
+@end
+
 void sidebar_install(void) {
     sb_zones();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ sb_seed_searches(); });
     BOOL v = objc_getClass("TSidebarView") && ZKSwizzle(TPS_TSidebarView, TSidebarView);
+    BOOL prefs = objc_getClass("TSidebarPaneController") && ZKSwizzle(TPS_TSidebarPaneController, TSidebarPaneController);
     BOOL c = objc_getClass("TSidebarItemCell") && ZKSwizzle(TPS_TSidebarItemCell, TSidebarItemCell);
     BOOL i = objc_getClass("TImageView") && ZKSwizzle(TPS_TImageView_sidebar, TImageView);
     BOOL r = ZKSwizzle(TPS_NSTableRowView_sidebar, NSTableRowView);
@@ -2502,8 +2622,8 @@ void sidebar_install(void) {
     for (NSString *n in @[NSWorkspaceDidMountNotification, NSWorkspaceDidUnmountNotification, NSWorkspaceDidRenameVolumeNotification])
         [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:n object:nil queue:nil usingBlock:^(NSNotification *x) { sb_places = nil; sb_devices = nil; }];
     FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
-    if (log) { fprintf(log, "%ld install: sidebar TSidebarView %s TSidebarItemCell %s TImageView %s NSTableRowView %s heights %s rows-added %s\n", (long)time(NULL),
-                       v ? "OK" : "FAILED", c ? "OK" : "FAILED", i ? "OK" : "FAILED", r ? "OK" : "FAILED", h ? "OK" : "FAILED", a ? "OK" : "FAILED"); fclose(log); }
+    if (log) { fprintf(log, "%ld install: sidebar TSidebarView %s TSidebarItemCell %s TImageView %s NSTableRowView %s heights %s rows-added %s settings %s\n", (long)time(NULL),
+                       v ? "OK" : "FAILED", c ? "OK" : "FAILED", i ? "OK" : "FAILED", r ? "OK" : "FAILED", h ? "OK" : "FAILED", a ? "OK" : "FAILED", prefs ? "OK" : "FAILED"); fclose(log); }
 }
 
 #pragma mark - toolbar
@@ -3246,7 +3366,7 @@ void listview_install(void) {
 
 #pragma mark - quicklook
 
-static const CGFloat kTitle = 19;
+static const CGFloat kTitle = 19, kQLBand = 44;
 
 static void ql_log(NSString *s) {
     FILE *f = fopen("/tmp/tenpointsix-debug.log", "a");
@@ -3357,7 +3477,7 @@ static NSButton *ql_button(NSView *bar, SEL action) {
     for (NSView *v in bar.subviews) if ([v isKindOfClass:NSButton.class] && ((NSButton *)v).action == action && ql_is(v, "QLPreviewWindowButton")) return (NSButton *)v;
     return nil;
 }
-static void ql_constraints(NSView *box, NSView *bar, NSView *content, BOOL sl, BOOL doc) {
+static void ql_constraints(NSView *box, NSView *bar, NSView *content, BOOL sl, CGFloat bottom, CGFloat sides) {
     NSMutableDictionary *orig = objc_getAssociatedObject(box, &kOrigKey);
     if (!orig) { orig = [NSMutableDictionary dictionary]; objc_setAssociatedObject(box, &kOrigKey, orig, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     NSMutableArray *cs = [NSMutableArray array];
@@ -3369,7 +3489,7 @@ static void ql_constraints(NSView *box, NSView *bar, NSView *content, BOOL sl, B
         NSLayoutAttribute at = c.firstItem == content ? c.firstAttribute : c.secondItem == content ? c.secondAttribute : NSLayoutAttributeNotAnAttribute;
         BOOL side = at == NSLayoutAttributeLeading || at == NSLayoutAttributeTrailing || at == NSLayoutAttributeLeft || at == NSLayoutAttributeRight;
         CGFloat sl_ = c.firstAttribute == NSLayoutAttributeHeight && c.firstItem == bar ? kTitle
-                    : at == NSLayoutAttributeBottom && doc ? 45 : side && doc ? 1 : 0;
+                    : at == NSLayoutAttributeBottom ? bottom : side ? sides : 0;
         CGFloat want = sl ? sl_ : [orig[k] doubleValue];
         if (c.constant != want) c.constant = want;
     }
@@ -3411,7 +3531,8 @@ static void ql_style(NSView *bg) {
     if (doc && !textHooked) { textHooked = YES; ql_log([NSString stringWithFormat:@"text scroll view %@", ZKSwizzle(TPS_QLTextScrollView, QLTextScrollView) ? @"OK" : @"FAILED"]); }
     if (sl && doc) ql_text(text);
     hud.strip = sl && doc;
-    ql_constraints(box, bar, content, sl, doc);
+    BOOL remote = !doc && ql_find(content, "NSRemoteView");
+    ql_constraints(box, bar, content, sl, doc ? 45 : remote ? kQLBand : 0, doc || remote ? 1 : 0);
     NSButton *close = ql_button(bar, @selector(close)), *full = ql_button(bar, @selector(enterFullscreen:));
     ql_bar(bar, sl);
     NSButton *hit = objc_getAssociatedObject(bg, &kCloseKey);
@@ -3452,10 +3573,31 @@ static void ql_style(NSView *bg) {
     if (!NSEqualRects(grip.frame, want)) grip.frame = want;
     content.wantsLayer = YES;
     content.layer.maskedCorners = content.isFlipped ? kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner : kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
-    content.layer.cornerRadius = sl && !doc ? 5 : 0;
-    content.layer.masksToBounds = sl && !doc;
+    content.layer.cornerRadius = sl && !doc && !remote ? 5 : 0;
+    content.layer.masksToBounds = sl && !doc && !remote;
     [w invalidateShadow];
 }
+
+@interface TPS_QLPreviewView : NSView @end
+@implementation TPS_QLPreviewView
+- (CGSize)optimalSizeFromCurrentSize:(CGSize)cur minSize:(CGSize)mn maxSize:(CGSize)mx defaultSize:(CGSize)df maxArea:(CGFloat)area screen:(NSScreen *)scr {
+    CGSize s = ZKOrig(CGSize, cur, mn, mx, df, area, scr);
+    id b = [self respondsToSelector:@selector(sizingDisplayBundle)] ? ((id (*)(id, SEL))objc_msgSend)(self, @selector(sizingDisplayBundle)) : nil;
+    if (!ql_panel(self.window) || !ql_is(b, "QLRemoteDisplayBundle") || s.width <= 0 || s.height <= 0) return s;
+    SEL cs = NSSelectorFromString(@"currentPreviewItem"), us = NSSelectorFromString(@"previewItemURL");
+    id item = [self.window respondsToSelector:cs] ? ((id (*)(id, SEL))objc_msgSend)(self.window, cs) : nil;
+    NSURL *u = [item respondsToSelector:us] ? ((id (*)(id, SEL))objc_msgSend)(item, us) : nil;
+    CGImageSourceRef src = u.isFileURL ? CGImageSourceCreateWithURL((__bridge CFURLRef)u, NULL) : NULL;
+    NSDictionary *pr = src ? CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL)) : nil;
+    if (src) CFRelease(src);
+    CGFloat iw = [pr[(id)kCGImagePropertyPixelWidth] doubleValue], ih = [pr[(id)kCGImagePropertyPixelHeight] doubleValue];
+    if ([pr[(id)kCGImagePropertyOrientation] intValue] >= 5) { CGFloat t = iw; iw = ih; ih = t; }
+    if (iw > 0 && ih > 0) s = iw / ih > s.width / s.height ? CGSizeMake(s.width, s.width * ih / iw) : CGSizeMake(s.height * iw / ih, s.height);
+    const CGFloat dw = 2 - 10, dh = kTitle + kQLBand - 43;
+    CGFloat k = MIN(1, MIN(mx.width > 0 ? (mx.width - dw) / s.width : 1, mx.height > 0 ? (mx.height - dh) / s.height : 1));
+    return CGSizeMake(round(s.width * k) + dw, round(s.height * k) + dh);
+}
+@end
 
 @interface TPS_QLPreviewBackgroundView : NSVisualEffectView @end
 @implementation TPS_QLPreviewBackgroundView
@@ -3672,10 +3814,11 @@ void quicklook_install(void) {
     BOOL bar = objc_getClass("QLPreviewTitleBarView") && ZKSwizzle(TPS_QLPreviewTitleBarView, QLPreviewTitleBarView)
             && objc_getClass("QLControlsContainerView") && ZKSwizzle(TPS_QLControlsContainerView, QLControlsContainerView)
             && objc_getClass("QLFullscreenControlsPanel") && ZKSwizzle(TPS_QLFullscreenControlsPanel, QLFullscreenControlsPanel);
+    BOOL sizing = objc_getClass("QLPreviewView") && ZKSwizzle(TPS_QLPreviewView, QLPreviewView);
     BOOL bundle = objc_getClass("QLImageAndTextDisplayBundle") && ZKSwizzle(TPS_QLImageAndTextDisplayBundle, QLImageAndTextDisplayBundle)
                && objc_getClass("QLCustomTextLayer") && ZKSwizzle(TPS_QLCustomTextLayer, QLCustomTextLayer);
-    ql_log([NSString stringWithFormat:@"install: QuickLookUI %s, background %@ panel %@ titlebar %@ generic %@ bundle %@", h ? "loaded" : dlerror(), bg ? @"OK" : @"FAILED",
-            panel ? @"OK" : @"FAILED", bar ? @"OK" : @"FAILED", layer ? @"OK" : @"FAILED", bundle ? @"OK" : @"FAILED"]);
+    ql_log([NSString stringWithFormat:@"install: QuickLookUI %s, background %@ panel %@ titlebar %@ generic %@ bundle %@ sizing %@", h ? "loaded" : dlerror(), bg ? @"OK" : @"FAILED",
+            panel ? @"OK" : @"FAILED", bar ? @"OK" : @"FAILED", layer ? @"OK" : @"FAILED", bundle ? @"OK" : @"FAILED", sizing ? @"OK" : @"FAILED"]);
 }
 
 #pragma mark - scopebar
