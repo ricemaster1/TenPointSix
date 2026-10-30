@@ -854,8 +854,7 @@ static BOOL iw_selected_header(NSView *button) { return button.window.firstRespo
 
 static const double kTween = 0.035;
 static char kAnimKey, kLastKey;
-static NSString *iw_triangle(NSButtonCell *c, NSView *v) {
-    BOOL open = c.state == NSControlStateValueOn;
+static NSString *tw_frame(NSView *v, BOOL open) {
     NSNumber *last = objc_getAssociatedObject(v, &kLastKey);
     if (last && last.boolValue != open) {
         objc_setAssociatedObject(v, &kAnimKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -872,6 +871,10 @@ static NSString *iw_triangle(NSButtonCell *c, NSView *v) {
         int k = (int)((CACurrentMediaTime() - start.doubleValue) / kTween);
         if (k < 3) frame = [NSString stringWithFormat:@"tween%d", open ? k + 1 : 3 - k];
     }
+    return frame;
+}
+static NSString *iw_triangle(NSButtonCell *c, NSView *v) {
+    NSString *frame = tw_frame(v, c.state == NSControlStateValueOn);
     BOOL white = iw_selected_header(v);
     NSString *art = [@"disclosure-" stringByAppendingString:frame];
     if (c.isHighlighted) art = [frame hasPrefix:@"tween"] ? [NSString stringWithFormat:@"disclosure-pressed-%@", frame] : [art stringByAppendingString:@"-pressed"];
@@ -2104,8 +2107,9 @@ static BOOL sb_places_shut, sb_search_shut;
 static NSString *const kPlacesShutKey = @"TPSSidebarPlacesClosed", *const kSearchShutKey = @"TPSSidebarSearchForClosed";
 static CGFloat sb_head_h(void) { return kGroupGap + (sb_search_shut ? 1 : 2) * kRow; }
 static BOOL sb_zone(id item, int z) { return [item isKindOfClass:NSNumber.class] && [item intValue] == z; }
+static NSArray<NSString *> *sb_extra_places(void) { return @[@"Recent", @"Recents", @"AirDrop", @"Downloads", @"Movies", @"Music", @"Pictures"]; }
 static void sb_toggle_shut(NSOutlineView *ov, BOOL places);
-@interface TPSSidebarTriangle : NSButton @property (weak) NSButton *finderToggle; @end
+@interface TPSSidebarTriangle : NSButton @end
 @implementation TPSSidebarTriangle
 - (BOOL)isFlipped { return YES; }
 - (BOOL)wantsUpdateLayer { return NO; }
@@ -2114,18 +2118,16 @@ static void sb_toggle_shut(NSOutlineView *ov, BOOL places);
     NSInteger row = ov ? [ov rowForView:self] : -1;
     id item = row >= 0 ? [ov itemAtRow:row] : nil;
     BOOL open = sb_zone(item, 2) ? !sb_places_shut : row >= 0 && [ov isItemExpanded:item];
-    NSString *art = [NSString stringWithFormat:@"sidebar-tri-%@%@", open ? @"open" : @"close", self.isHighlighted ? @"-pressed" : @""];
+    NSString *f = tw_frame(self, open);
+    NSString *art = [NSString stringWithFormat:@"sidebar-tri-%@%@", f, self.isHighlighted && ![f hasPrefix:@"tween"] ? @"-pressed" : @""];
     [[TPSCarousel pixelArt:art] drawInRect:NSMakeRect(0, 0, 13, 13) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES
                                      hints:@{NSImageHintInterpolation: @(NSImageInterpolationNone)}];
 }
 - (void)toggle:(id)sender {
-    NSOutlineView *ov = sb_outline(self); id item = [ov itemAtRow:[ov rowForView:self]], ds = ov.dataSource;
-    NSButton *t = self.finderToggle;
+    NSOutlineView *ov = sb_outline(self); id item = [ov itemAtRow:[ov rowForView:self]];
     if (sb_zone(item, 2)) sb_toggle_shut(ov, YES);
-    else if (item && [ds respondsToSelector:@selector(expandCollapseZone:expand:)])
-        ((void (*)(id, SEL, id, BOOL))objc_msgSend)(ds, @selector(expandCollapseZone:expand:), item, ![ov isItemExpanded:item]);
-    else if (t.action) [NSApp sendAction:t.action to:t.target from:t];
-    else if ([ov isItemExpanded:item]) [ov.animator collapseItem:item]; else [ov.animator expandItem:item];
+    else if (item && [ov isItemExpanded:item]) [ov.animator collapseItem:item];
+    else if (item) [ov.animator expandItem:item];
     self.needsDisplay = YES;
 }
 @end
@@ -2182,7 +2184,7 @@ static void sb_apply_shut(NSOutlineView *ov, BOOL animate) {
         if (!sb_zone([ov parentForItem:it], 2)) continue;
         [ours addIndex:r];
         if (sb_search_icon(sb_item_title(ov, it))) { if (!first && sb_search_shut) [hide addIndex:r]; first = NO; }
-        else if (sb_places_shut) [hide addIndex:r];
+        else if (sb_places_shut || [sb_extra_places() containsObject:sb_item_title(ov, it)]) [hide addIndex:r];
     }
     NSMutableIndexSet *show = [ov.hiddenRowIndexes mutableCopy], *add = [hide mutableCopy];
     [show removeIndexes:hide]; [show removeIndexes:[show indexesPassingTest:^BOOL(NSUInteger i, BOOL *stop) { return ![ours containsIndex:i]; }]];
@@ -2205,7 +2207,8 @@ static void sb_apply_shut(NSOutlineView *ov, BOOL animate) {
     if (hit) sb_toggle_shut(sb_outline(self), NO);
 }
 - (void)drawRect:(NSRect)r {
-    NSString *art = [NSString stringWithFormat:@"sidebar-tri-%@%@", sb_search_shut ? @"close" : @"open", self.pressed ? @"-pressed" : @""];
+    NSString *f = tw_frame(self, !sb_search_shut);
+    NSString *art = [NSString stringWithFormat:@"sidebar-tri-%@%@", f, self.pressed && ![f hasPrefix:@"tween"] ? @"-pressed" : @""];
     [[TPSCarousel pixelArt:art] drawInRect:self.tri fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES
                                      hints:@{NSImageHintInterpolation: @(NSImageInterpolationNone)}];
 }
@@ -2237,7 +2240,6 @@ static void sb_style_row(NSTableRowView *rv) {
             tri.bordered = NO; tri.title = @""; tri.target = tri; tri.action = @selector(toggle:);
             [rv addSubview:tri];
         }
-        tri.finderToggle = toggle;
         NSRect trf = NSMakeRect(6, rv.isFlipped ? off + 5 : H - off - 5 - 13, 13, 13);
         if (!NSEqualRects(tri.frame, trf)) tri.frame = trf;
         tri.needsDisplay = YES;
@@ -2376,6 +2378,35 @@ static void sb_outline_style(NSOutlineView *ov) {
 }
 @end
 
+@interface TPSSidebarSlide : NSView @end
+@implementation TPSSidebarSlide - (BOOL)isFlipped { return YES; } - (NSView *)hitTest:(NSPoint)p { return nil; } @end
+static void sb_slide(NSOutlineView *ov, NSInteger head, BOOL opening, void (^change)(void)) {
+    NSRect (^region)(void) = ^NSRect {
+        NSInteger last = head;
+        while (last + 1 < ov.numberOfRows && sb_search_icon(sb_item_title(ov, [ov itemAtRow:last + 1]))) last++;
+        CGFloat top = NSMinY([ov rectOfRow:head]) + kGroupGap + kRow;
+        return NSMakeRect(0, top, NSWidth(ov.bounds), MAX(0, NSMaxY([ov rectOfRow:last]) - top));
+    };
+    NSRect r = region();
+    if (opening) { change(); [ov layoutSubtreeIfNeeded]; r = region(); }
+    NSBitmapImageRep *rep = NSIsEmptyRect(r) ? nil : [ov bitmapImageRepForCachingDisplayInRect:r];
+    if (rep) [ov cacheDisplayInRect:r toBitmapImageRep:rep];
+    if (!opening) change();
+    if (!rep) return;
+    NSImage *img = [[NSImage alloc] initWithSize:r.size]; [img addRepresentation:rep];
+    TPSSidebarSlide *clip = [[TPSSidebarSlide alloc] initWithFrame:r];
+    clip.wantsLayer = YES; clip.layer.masksToBounds = YES;
+    if (opening) clip.layer.backgroundColor = ov.backgroundColor.CGColor;
+    NSImageView *iv = [NSImageView imageViewWithImage:img];
+    iv.imageScaling = NSImageScaleAxesIndependently;
+    iv.frame = NSMakeRect(0, opening ? -NSHeight(r) : 0, NSWidth(r), NSHeight(r));
+    [clip addSubview:iv];
+    [ov addSubview:clip positioned:NSWindowAbove relativeTo:nil];
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) {
+        c.duration = 0.2;
+        iv.animator.frame = NSMakeRect(0, opening ? 0 : -NSHeight(r), NSWidth(r), NSHeight(r));
+    } completionHandler:^{ [clip removeFromSuperview]; }];
+}
 static void sb_toggle_shut(NSOutlineView *ov, BOOL places) {
     if (!ov) return;
     BOOL *flag = places ? &sb_places_shut : &sb_search_shut;
@@ -2383,6 +2414,10 @@ static void sb_toggle_shut(NSOutlineView *ov, BOOL places) {
     [NSUserDefaults.standardUserDefaults setBool:*flag forKey:places ? kPlacesShutKey : kSearchShutKey];
     NSInteger head = -1;
     for (NSInteger r = 0; r < ov.numberOfRows && head < 0; r++) if (sb_search_header_row(ov, r, YES)) head = r;
+    if (!places && head >= 0) {
+        sb_slide(ov, head, !sb_search_shut, ^{ [ov noteHeightOfRowsWithIndexesChanged:[NSIndexSet indexSetWithIndex:head]]; sb_apply_shut(ov, NO); sb_outline_style(ov); });
+        return;
+    }
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) {
         if (head >= 0) [ov noteHeightOfRowsWithIndexesChanged:[NSIndexSet indexSetWithIndex:head]];
         sb_apply_shut(ov, YES);
@@ -2494,6 +2529,37 @@ static void sb_seed_searches(void) {
     if (before && added == missing) [@"" writeToURL:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
+static void sb_show_startup_disk(void) {
+    NSURL *marker = [sb_search_dir() URLByAppendingPathComponent:@".startupdisk-shown"];
+    if ([NSFileManager.defaultManager fileExistsAtPath:marker.path]) return;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    LSSharedFileListRef list = LSSharedFileListCreate(NULL, kLSSharedFileListFavoriteVolumes, NULL);
+    if (!list) return;
+    UInt32 seed;
+    NSArray *items = CFBridgingRelease(LSSharedFileListCopySnapshot(list, &seed));
+    NSMutableString *seen = [NSMutableString string];
+    BOOL found = NO, shown = NO;
+    for (id it in items) {
+        LSSharedFileListItemRef i = (__bridge LSSharedFileListItemRef)it;
+        NSURL *u = CFBridgingRelease(LSSharedFileListItemCopyResolvedURL(i, kLSSharedFileListNoUserInteraction | kLSSharedFileListDoNotMountVolumes, NULL));
+        id hidden = CFBridgingRelease(LSSharedFileListItemCopyProperty(i, kLSSharedFileListItemHidden));
+        [seen appendFormat:@" [%@ %@ hidden %@]", CFBridgingRelease(LSSharedFileListItemCopyDisplayName(i)), u.path, hidden];
+        if (![u.path isEqualToString:@"/"]) continue;
+        found = YES;
+        shown = LSSharedFileListItemSetProperty(i, kLSSharedFileListItemHidden, kCFBooleanFalse) == noErr;
+    }
+    if (!found && items.count) {
+        LSSharedFileListItemRef n = LSSharedFileListInsertItemURL(list, kLSSharedFileListItemLast, NULL, NULL, (__bridge CFURLRef)[NSURL fileURLWithPath:@"/"], NULL, NULL);
+        if (n) { shown = YES; CFRelease(n); }
+    }
+    CFRelease(list);
+#pragma clang diagnostic pop
+    FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
+    if (log) { fprintf(log, "%ld sidebar: startup disk %s %s; volumes%s\n", (long)time(NULL), found ? "listed" : "unlisted", shown ? "shown" : "NOT shown", seen.UTF8String); fclose(log); }
+    if (shown) [@"" writeToURL:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
 struct TSidebarPaneObservableState { bool a, b, c, d, e, f, g, h; };
 static char kPrefOursKey, kPrefURLKey;
 @interface TPSPrefSearchRow : NSStackView @property NSButton *box; @end
@@ -2533,7 +2599,7 @@ static void sb_prefs(id pane) {
         [rows[kind ?: @"?"] addObject:v];
     }
     if (!title[@"P"] || !title[@"D"] || title[@"?"]) return;
-    NSArray *places = @[@"Desktop", @"Applications", @"Documents"], *extra = @[@"Recent", @"Recents", @"AirDrop", @"Downloads", @"Movies", @"Music", @"Pictures"];
+    NSArray *places = @[@"Desktop", @"Applications", @"Documents"], *extra = sb_extra_places();
     NSArray *shared = @[@"Connected servers", @"Bonjour computers"];
     NSMutableArray *dev = [NSMutableArray array], *shr = [NSMutableArray array], *plc = [NSMutableArray array], *gone = [NSMutableArray array];
     for (NSView *v in rows[@"D"]) [[shared containsObject:sb_pref_title(v)] ? shr : dev addObject:v];
@@ -2592,7 +2658,7 @@ static void sb_prefs(id pane) {
 
 void sidebar_install(void) {
     sb_zones();
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ sb_seed_searches(); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ sb_seed_searches(); sb_show_startup_disk(); });
     BOOL v = objc_getClass("TSidebarView") && ZKSwizzle(TPS_TSidebarView, TSidebarView);
     BOOL prefs = objc_getClass("TSidebarPaneController") && ZKSwizzle(TPS_TSidebarPaneController, TSidebarPaneController);
     BOOL c = objc_getClass("TSidebarItemCell") && ZKSwizzle(TPS_TSidebarItemCell, TSidebarItemCell);
@@ -3472,7 +3538,7 @@ static void ql_text(NSScrollView *sv) {
     }
     tv.typingAttributes = @{NSFontAttributeName: f, NSForegroundColorAttributeName: NSColor.blackColor, NSParagraphStyleAttributeName: ps};
 }
-static char kOrigKey, kCloseKey, kFullKey, kGripKey;
+static char kOrigKey, kCloseKey, kFullKey, kGripKey, kSeenKey;
 static NSButton *ql_button(NSView *bar, SEL action) {
     for (NSView *v in bar.subviews) if ([v isKindOfClass:NSButton.class] && ((NSButton *)v).action == action && ql_is(v, "QLPreviewWindowButton")) return (NSButton *)v;
     return nil;
@@ -3502,6 +3568,11 @@ static void ql_bar(NSView *bar, BOOL sl) {
     for (NSView *v in bar.subviews)
         if (!v.hidden && !objc_getAssociatedObject(v, &kOursKey)) { v.hidden = YES; [hid addObject:v]; }
 }
+static BOOL ql_remote(NSView *pv) {
+    SEL sb = NSSelectorFromString(@"sizingDisplayBundle");
+    id b = [pv respondsToSelector:sb] ? ((id (*)(id, SEL))objc_msgSend)(pv, sb) : nil;
+    return ql_is(b, "QLRemoteDisplayBundle") || (pv && ql_find(pv, "NSRemoteView"));
+}
 static void ql_style(NSView *bg) {
     NSWindow *w = bg.window;
     BOOL sl = ql_panel(w);
@@ -3509,8 +3580,15 @@ static void ql_style(NSView *bg) {
     TPSQLHUD *hud = nil;
     NSView *box = nil;
     for (NSView *v in bg.subviews) { if ([v isKindOfClass:TPSQLHUD.class]) hud = (TPSQLHUD *)v; else if (!box) box = v; }
-    NSView *bar = nil, *content = nil;
-    for (NSView *v in box.subviews) { if (ql_is(v, "QLPreviewTitleBarView")) bar = v; else if (!content && ![v isKindOfClass:NSButton.class]) content = v; }
+    NSView *bar = nil, *content = nil, *first = nil;
+    for (NSView *v in box.subviews) {
+        if (ql_is(v, "QLPreviewTitleBarView")) bar = v;
+        else if (![v isKindOfClass:NSButton.class] && !objc_getAssociatedObject(v, &kOursKey) && ![v isKindOfClass:TPSQLGrip.class]) {
+            if (!first) first = v;
+            if (!content && ql_find(v, "QLPreviewView")) content = v;
+        }
+    }
+    if (!content) content = first;
     if (!box || !bar || !content) return;
     objc_setAssociatedObject(bg, &kOrigKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!hud) {
@@ -3531,7 +3609,9 @@ static void ql_style(NSView *bg) {
     if (doc && !textHooked) { textHooked = YES; ql_log([NSString stringWithFormat:@"text scroll view %@", ZKSwizzle(TPS_QLTextScrollView, QLTextScrollView) ? @"OK" : @"FAILED"]); }
     if (sl && doc) ql_text(text);
     hud.strip = sl && doc;
-    BOOL remote = !doc && ql_find(content, "NSRemoteView");
+    BOOL remote = !doc && ql_remote(ql_find(content, "QLPreviewView"));
+    NSString *seen = [NSString stringWithFormat:@"content %s %@ doc %d remote %d sl %d", object_getClassName(content), NSStringFromRect(content.frame), doc, remote, sl];
+    if (![objc_getAssociatedObject(bg, &kSeenKey) isEqual:seen]) { objc_setAssociatedObject(bg, &kSeenKey, seen, OBJC_ASSOCIATION_RETAIN_NONATOMIC); ql_log([@"style: " stringByAppendingString:seen]); }
     ql_constraints(box, bar, content, sl, doc ? 45 : remote ? kQLBand : 0, doc || remote ? 1 : 0);
     NSButton *close = ql_button(bar, @selector(close)), *full = ql_button(bar, @selector(enterFullscreen:));
     ql_bar(bar, sl);
@@ -3580,10 +3660,15 @@ static void ql_style(NSView *bg) {
 
 @interface TPS_QLPreviewView : NSView @end
 @implementation TPS_QLPreviewView
+- (void)layout {
+    ZKOrig(void);
+    if (!ql_panel(self.window)) return;
+    NSView *bg = self.window.contentView.superview.subviews.firstObject;
+    if (ql_is(bg, "QLPreviewBackgroundView")) dispatch_async(dispatch_get_main_queue(), ^{ ql_style(bg); });
+}
 - (CGSize)optimalSizeFromCurrentSize:(CGSize)cur minSize:(CGSize)mn maxSize:(CGSize)mx defaultSize:(CGSize)df maxArea:(CGFloat)area screen:(NSScreen *)scr {
     CGSize s = ZKOrig(CGSize, cur, mn, mx, df, area, scr);
-    id b = [self respondsToSelector:@selector(sizingDisplayBundle)] ? ((id (*)(id, SEL))objc_msgSend)(self, @selector(sizingDisplayBundle)) : nil;
-    if (!ql_panel(self.window) || !ql_is(b, "QLRemoteDisplayBundle") || s.width <= 0 || s.height <= 0) return s;
+    if (!ql_panel(self.window) || !ql_remote(self) || s.width <= 0 || s.height <= 0) return s;
     SEL cs = NSSelectorFromString(@"currentPreviewItem"), us = NSSelectorFromString(@"previewItemURL");
     id item = [self.window respondsToSelector:cs] ? ((id (*)(id, SEL))objc_msgSend)(self.window, cs) : nil;
     NSURL *u = [item respondsToSelector:us] ? ((id (*)(id, SEL))objc_msgSend)(item, us) : nil;
@@ -3644,8 +3729,8 @@ static void ql_style(NSView *bg) {
 - (void)drawRect:(NSRect)r {
     NSRect box = NSMakeRect(floor((NSWidth(self.bounds) - 153) / 2), NSHeight(self.bounds) - 73, 153, 73);
     NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box, 0.5, 0.5) xRadius:8 yRadius:8];
-    [[NSColor colorWithWhite:0 alpha:0.85] setFill]; [p fill];
-    [[NSColor colorWithWhite:54 / 255.0 alpha:1] setStroke]; [p stroke];
+    [[NSColor colorWithWhite:0 alpha:0.59] setFill]; [p fill];
+    [[NSColor colorWithWhite:108 / 255.0 alpha:0.5] setStroke]; [p stroke];
     if (!self.hover) return;
     NSFont *f = [NSFont fontWithName:@"LucidaGrande-Bold" size:14];
     NSDictionary *a = @{NSFontAttributeName: f, NSForegroundColorAttributeName: NSColor.whiteColor};
@@ -3692,7 +3777,7 @@ static void ql_fs_controls(NSView *container) {
 static NSRect ql_fs_panel_frame(NSWindow *w, NSRect f) {
     if (![TPSCarousel pixelArt:@"qlfs-exit"] || ![TPSCarousel pixelArt:@"qlfs-close"]) return f;
     NSScreen *s = w.screen ?: NSScreen.mainScreen;
-    return NSMakeRect(round(NSMidX(s.frame) - 80), NSMinY(s.frame) + 73, 160, 73 + 34);
+    return NSMakeRect(round(NSMidX(s.frame) - 160), NSMinY(s.frame) + 73, 320, 73 + 34);
 }
 @interface TPS_QLFullscreenControlsPanel : NSWindow @end
 @implementation TPS_QLFullscreenControlsPanel
