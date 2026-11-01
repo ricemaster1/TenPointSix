@@ -1003,12 +1003,21 @@ static BOOL iw_name_field(NSView *v) { return iw_is(v, "TEditTextField") && iw_w
 - (BOOL)wantsUpdateLayer { return iw_name_field(self) ? NO : ZKOrig(BOOL); }
 @end
 
+static char kPressedColKey;
 static BOOL iw_privs_header(NSTableHeaderView *h) { return [NSStringFromClass([h.tableView.delegate class]) hasPrefix:@"TPrivs"]; }
 @interface TPS_NSTableHeaderView_info : NSTableHeaderView @end
 @implementation TPS_NSTableHeaderView_info
 - (void)setFrameSize:(NSSize)sz { if (iw_privs_header(self)) sz.height = 17; ZKOrig(void, sz); }
 - (void)setFrame:(NSRect)f { if (iw_privs_header(self)) f.size.height = 17; ZKOrig(void, f); }
 - (double)_defaultHeight { return iw_privs_header(self) ? 17 : ZKOrig(double); }
+- (void)mouseDown:(NSEvent *)e {
+    if (!iw_privs_header(self)) return ZKOrig(void, e);
+    objc_setAssociatedObject(self, &kPressedColKey, @([self columnAtPoint:[self convertPoint:e.locationInWindow fromView:nil]]), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [self display];
+    ZKOrig(void, e);
+    objc_setAssociatedObject(self, &kPressedColKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    self.needsDisplay = YES;
+}
 @end
 @interface TPS_NSTableView_info : NSTableView @end
 @implementation TPS_NSTableView_info
@@ -1022,7 +1031,11 @@ static BOOL iw_privs_header(NSTableHeaderView *h) { return [NSStringFromClass([h
 @implementation TPS_NSTableHeaderCell_info
 - (void)drawWithFrame:(NSRect)f inView:(NSView *)v {
     if (![v isKindOfClass:NSTableHeaderView.class] || !iw_privs_header((NSTableHeaderView *)v)) return ZKOrig(void, f, v);
-    [TPSCarousel drawHeaderCell:NSMakeRect(NSMinX(f), v.isFlipped ? NSMinY(f) : NSMaxY(f) - 17, NSWidth(f), 17) piece:@"clear" arrow:nil];
+    NSTableHeaderView *hv = (NSTableHeaderView *)v;
+    NSNumber *pc = objc_getAssociatedObject(hv, &kPressedColKey);
+    BOOL (^here)(NSNumber *) = ^BOOL(NSNumber *c) { return c && c.integerValue >= 0 && NSMinX([hv headerRectOfColumn:c.integerValue]) == NSMinX(f); };
+    NSString *piece = here(pc) ? @"info-pressed" : @"clear";
+    [TPSCarousel drawHeaderCell:NSMakeRect(NSMinX(f), v.isFlipped ? NSMinY(f) : NSMaxY(f) - 17, NSWidth(f), 17) piece:piece arrow:nil];
     NSFont *font = iw_lucida(11, NO);
     NSDictionary *at = @{NSFontAttributeName: font, NSForegroundColorAttributeName: NSColor.blackColor};
     CGFloat w = ceil([self.stringValue sizeWithAttributes:at].width), base = 12.5;
