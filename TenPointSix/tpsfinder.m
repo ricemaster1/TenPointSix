@@ -1004,6 +1004,12 @@ static BOOL iw_name_field(NSView *v) { return iw_is(v, "TEditTextField") && iw_w
 @end
 
 static char kPressedColKey;
+static BOOL iw_privs_readonly(NSTableView *t) {
+    id ds = t.dataSource; SEL o = NSSelectorFromString(@"posixOwnerID");
+    if (![ds respondsToSelector:o]) return NO;
+    uid_t me = getuid(); int owner = ((int (*)(id, SEL))objc_msgSend)(ds, o);
+    return me != 0 && owner >= 0 && (uid_t)owner != me;
+}
 static BOOL iw_privs_header(NSTableHeaderView *h) { return [NSStringFromClass([h.tableView.delegate class]) hasPrefix:@"TPrivs"]; }
 @interface TPS_NSTableHeaderView_info : NSTableHeaderView @end
 @implementation TPS_NSTableHeaderView_info
@@ -1037,7 +1043,7 @@ static BOOL iw_privs_header(NSTableHeaderView *h) { return [NSStringFromClass([h
     NSString *piece = here(pc) ? @"info-pressed" : @"clear";
     [TPSCarousel drawHeaderCell:NSMakeRect(NSMinX(f), v.isFlipped ? NSMinY(f) : NSMaxY(f) - 17, NSWidth(f), 17) piece:piece arrow:nil];
     NSFont *font = iw_lucida(11, NO);
-    NSDictionary *at = @{NSFontAttributeName: font, NSForegroundColorAttributeName: NSColor.blackColor};
+    NSDictionary *at = @{NSFontAttributeName: font, NSForegroundColorAttributeName: iw_privs_readonly(hv.tableView) ? [NSColor colorWithWhite:0 alpha:0.45] : NSColor.blackColor};
     CGFloat w = ceil([self.stringValue sizeWithAttributes:at].width), base = 12.5;
     NSPoint p = NSMakePoint(round(NSMidX(f) - w / 2), v.isFlipped ? NSMinY(f) + base - font.ascender : NSMaxY(f) - base + font.descender);
     [self.stringValue drawAtPoint:p withAttributes:at];
@@ -1061,10 +1067,12 @@ static BOOL iw_bool(id o, NSString *k) { @try { return [[o valueForKey:k] boolVa
     NSUInteger i = [iw_segments(control) indexOfObjectIdenticalTo:item];
     for (NSView *v in item.subviews) if (iw_is(v, "NSSegmentItemImageView") && v.alphaValue > 0) v.alphaValue = 0;
     BOOL en = iw_bool(item, @"enabled"), hi = iw_bool(item, @"highlighted");
+    NSScrollView *sv = nil; for (NSView *s in control.superview.subviews) if ([s isKindOfClass:NSScrollView.class] && [((NSScrollView *)s).documentView isKindOfClass:NSTableView.class]) sv = (NSScrollView *)s;
+    if (sv && iw_privs_readonly(sv.documentView)) { en = NO; hi = NO; }
     NSString *art = i == 0 ? (en ? @"privs-plus" : @"privs-plus-disabled") : i == 1 ? (en ? @"privs-minus" : @"privs-minus-disabled") : @"privs-gear";
     CGFloat w = i == 2 ? 33 : 18, x = i == 1 ? -1 : i == 2 ? NSWidth(self.bounds) - 33 : 0;
     NSRect a = NSMakeRect(x, floor((NSHeight(self.bounds) - 17) / 2), w, 17);
-    iw_art(art, a, 1);
+    iw_art(art, a, i == 2 && !en ? 0.5 : 1);
     if (hi) { [[NSColor colorWithWhite:0 alpha:0.18] set]; NSRectFillUsingOperation(NSInsetRect(a, 1, 1), NSCompositingOperationSourceAtop); }
 }
 @end
@@ -1584,7 +1592,10 @@ static BOOL iw_is_sl_privs(NSImage *img) {
     for (NSString *a in @[@"privs-user", @"privs-group", @"privs-everyone"]) if (img == iw_sl_image(a, 0)) return YES;
     return NO;
 }
+static BOOL iw_privs_readonly(NSTableView *t);
 static void iw_privs_row(NSTableCellView *cell) {
+    NSView *rv = cell.superview; NSTableView *tv = (NSTableView *)rv.superview;
+    if ([tv isKindOfClass:NSTableView.class]) { CGFloat a = iw_privs_readonly(tv) ? 0.45 : 1; if (rv.alphaValue != a) rv.alphaValue = a; }
     for (NSView *v in cell.subviews) {
         if (![v isKindOfClass:NSImageView.class]) continue;
         NSImageView *iv = (NSImageView *)v;
@@ -2543,8 +2554,6 @@ static void sb_seed_searches(void) {
 }
 
 static void sb_show_startup_disk(void) {
-    NSURL *marker = [sb_search_dir() URLByAppendingPathComponent:@".startupdisk-shown"];
-    if ([NSFileManager.defaultManager fileExistsAtPath:marker.path]) return;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     LSSharedFileListRef list = LSSharedFileListCreate(NULL, kLSSharedFileListFavoriteVolumes, NULL);
@@ -2570,7 +2579,6 @@ static void sb_show_startup_disk(void) {
 #pragma clang diagnostic pop
     FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
     if (log) { fprintf(log, "%ld sidebar: startup disk %s %s; volumes%s\n", (long)time(NULL), found ? "listed" : "unlisted", shown ? "shown" : "NOT shown", seen.UTF8String); fclose(log); }
-    if (shown) [@"" writeToURL:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
 struct TSidebarPaneObservableState { bool a, b, c, d, e, f, g, h; };

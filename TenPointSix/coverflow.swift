@@ -223,7 +223,7 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
     private var reordering = false
     private var layouts: [CoverFlowGeometry.Layout] = []
     private var bg: CAGradientLayer?
-    private var covers: [CALayer] = []
+    private var covers: [CALayer?] = []
     private var nameLayer: CATextLayer?
 
     override init(frame: NSRect) { super.init(frame: frame); setup() }
@@ -262,11 +262,11 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
         let key = { (u: URL?) in u?.standardizedFileURL.path ?? "" }
         var pool: [String: [(CALayer, NSImage?)]] = [:]
         for (i, u) in self.urls.enumerated() where i < covers.count {
-            pool[key(u), default: []].append((covers[i], i < self.images.count ? self.images[i] : nil))
+            if let c = covers[i] { pool[key(u), default: []].append((c, i < self.images.count ? self.images[i] : nil)) }
         }
-        covers = urls.enumerated().map { i, u in
+        covers = urls.enumerated().map { i, u -> CALayer? in
             if let (c, img) = pool[key(u)]?.first, img === images[i] { pool[key(u)]?.removeFirst(); return c }
-            let c = makeCover(images[i], side: CoverFlowGeometry.coverSize); layer?.addSublayer(c); return c
+            return nil
         }
         pool.values.joined().forEach { $0.0.removeFromSuperlayer() }
         self.names = names; self.urls = urls
@@ -280,7 +280,8 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
 
     func setImage(_ img: NSImage, at i: Int) {
         guard i < covers.count, i < images.count else { return }
-        let old = covers[i], c = makeCover(img, side: CoverFlowGeometry.coverSize)
+        guard let old = covers[i] else { reordering = true; images[i] = img; reordering = false; return }
+        let c = makeCover(img, side: CoverFlowGeometry.coverSize)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         c.position = old.position; c.transform = old.transform; c.zPosition = old.zPosition; c.isHidden = old.isHidden
         c.sublayers?.first { $0.name == "fog" }?.opacity = old.sublayers?.first { $0.name == "fog" }?.opacity ?? 0
@@ -291,9 +292,8 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
     }
 
     private func rebuild() {
-        covers.forEach { $0.removeFromSuperlayer() }; covers.removeAll()
-        let base = CoverFlowGeometry.coverSize
-        for img in images { let c = makeCover(img, side: base); covers.append(c); layer?.addSublayer(c) }
+        covers.forEach { $0?.removeFromSuperlayer() }
+        covers = Array(repeating: nil, count: images.count)
         snapNextSelection = true
         DispatchQueue.main.async { [weak self] in self?.snapNextSelection = false }
         if selectedIndex >= images.count { selectedIndex = max(0, images.count - 1) }
@@ -379,8 +379,18 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
         let c = CoverFlowGeometry.cover(forPane: bounds.height)
         let visPerSide = CoverFlowGeometry.visiblePerSide(width: w, cover: c)
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        for (i, cover) in covers.enumerated() where i < layouts.count {
-            cover.isHidden = abs(CGFloat(i) - offset / CoverFlowGeometry.cellMarginWorld) > CGFloat(visPerSide) + 0.5
+        let mid = offset / CoverFlowGeometry.cellMarginWorld
+        for i in covers.indices where covers[i] != nil && abs(CGFloat(i) - mid) > CGFloat(visPerSide) + 12 {
+            covers[i]?.removeFromSuperlayer(); covers[i] = nil
+        }
+        let lo = max(0, Int(floor(mid)) - visPerSide - 2), hi = min(min(covers.count, layouts.count) - 1, Int(ceil(mid)) + visPerSide + 2)
+        for i in stride(from: lo, through: hi, by: 1) {
+            let cover: CALayer
+            if let c = covers[i] { cover = c } else {
+                guard i < images.count else { continue }
+                cover = makeCover(images[i], side: CoverFlowGeometry.coverSize); layer?.addSublayer(cover); covers[i] = cover
+            }
+            cover.isHidden = abs(CGFloat(i) - mid) > CGFloat(visPerSide) + 0.5
             let p = CoverFlowGeometry.placement(layouts[i], offset: offset, viewSize: bounds.size, cover: c)
             cover.position = p.position; cover.transform = p.transform; cover.zPosition = p.zPosition
             let t = min(1, abs(p.position.x - w / 2) / max(1, w / 2))
@@ -530,7 +540,7 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
     private func coverIndex(at e: NSEvent) -> Int {
         let p = convert(e.locationInWindow, from: nil)
         var best = selectedIndex, bestDx = CGFloat.greatestFiniteMagnitude
-        for (i, c) in covers.enumerated() { let dx = abs(c.position.x - p.x); if dx < bestDx { bestDx = dx; best = i } }
+        for (i, c) in covers.enumerated() { guard let c, !c.isHidden else { continue }; let dx = abs(c.position.x - p.x); if dx < bestDx { bestDx = dx; best = i } }
         return best
     }
 
