@@ -16,5 +16,9 @@ codesign -f -s - "$D"
 if otool -L "$D" | tail -n +2 | grep -vqE '/usr/lib/|/System/|libTenPointSix'; then
   echo "non-system dependency: ammonia only exempts the injected dylib itself"; exit 1
 fi
+M="$OUT/libTenPointSixMenuBar.dylib"
+clang -dynamiclib -arch arm64e -mmacosx-version-min=15.0 -fobjc-arc -fmodules "$SRC/tpsmenubar.m" -framework Cocoa \
+  -install_name libTenPointSixMenuBar.dylib -o "$M"
+codesign -f -s - "$M"
 clang -arch arm64e "$HERE/scripts/loadtest.c" -o "$OUT/loadtest"
 echo "built $D"
