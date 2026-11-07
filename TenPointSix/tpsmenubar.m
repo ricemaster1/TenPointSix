@@ -1,5 +1,7 @@
 // TenPointSix menu bar (separate dylib for now): SL's opaque bar. The bar's backing layers live in each app
 // (-[NSMenuBarRepresentation _rootBackingView], schm1dt's route), so no WindowServer injection is needed.
+// REQUIRES a 16:10 display mode (1920x1200 on this MacBook): the bar is then SL's 22 pt below the notch; the notch's
+// ~37-pt strip is not handled.
 #import <Cocoa/Cocoa.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -25,17 +27,17 @@ static CTFontRef mb_ct(CTFontDescriptorRef d, CGFloat size, const CGAffineTransf
 
 static void mb_log(NSString *s) { NSLog(@"tpsmenubar %@", s); }      // the unified log: sandboxed apps can't write /tmp
 
-// SL's bar as SL draws it (VM pixels — SL ships no bar bitmap; CoreUI drew it): 22 rows, white, a fade 251 → 214, the 76
-// line. Drawn 1:1 at the top of Sequoia's taller strip (the notch hangs over it); the rest of the strip is clear.
-static const uint8_t kSLBar[22] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 251, 246, 242, 238, 233, 229, 224, 219, 214, 76};
+// SL's bar as SL draws it (VM pixels — SL ships no bar bitmap; CoreUI drew it): white, a 9-row fade 251 → 214 and the 76
+// line at the bottom, 1:1; a bar taller than SL's 22 pt (24 here) is more white on top
+static const uint8_t kSLFoot[10] = {251, 246, 242, 238, 233, 229, 224, 219, 214, 76};
 static id mb_bar(CGFloat pt, CGFloat scale) {
     static NSMutableDictionary *cache;
     if (!cache) cache = [NSMutableDictionary dictionary];
     NSString *key = [NSString stringWithFormat:@"%g@%g", pt, scale];
     if (cache[key]) return cache[key];
-    int s = (int)MAX(1, round(scale)), h = (int)round(MAX(pt, 22) * s);
-    uint8_t *px = calloc((size_t)h, 4);
-    for (int y = 0; y < 22 * s; y++) { uint8_t v = kSLBar[y / s]; px[y * 4] = px[y * 4 + 1] = px[y * 4 + 2] = v; px[y * 4 + 3] = 255; }
+    int s = (int)MAX(1, round(scale)), h = (int)round(MAX(pt, 10) * s);
+    uint8_t *px = malloc((size_t)h * 4);
+    for (int y = 0; y < h; y++) { int up = (h - 1 - y) / s; uint8_t v = up < 10 ? kSLFoot[9 - up] : 255; px[y * 4] = px[y * 4 + 1] = px[y * 4 + 2] = v; px[y * 4 + 3] = 255; }
     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef c = CGBitmapContextCreate(px, 1, h, 8, 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
     CGImageRef img = CGBitmapContextCreateImage(c);
@@ -43,7 +45,6 @@ static id mb_bar(CGFloat pt, CGFloat scale) {
     cache[key] = (__bridge_transfer id)img;
     return cache[key];
 }
-static CGFloat mb_H(void) { return NSStatusBar.systemStatusBar.thickness ?: 22; }
 static NSImage *mb_art(NSString *name) {
     static NSBundle *b;
     if (!b) b = [NSBundle bundleWithPath:@"/private/var/ammonia/core/tweaks/TenPointSix.bundle"];
@@ -110,21 +111,16 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
             NSSize lu = [me.title sizeWithAttributes:@{NSFontAttributeName: slFont(me == me.menu.itemArray.firstObject)}];
             return NSMakeSize(ceil(lu.width), MAX(sz.height, ceil(lu.height)));
         }, &sizeOrig);
-        // the titles (and the Apple) sit centred in the strip: up into SL's 22-pt bar at its top
-        Class iv = NSClassFromString(@"NSMenuBarItemView");
-        NSRect (^raise)(NSView *, NSRect) = ^NSRect(NSView *me, NSRect f) {
-            CGFloat H = NSHeight(me.superview.bounds), dy = round(H / 2 - 11);
-            if (H <= 22.5 || dy <= 0) return f;
-            f.origin.y += me.superview.isFlipped ? -dy : dy;
-            return f;
-        };
-        static IMP frameOrig, originOrig;
-        BOOL up1 = mb_hook(iv, @selector(setFrame:), "v48@0:8{CGRect={CGPoint=dd}{CGSize=dd}}16", ^(NSView *me, NSRect f) {
-            ((void (*)(id, SEL, NSRect))frameOrig)(me, @selector(setFrame:), raise(me, f));
-        }, &frameOrig);
-        BOOL up2 = mb_hook(iv, @selector(setFrameOrigin:), "v32@0:8{CGPoint=dd}16", ^(NSView *me, NSPoint p) {
-            ((void (*)(id, SEL, NSPoint))originOrig)(me, @selector(setFrameOrigin:), raise(me, NSMakeRect(p.x, p.y, NSWidth(me.frame), NSHeight(me.frame))).origin);
-        }, &originOrig);
+        // the Apple: the bar tints any image it's given, so SL's glyph is drawn here, in the Apple's own item view
+        static IMP drawOrig;
+        BOOL appleDraw = mb_hook(NSClassFromString(@"NSMenuBarItemView"), @selector(drawRect:), "v48@0:8{CGRect={CGPoint=dd}{CGSize=dd}}16", ^(NSView *me, NSRect r) {
+            SEL ia = NSSelectorFromString(@"_isAppleMenu");
+            NSImage *sl = mb_art(@"menubar-apple");
+            if (!sl || ![me respondsToSelector:ia] || !((BOOL (*)(id, SEL))objc_msgSend)(me, ia)) return ((void (*)(id, SEL, NSRect))drawOrig)(me, @selector(drawRect:), r);
+            static BOOL once; if (!once) { once = YES; mb_log([NSString stringWithFormat:@"apple drawn in %@", NSStringFromRect(me.bounds)]); }
+            NSRect b = me.bounds;
+            [sl drawInRect:NSMakeRect(round(NSMidX(b) - 11), round(NSMidY(b) - 11), 22, 22) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
+        }, &drawOrig);
         // SL's Apple (SArtFile), at SL's size
         static IMP imageOrig;
         BOOL apple = mb_hook(NSMenuItem.class, @selector(image), "@16@0:8", ^id(NSMenuItem *me) {
@@ -134,11 +130,11 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
             NSImage *sl = mb_art(@"menubar-apple");
             if (!sl) return img;
             NSImage *out = [sl copy];
-            out.size = NSMakeSize(19, 22);                               // SL's size
+            out.size = NSMakeSize(22, 22);                               // SL's size
             out.template = NO;                                           // SL's grey glossy pixels, not a tinted template
             return out;
         }, &imageOrig);
-        mb_log([NSString stringWithFormat:@"install: bar %d opaque %d titles %d ctfont %d font %d/%d/%d raise %d/%d apple %d untitled %d", root, opaque, titles, font, drawFont, measureFont, sized, up1, up2, apple, untitled]);
+        mb_log([NSString stringWithFormat:@"install: bar %d opaque %d titles %d ctfont %d font %d/%d/%d apple %d/%d untitled %d", root, opaque, titles, font, drawFont, measureFont, sized, apple, appleDraw, untitled]);
         SEL is = NSSelectorFromString(@"_menuBarImpl"), es = NSSelectorFromString(@"forEachRepresentationViewDo:");
         id impl = [NSApp.mainMenu respondsToSelector:is] ? ((id (*)(id, SEL))objc_msgSend)(NSApp.mainMenu, is) : nil;
         if ([impl respondsToSelector:es]) ((void (*)(id, SEL, void (^)(id)))objc_msgSend)(impl, es, ^(id r) { mb_paint(r); });
