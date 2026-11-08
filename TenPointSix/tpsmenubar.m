@@ -51,6 +51,12 @@ static NSImage *mb_art(NSString *name) {
     return [b imageForResource:name];
 }
 
+static char kLitKey;                                                  // set by the bar's own highlight call: the view's isHighlighted stays NO
+static BOOL mb_lit(id v) { return [objc_getAssociatedObject(v, &kLitKey) boolValue]; }
+// SL's selection tab (VM, the open Apple menu): the item view filled, top to bottom, its dark line under it
+static const uint8_t kSLTab[22][3] = {{118,145,248},{100,131,248},{97,129,248},{92,126,247},{88,122,247},{85,119,247},{80,116,247},{77,113,247},
+    {72,110,247},{68,107,247},{64,105,246},{58,101,246},{54,98,246},{50,96,246},{46,93,245},{44,91,245},{40,88,245},{37,86,245},{34,85,245},
+    {36,85,244},{33,84,244},{13,64,216}};
 static BOOL mb_hook(Class cls, SEL sel, const char *types, id block, IMP *orig) {
     Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
     if (!m || strcmp(method_getTypeEncoding(m), types)) { mb_log([NSString stringWithFormat:@"skip %s %s (%s)", class_getName(cls), sel_getName(sel), m ? method_getTypeEncoding(m) : "missing"]); return NO; }
@@ -59,18 +65,49 @@ static BOOL mb_hook(Class cls, SEL sel, const char *types, id block, IMP *orig) 
     return YES;
 }
 
-static void mb_paint(id rep) {
-    NSArray *views = nil;
-    @try { views = [rep valueForKey:@"_backingViews"]; } @catch (__unused NSException *e) { return; }
+// the bar's backing image with SL's tab across [x0, x1) (an open menu's title): the bar is composited from these layers only
+static id mb_bar_tab(NSView *backing, CGFloat x0, CGFloat x1) {
+    CGFloat scale = backing.window.backingScaleFactor ?: NSScreen.mainScreen.backingScaleFactor ?: 1;
+    int s = (int)MAX(1, round(scale)), w = (int)round(NSWidth(backing.bounds) * s), h = (int)round(NSHeight(backing.bounds) * s);
+    if (w < 1 || h < 1) return nil;
+    uint8_t *px = malloc((size_t)w * h * 4);
+    for (int y = 0; y < h; y++) {
+        int up = (h - 1 - y) / s;                                       // points up from the bar's bottom
+        uint8_t g = up < 10 ? kSLFoot[9 - up] : 255;
+        const uint8_t *t = kSLTab[up < 22 ? 21 - up : 0];
+        for (int x = 0; x < w; x++) {
+            uint8_t *p = px + ((size_t)y * w + x) * 4;
+            BOOL in = x >= x0 * s && x < x1 * s;
+            p[0] = in ? t[0] : g; p[1] = in ? t[1] : g; p[2] = in ? t[2] : g; p[3] = 255;
+        }
+    }
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef c = CGBitmapContextCreate(px, w, h, 8, w * 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGImageRef img = CGBitmapContextCreateImage(c);
+    CGContextRelease(c); CGColorSpaceRelease(cs); free(px);
+    return (__bridge_transfer id)img;
+}
+static void mb_paint_views(NSArray *views) {
     for (NSView *v in views) {
         if (![v isKindOfClass:NSView.class] || NSHeight(v.bounds) < 1) continue;
         CGFloat scale = v.window.backingScaleFactor ?: NSScreen.mainScreen.backingScaleFactor ?: 2;
-        id img = mb_bar(NSHeight(v.bounds), scale);
-        if (v.layer.contents == img) continue;
+        NSView *lit = nil;                                        // an open menu's title: its tab stays (this runs constantly)
+        for (NSView *i in v.subviews) if (mb_lit(i)) lit = i;
+        static char kTabKey;
+        NSString *span = lit ? NSStringFromRect(lit.frame) : nil;
+        if (span && [objc_getAssociatedObject(v, &kTabKey) isEqual:span]) continue;
+        objc_setAssociatedObject(v, &kTabKey, span, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        id img = lit ? mb_bar_tab(v, NSMinX(lit.frame), NSMaxX(lit.frame)) : mb_bar(NSHeight(v.bounds), scale);
+        if (!img || v.layer.contents == img) continue;
         v.layer.contents = img;
         v.layer.contentsGravity = kCAGravityResize;          // 1 px wide: stretched across only
         v.layer.contentsScale = scale;
     }
+}
+static void mb_paint(id rep) {
+    NSArray *views = nil;
+    @try { views = [rep valueForKey:@"_backingViews"]; } @catch (__unused NSException *e) { return; }
+    mb_paint_views(views);
 }
 
 __attribute__((constructor)) static void tpsmenubar_load(void) {
@@ -85,7 +122,9 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
         }, &rootOrig);
         Class pres = NSClassFromString(@"NSMenuBarPresentationInstance");
         BOOL opaque = pres && mb_hook(object_getClass(pres), NSSelectorFromString(@"_isMenuBarTransparencyEnabled"), "B16@0:8", ^BOOL(id me) { return NO; }, NULL);
-        BOOL titles = mb_hook(NSClassFromString(@"NSMenuBarItemView"), @selector(appearance), "@16@0:8", ^id(id me) { return [NSAppearance appearanceNamed:NSAppearanceNameAqua]; }, NULL);
+        BOOL titles = mb_hook(NSClassFromString(@"NSMenuBarItemView"), @selector(appearance), "@16@0:8", ^id(id me) {   // white on SL's tab
+            return [NSAppearance appearanceNamed:mb_lit(me) ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+        }, NULL);
         // the Apple menu's title is the Apple character Sequoia draws as its glyph: no title, and the item's image (SL's) shows
         static IMP titleOrig;
         BOOL untitled = mb_hook(NSClassFromString(@"NSMenuBarItemView"), NSSelectorFromString(@"_applicableTitle"), "@16@0:8", ^id(id me) {
@@ -115,12 +154,32 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
         static IMP drawOrig;
         BOOL appleDraw = mb_hook(NSClassFromString(@"NSMenuBarItemView"), @selector(drawRect:), "v48@0:8{CGRect={CGPoint=dd}{CGSize=dd}}16", ^(NSView *me, NSRect r) {
             SEL ia = NSSelectorFromString(@"_isAppleMenu");
-            NSImage *sl = mb_art(@"menubar-apple");
-            if (!sl || ![me respondsToSelector:ia] || !((BOOL (*)(id, SEL))objc_msgSend)(me, ia)) return ((void (*)(id, SEL, NSRect))drawOrig)(me, @selector(drawRect:), r);
+            BOOL isApple = [me respondsToSelector:ia] && ((BOOL (*)(id, SEL))objc_msgSend)(me, ia), lit = mb_lit(me);
+            NSImage *sl = isApple ? mb_art(lit ? @"menubar-apple-selected" : @"menubar-apple") : nil;
+            if (!sl) return ((void (*)(id, SEL, NSRect))drawOrig)(me, @selector(drawRect:), r);
             static BOOL once; if (!once) { once = YES; mb_log([NSString stringWithFormat:@"apple drawn in %@", NSStringFromRect(me.bounds)]); }
             NSRect b = me.bounds;
             [sl drawInRect:NSMakeRect(round(NSMidX(b) - 11), round(NSMidY(b) - 11), 22, 22) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
         }, &drawOrig);
+        // a menu opening or closing: Sequoia's pill (the selection rect's effect view) out, the item redrawn with SL's tab
+        static IMP hiOrig;
+        BOOL hi = mb_hook(NSClassFromString(@"NSMenuBarImpl"), NSSelectorFromString(@"_setHighlighted:menuItemView:"), "v28@0:8B16@20", ^(id me, BOOL on, NSView *item) {
+            ((void (*)(id, SEL, BOOL, id))hiOrig)(me, NSSelectorFromString(@"_setHighlighted:menuItemView:"), on, item);
+            SEL ms = NSSelectorFromString(@"selectionMaterialView");
+            id rect = [me respondsToSelector:ms] ? ((id (*)(id, SEL))objc_msgSend)(me, ms) : nil;
+            Ivar bv = rect ? class_getInstanceVariable(object_getClass(rect), "_backingView") : NULL;
+            NSView *pill = bv ? object_getIvar(rect, bv) : nil;
+            if ([pill isKindOfClass:NSView.class] && pill.alphaValue > 0) pill.alphaValue = 0;
+            if ([item isKindOfClass:NSView.class]) {
+                objc_setAssociatedObject(item, &kLitKey, @(on), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                NSView *backing = item.superview;
+                for (NSView *i in backing.subviews) if (i != item && mb_lit(i)) objc_setAssociatedObject(i, &kLitKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                mb_paint_views(@[backing]);
+                SEL ua = NSSelectorFromString(@"_updateAttributesFromItemIncludingFont:includingColor:");   // its title white on the tab
+                if ([item respondsToSelector:ua]) ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(item, ua, NO, YES);
+                item.needsDisplay = YES;
+            }
+        }, &hiOrig);
         // SL's Apple (SArtFile), at SL's size
         static IMP imageOrig;
         BOOL apple = mb_hook(NSMenuItem.class, @selector(image), "@16@0:8", ^id(NSMenuItem *me) {
@@ -134,7 +193,7 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
             out.template = NO;                                           // SL's grey glossy pixels, not a tinted template
             return out;
         }, &imageOrig);
-        mb_log([NSString stringWithFormat:@"install: bar %d opaque %d titles %d ctfont %d font %d/%d/%d apple %d/%d untitled %d", root, opaque, titles, font, drawFont, measureFont, sized, apple, appleDraw, untitled]);
+        mb_log([NSString stringWithFormat:@"install: bar %d opaque %d titles %d ctfont %d font %d/%d/%d apple %d/%d untitled %d highlight %d", root, opaque, titles, font, drawFont, measureFont, sized, apple, appleDraw, untitled, hi]);
         SEL is = NSSelectorFromString(@"_menuBarImpl"), es = NSSelectorFromString(@"forEachRepresentationViewDo:");
         id impl = [NSApp.mainMenu respondsToSelector:is] ? ((id (*)(id, SEL))objc_msgSend)(NSApp.mainMenu, is) : nil;
         if ([impl respondsToSelector:es]) ((void (*)(id, SEL, void (^)(id)))objc_msgSend)(impl, es, ^(id r) { mb_paint(r); });
