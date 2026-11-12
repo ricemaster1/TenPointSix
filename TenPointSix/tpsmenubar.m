@@ -69,24 +69,18 @@ static id mb_tab_column(CGFloat pt, CGFloat scale) {
     CGContextRelease(c); CGColorSpaceRelease(cs); free(px);
     return (__bridge_transfer id)img;
 }
-static void mb_layer_style(CALayer *L, CGFloat scale) {          // the selection's own layer → SL's square blue tab
-    [CATransaction begin]; [CATransaction setDisableActions:YES];
-    L.cornerRadius = 0; L.masksToBounds = YES; L.filters = nil; L.backgroundFilters = nil;
-    CALayer *tab = nil;
-    for (CALayer *sub in L.sublayers) if ([sub.name isEqualToString:@"tps-tab"]) tab = sub;
-    if (!tab) { tab = [CALayer layer]; tab.name = @"tps-tab"; tab.contentsGravity = kCAGravityResize; [L addSublayer:tab]; }
-    tab.frame = L.bounds; tab.zPosition = 1000; tab.contentsScale = scale;
-    tab.contents = mb_tab_column(L.bounds.size.height, scale);
-    [CATransaction commit];
-}
-static CALayer *mb_find_sel_layer(CALayer *root, CGRect near, NSMutableString *seen, int d) {
-    for (CALayer *l in root.sublayers) {
-        CGRect f = [l convertRect:l.bounds toLayer:nil];
-        if (seen && d < 4) [seen appendFormat:@" | %*s%s %@%@", d, "", object_getClassName(l), NSStringFromRect(NSRectFromCGRect(f)), l.delegate ? [NSString stringWithFormat:@" d=%s", object_getClassName(l.delegate)] : @""];
-        if (!l.delegate && fabs(CGRectGetMidX(f) - CGRectGetMidX(near)) < 2 && CGRectGetWidth(f) > 8 && ![l.name isEqualToString:@"tps-tab"]) return l;
-        CALayer *x = mb_find_sel_layer(l, near, seen, d + 1); if (x) return x;
-    }
-    return nil;
+// Sequoia's selection pill, made by -[NSCocoaMenuImpl _newSelectionRect] (an effect view): squared, SL's tab gradient over it
+static void mb_pill(NSView *pill) {
+    pill.wantsLayer = YES;
+    CALayer *L = pill.layer;
+    L.cornerRadius = 0; L.masksToBounds = YES;
+    if ([pill isKindOfClass:NSVisualEffectView.class]) ((NSVisualEffectView *)pill).maskImage = nil;
+    CALayer *tab = [CALayer layer];
+    tab.name = @"tps-tab"; tab.contentsGravity = kCAGravityResize; tab.zPosition = 1000;
+    tab.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+    tab.frame = L.bounds; tab.contentsScale = 2;
+    tab.contents = mb_tab_column(22, 2);                              // SL's 22 rows, stretched to the pill's height
+    [L addSublayer:tab];
 }
 static BOOL mb_hook(Class cls, SEL sel, const char *types, id block, IMP *orig) {
     Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
@@ -107,6 +101,15 @@ static void mb_paint_views(NSArray *views) {
         v.layer.contentsScale = scale;
     }
 }
+// the replicant backing view (over Sequoia's selection pill): clear, so the pill — restyled as SL's tab — shows
+static void mb_clear(NSView *v) {
+    if (![v isKindOfClass:NSView.class]) return;
+    static id clear;
+    if (!clear) { uint8_t z[4] = {0}; CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef c = CGBitmapContextCreate(z, 1, 1, 8, 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+        clear = (__bridge_transfer id)CGBitmapContextCreateImage(c); CGContextRelease(c); CGColorSpaceRelease(cs); }
+    if (v.layer.contents != clear) v.layer.contents = clear;
+}
 static void mb_paint(id rep) {
     NSArray *views = nil;
     @try { views = [rep valueForKey:@"_backingViews"]; } @catch (__unused NSException *e) { return; }
@@ -118,14 +121,7 @@ static void mb_paint(id rep) {
         mb_log(d);
     }
     if (views.count) mb_paint_views(@[views.firstObject]);
-    for (NSUInteger i = 1; i < views.count; i++) {                       // the others are clear: Sequoia's selection (between them) shows
-        NSView *v = views[i];
-        static id clear;
-        if (!clear) { uint8_t z[4] = {0}; CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-            CGContextRef c = CGBitmapContextCreate(z, 1, 1, 8, 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
-            clear = (__bridge_transfer id)CGBitmapContextCreateImage(c); CGContextRelease(c); CGColorSpaceRelease(cs); }
-        if ([v isKindOfClass:NSView.class] && v.layer.contents != clear) v.layer.contents = clear;
-    }
+    for (NSUInteger i = 1; i < views.count; i++) mb_clear(views[i]);
 }
 
 __attribute__((constructor)) static void tpsmenubar_load(void) {
@@ -175,8 +171,7 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
             BOOL isApple = [me respondsToSelector:ia] && ((BOOL (*)(id, SEL))objc_msgSend)(me, ia), lit = mb_lit(me);
             NSImage *sl = isApple ? mb_art(lit ? @"menubar-apple-selected" : @"menubar-apple") : nil;
             if (!sl) {
-                if (lit) [[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua] performAsCurrentDrawingAppearance:^{ ((void (*)(id, SEL, NSRect))drawOrig)(me, @selector(drawRect:), r); }];
-                else ((void (*)(id, SEL, NSRect))drawOrig)(me, @selector(drawRect:), r);
+                ((void (*)(id, SEL, NSRect))drawOrig)(me, @selector(drawRect:), r);
                 return;
             }
             static BOOL once; if (!once) { once = YES; mb_log([NSString stringWithFormat:@"apple drawn in %@", NSStringFromRect(me.bounds)]); }
@@ -191,17 +186,6 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
             id rect = [me respondsToSelector:ms] ? ((id (*)(id, SEL))objc_msgSend)(me, ms) : nil;
             Ivar bv = rect ? class_getInstanceVariable(object_getClass(rect), "_backingView") : NULL;
             NSView *pill = bv ? object_getIvar(rect, bv) : nil;
-            if (on && [item isKindOfClass:NSView.class]) {             // the pill: under the clear second backing view, at the title
-                dispatch_async(dispatch_get_main_queue(), ^{               // laid out after this call
-                    CALayer *top = item.superview.layer.superlayer;
-                    while (top.superlayer) top = top.superlayer;
-                    CGRect nearL = [item.layer convertRect:item.layer.bounds toLayer:nil];
-                    static int n; NSMutableString *seen = n < 2 ? [NSMutableString string] : nil;
-                    CALayer *sel = mb_find_sel_layer(top, nearL, seen, 0);
-                    if (n++ < 2) mb_log([NSString stringWithFormat:@"sel layer %s %@ for %@ tree%@", object_getClassName(sel), sel ? NSStringFromRect(NSRectFromCGRect(sel.frame)) : @"-", NSStringFromRect(NSRectFromCGRect(nearL)), seen]);
-                    if (sel) mb_layer_style(sel, item.window.backingScaleFactor ?: 1);
-                });
-            }
             if ([item isKindOfClass:NSView.class]) {
                 objc_setAssociatedObject(item, &kLitKey, @(on), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 for (NSView *i in item.superview.subviews) if (i != item && mb_lit(i)) objc_setAssociatedObject(i, &kLitKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -210,6 +194,16 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
                 item.needsDisplay = YES;
             }
         }, &hiOrig);
+        static IMP selOrig;
+        BOOL pillHook = mb_hook(NSClassFromString(@"NSCocoaMenuImpl"), NSSelectorFromString(@"_newSelectionRect"), "@16@0:8", ^id(id me) {
+            id rect = ((id (*)(id, SEL))selOrig)(me, NSSelectorFromString(@"_newSelectionRect"));
+            Class bar = NSClassFromString(@"NSMenuBarImpl");
+            Ivar bv = rect ? class_getInstanceVariable(object_getClass(rect), "_backingView") : NULL;
+            NSView *pill = bv ? object_getIvar(rect, bv) : nil;
+            static int n; if (n++ < 3) mb_log([NSString stringWithFormat:@"new selection rect for %s: pill %s %@", object_getClassName(me), object_getClassName(pill), pill ? NSStringFromRect(pill.frame) : @"-"]);
+            if (bar && [me isKindOfClass:bar] && [pill isKindOfClass:NSView.class]) mb_pill(pill);
+            return rect;
+        }, &selOrig);
         // SL's Apple (SArtFile), at SL's size
         static IMP imageOrig;
         BOOL apple = mb_hook(NSMenuItem.class, @selector(image), "@16@0:8", ^id(NSMenuItem *me) {
@@ -223,10 +217,18 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
             out.template = NO;                                           // SL's grey glossy pixels, not a tinted template
             return out;
         }, &imageOrig);
-        mb_log([NSString stringWithFormat:@"install: bar %d opaque %d titles %d ctfont %d font %d/%d/%d apple %d/%d untitled %d highlight %d", root, opaque, titles, font, drawFont, measureFont, sized, apple, appleDraw, untitled, hi]);
+        mb_log([NSString stringWithFormat:@"install: bar %d opaque %d titles %d ctfont %d font %d/%d/%d apple %d/%d untitled %d highlight %d pill %d", root, opaque, titles, font, drawFont, measureFont, sized, apple, appleDraw, untitled, hi, pillHook]);
         SEL is = NSSelectorFromString(@"_menuBarImpl"), es = NSSelectorFromString(@"forEachRepresentationViewDo:");
         id impl = [NSApp.mainMenu respondsToSelector:is] ? ((id (*)(id, SEL))objc_msgSend)(NSApp.mainMenu, is) : nil;
-        if ([impl respondsToSelector:es]) ((void (*)(id, SEL, void (^)(id)))objc_msgSend)(impl, es, ^(id r) { mb_paint(r); });
+        void (^repaint)(NSString *) = ^(NSString *why) {
+            __block int reps = 0;
+            id im = [NSApp.mainMenu respondsToSelector:is] ? ((id (*)(id, SEL))objc_msgSend)(NSApp.mainMenu, is) : nil;   // the impl can be replaced
+            if ([im respondsToSelector:es]) ((void (*)(id, SEL, void (^)(id)))objc_msgSend)(im, es, ^(id r) { reps++; mb_paint(r); });
+            static int logged; if (logged++ < 12) mb_log([NSString stringWithFormat:@"repaint (%@): %d bar(s)", why, reps]);
+        };
+        repaint(@"load");                                             // a relaunched app's bar: painted before the first click
+        for (int k = 0; k < 8; k++) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((k + 1) * 0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ repaint([NSString stringWithFormat:@"%.1fs", (k + 1) * 0.5]); });
+        [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { repaint(@"active"); }];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{   // one-shot: what the bar holds
             if ([impl respondsToSelector:es]) ((void (*)(id, SEL, void (^)(id)))objc_msgSend)(impl, es, ^(id r) {
                 NSArray *views = nil; @try { views = [r valueForKey:@"_backingViews"]; } @catch (__unused NSException *e) {}
