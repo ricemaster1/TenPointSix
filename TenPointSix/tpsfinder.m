@@ -809,19 +809,26 @@ static NSRect cv_preview_corner(NSScrollView *s) {
 - (void)setEmphasized:(BOOL)e { ZKOrig(void, e); cv_style_row(self); }
 @end
 
+// a cell's badges (Finder's cloud status / download buttons on File Provider items) sit right of the name: room kept for them
+static CGFloat tps_badge_room(NSView *cell, NSView *title, CGFloat x) {
+    CGFloat room = 0, W = NSWidth(cell.bounds);
+    for (NSView *v in cell.subviews)
+        if (v != title && !v.hidden && v.alphaValue > 0 && NSWidth(v.frame) > 0 && NSMinX(v.frame) > x + 20) room = MAX(room, W - NSMinX(v.frame) + 2);
+    return room;
+}
 @interface TPS_TColumnCellView : NSTableCellView @end
 @implementation TPS_TColumnCellView
 - (void)layout {
     ZKOrig(void);
     BOOL flip = self.isFlipped;
     CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
-    for (NSView *v in self.subviews) {
-        if ([v isKindOfClass:NSImageView.class]) v.frame = NSMakeRect(0, flip ? 0 : h - 16, 16, 16);
-        else if ([v isKindOfClass:NSTextField.class]) {
-            NSTextField *t = (NSTextField *)v;
-            if (t.font != cv_font()) t.font = cv_font();
-            t.frame = NSMakeRect(21, flip ? 1 : h - 1 - 16, MAX(0, w - 21), 16);
-        }
+    NSView *icon = self.imageView ?: nil;
+    for (NSView *v in self.subviews) if (!icon && [v isKindOfClass:NSImageView.class] && NSMinX(v.frame) < 20) icon = v;   // the file's icon only
+    if (icon) icon.frame = NSMakeRect(0, flip ? 0 : h - 16, 16, 16);
+    for (NSView *v in self.subviews) if ([v isKindOfClass:NSTextField.class]) {
+        NSTextField *t = (NSTextField *)v;
+        if (t.font != cv_font()) t.font = cv_font();
+        t.frame = NSMakeRect(21, flip ? 1 : h - 1 - 16, MAX(0, w - 21 - tps_badge_room(self, t, 21)), 16);
     }
 }
 @end
@@ -3325,6 +3332,22 @@ static void tl_pill(NSView *bar) {
 - (NSToolbarItemGroupControlRepresentation)controlRepresentation { return NSToolbarItemGroupControlRepresentationExpanded; }
 @end
 
+// SL keeps the view buttons and sends what doesn't fit to the » menu (Search, Action): never a picker or a magnifier button
+@interface TPS_NSSearchToolbarItem : NSToolbarItem @end
+@implementation TPS_NSSearchToolbarItem
+- (BOOL)allowsButtonRepresentation { return tl_is(self.toolbar, "TToolbar") ? NO : ZKOrig(BOOL); }
+@end
+@interface TPS_NSToolbarItemViewer : NSView @end
+@implementation TPS_NSToolbarItemViewer
+- (NSSize)compressedMinSize {
+    NSSize s = ZKOrig(NSSize);
+    NSToolbarItem *it = [self valueForKey:@"item"];
+    if ([it isKindOfClass:NSToolbarItemGroup.class] && ((NSToolbarItemGroup *)it).subitems.count == 4 && tl_toolbar_view(self))
+        s.width = MAX(s.width, 28 + 27 + 27 + 29 + 2);
+    return s;
+}
+@end
+
 void toolbar_install(void) {
     BOOL c = objc_getClass("TToolbarController") && ZKSwizzle(TPS_TToolbarController, TToolbarController);
     BOOL p = objc_getClass("NSTitlebarView") && ZKSwizzle(TPS_NSTitlebarView_toolbar, NSTitlebarView);
@@ -3334,7 +3357,8 @@ void toolbar_install(void) {
         && (!objc_getClass("SGTSearchFieldCell") || ZKSwizzle(TPS_SGTSearchFieldCell, SGTSearchFieldCell));
     BOOL mw = objc_getClass("TBrowserWindow") && ZKSwizzle(TPS_TBrowserWindow_min, TBrowserWindow);
     BOOL sv = objc_getClass("TSidebarSplitViewItem") && ZKSwizzle(TPS_TSidebarSplitViewItem, TSidebarSplitViewItem);
-    BOOL ig = ZKSwizzle(TPS_NSToolbarItemGroup, NSToolbarItemGroup);
+    BOOL ig = ZKSwizzle(TPS_NSToolbarItemGroup, NSToolbarItemGroup) && ZKSwizzle(TPS_NSSearchToolbarItem, NSSearchToolbarItem)
+        && (!objc_getClass("NSToolbarItemViewer") || ZKSwizzle(TPS_NSToolbarItemViewer, NSToolbarItemViewer));
     tl_log([NSString stringWithFormat:@"install: toolbar TToolbarController %@ NSTitlebarView(pill) %@ segments %@ toolbar-row %@ search %@ min-size %@ sidebar-stays %@ groups-expanded %@",
             c ? @"OK" : @"FAILED", p ? @"OK" : @"FAILED", g ? @"OK" : @"FAILED", v ? @"OK" : @"FAILED", sf ? @"OK" : @"FAILED", mw ? @"OK" : @"FAILED", sv ? @"OK" : @"FAILED", ig ? @"OK" : @"FAILED"]);
 }
@@ -3575,7 +3599,8 @@ static NSTextField *lv_title(NSView *cell) { id t = lv_kv(cell, @"titleTextField
         NSRect r = NSMakeRect(NSMinX(icon.frame), self.isFlipped ? 2 : NSHeight(self.bounds) - 2 - 16, 16, 16);
         if (!NSEqualRects(icon.frame, r)) icon.frame = r;
     }
-    lv_place(lv_title(self), self, kRowCaps, kNameX, 2);
+    NSTextField *t = lv_title(self);
+    lv_place(t, self, kRowCaps, kNameX, MAX(2, tps_badge_room(self, t, kNameX)));
 }
 @end
 
