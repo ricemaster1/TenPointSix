@@ -2042,7 +2042,8 @@ static NSShadow *sb_shadow(CGFloat white, CGFloat alpha) {
 static void sb_text(NSTextField *t, NSString *font, NSColor *color, NSShadow *shadow) {
     if (!t) return;
     if (![t.font.fontName isEqualToString:font]) t.font = [NSFont fontWithName:font size:11];
-    if (![t.textColor isEqual:color]) t.textColor = color;
+    NSColor *drawn = t.attributedStringValue.length ? [t.attributedStringValue attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL] : nil;
+    if (![t.textColor isEqual:color] || (drawn && ![drawn isEqual:color])) { t.textColor = color; if (drawn) t.stringValue = t.stringValue; }
     if (!(t.shadow == shadow || [t.shadow.shadowColor isEqual:shadow.shadowColor])) t.shadow = shadow;
 }
 
@@ -2362,7 +2363,10 @@ static void sb_cell_geometry(NSTableCellView *cell) {
 }
 @interface TPS_TSidebarItemCell : NSTableCellView @end
 @implementation TPS_TSidebarItemCell
-- (void)updateNameAndIcon { ZKOrig(void); sb_apply_icon(self); }
+- (void)updateNameAndIcon {
+    ZKOrig(void); sb_apply_icon(self);
+    if ([self.superview isKindOfClass:NSTableRowView.class] && sb_is(self.superview.superview, "TSidebarView")) sb_style_row((NSTableRowView *)self.superview);
+}
 - (void)layout { ZKOrig(void); sb_cell_geometry(self); }
 - (void)viewDidMoveToWindow { ZKOrig(void); sb_cell_geometry(self); }
 - (void)viewWillDraw { ZKOrig(void); sb_cell_geometry(self); }
@@ -2981,6 +2985,47 @@ static NSSearchField *tl_search_in(NSView *v) {
 }
 
 static const CGFloat kSLMinW = 328, kSLMinH = 384;
+@interface TPSToolbarChevron : NSButton
+@property (weak) TPSToolbarArtButton *gear;
+@property BOOL gearOut, searchOut;
+@end
+@implementation TPSToolbarChevron
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)r { tl_glyph(@"chevron", self.bounds, self.isHighlighted ? @"on" : @"normal", YES); }
+- (void)mouseDown:(NSEvent *)e {
+    NSMenu *m = [[NSMenu alloc] init];
+    if (self.gearOut && self.gear.popup.menu) {
+        NSMenuItem *a = [m addItemWithTitle:@"Action" action:nil keyEquivalent:@""];
+        NSMenu *sub = [self.gear.popup.menu copy];
+        if (sub.numberOfItems && [sub itemAtIndex:0].title.length == 0) [sub removeItemAtIndex:0];
+        a.submenu = sub;
+    }
+    if (self.searchOut) [m addItemWithTitle:@"Search" action:NSSelectorFromString(@"cmdFindFile:") keyEquivalent:@""];
+    [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMaxX(self.bounds) + 2, NSMaxY(self.bounds) - 6) inView:self];
+}
+@end
+static const CGFloat kSearchMinW = 120;
+static void tl_overflow(NSView *tv, NSView *gear, NSView *search, NSSearchField *f, CGFloat afterEye, CGFloat afterGear) {
+    CGFloat W = NSWidth(tv.bounds), cw = 14;
+    BOOL searchOut = f && afterGear + 8 > W - 4 - kSearchMinW;
+    BOOL gearOut = gear && searchOut && afterGear + 2 + cw > W - 4;
+    if (search && search.hidden != searchOut) search.hidden = searchOut;
+    if (gear && gear.hidden != gearOut) gear.hidden = gearOut;
+    TPSToolbarChevron *ch = nil;
+    for (NSView *v in tv.subviews) if ([v isKindOfClass:TPSToolbarChevron.class]) ch = (TPSToolbarChevron *)v;
+    if (!ch && (searchOut || gearOut)) {
+        ch = [[TPSToolbarChevron alloc] initWithFrame:NSZeroRect];
+        ch.bordered = NO; ch.title = @"";
+        [tv addSubview:ch];
+    }
+    ch.hidden = !(searchOut || gearOut);
+    ch.searchOut = searchOut; ch.gearOut = gearOut;
+    for (NSView *v in gear.subviews) if ([v isKindOfClass:TPSToolbarArtButton.class]) ch.gear = (TPSToolbarArtButton *)v;
+    CGFloat x = (gearOut ? afterEye : afterGear) - 8 + 2;
+    NSRect r = NSMakeRect(x, tv.isFlipped ? 7 : NSHeight(tv.bounds) - 7 - 12, cw, 12);
+    if (ch && !NSEqualRects(ch.frame, r)) ch.frame = r;
+}
+
 @interface TPS_NSToolbarView_tl : NSView @end
 @implementation TPS_NSToolbarView_tl
 - (void)layout {
@@ -2991,7 +3036,8 @@ static const CGFloat kSLMinW = 328, kSLMinH = 384;
     NSAppearance *aqua = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
     if (![self.appearance.name isEqualToString:aqua.name]) self.appearance = aqua;
     NSArray *viewers = [self.subviews sortedArrayUsingComparator:^NSComparisonResult(NSView *a, NSView *b) { return [@(NSMinX(a.frame)) compare:@(NSMinX(b.frame))]; }];
-    NSView *back = nil, *search = nil;
+    NSView *back = nil, *search = nil, *gear = nil;
+    CGFloat afterEye = 0, afterGear = 0;
     for (NSView *viewer in viewers) {
         NSView *c = viewer.subviews.firstObject;
         if ([c isMemberOfClass:NSSegmentedControl.class] && ((NSSegmentedControl *)c).segmentCount == 2) { back = viewer; tl_seg_widths((NSSegmentedControl *)c, @[@26, @27]); }
@@ -3010,6 +3056,9 @@ static const CGFloat kSLMinW = 328, kSLMinH = 384;
         CGFloat top = 2 - floor((NSHeight(c.frame) - 23) / 2);
         if (bc) { tl_move(self, viewer, c, x, top); x += tl_extent(self, c) + 8; }
         else tl_move(self, viewer, c, NSMinX([c convertRect:c.bounds toView:self]), top);
+        if ([c isKindOfClass:TPSToolbarArtButton.class]) {
+            if ([((TPSToolbarArtButton *)c).art isEqualToString:@"gear"]) { gear = viewer; afterGear = x; } else afterEye = x;
+        }
     }
     NSSearchField *f = tl_search_in(search);
     NSView *item = f.superview;
@@ -3019,6 +3068,7 @@ static const CGFloat kSLMinW = 328, kSLMinH = 384;
         objc_setAssociatedObject(item, &kSearchWidthKey, c, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (f) tl_move(self, search, f, NSWidth(self.bounds) - 4 - NSWidth(f.frame), 1);
+    if (bc) tl_overflow(self, gear, search, f, afterEye, afterGear ?: afterEye);
 }
 @end
 
@@ -3075,6 +3125,11 @@ static void tl_style_item(NSToolbarItem *it) {
     NSToolbar *tb = n.object;
     if (![tb isKindOfClass:NSToolbar.class] || !tl_is(tb, "TToolbar")) return;
     tl_style_item(it);
+    if ([it isKindOfClass:NSToolbarItemGroup.class]) ((NSToolbarItemGroup *)it).controlRepresentation = NSToolbarItemGroupControlRepresentationExpanded;
+    if ([it respondsToSelector:@selector(setAllowsButtonRepresentation:)]) ((void (*)(id, SEL, BOOL))objc_msgSend)(it, @selector(setAllowsButtonRepresentation:), NO);
+    it.visibilityPriority = tl_is(it, "TSearchToolbarItem") ? NSToolbarItemVisibilityPriorityLow - 1 : tl_is(it, "TActionToolbarItem") ? NSToolbarItemVisibilityPriorityLow
+        : tl_is(it, "TViewSwitcherToolbarItemGroup") || tl_is(it, "TQuickLookToolbarItem") || tl_is(it, "TBackForwardToolbarItem") ? NSToolbarItemVisibilityPriorityUser : it.visibilityPriority;
+    tl_log([NSString stringWithFormat:@"toolbar item %s %@ priority %ld size %@", object_getClassName(it), it.itemIdentifier, (long)it.visibilityPriority, NSStringFromSize(it.view.fittingSize)]);
     if (tl_is(it, "TArrangementToolbarItem")) {
         __weak id c = self; __weak NSToolbar *wt = tb;
         dispatch_async(dispatch_get_main_queue(), ^{ if (c && wt) tl_insert_quicklook(c, wt); });
@@ -3143,16 +3198,29 @@ static void tl_pill(NSView *bar) {
 
 @interface TPS_NSSearchToolbarItem : NSToolbarItem @end
 @implementation TPS_NSSearchToolbarItem
+- (NSToolbarItemVisibilityPriority)visibilityPriority { return tl_is(self.toolbar, "TToolbar") ? NSToolbarItemVisibilityPriorityLow - 1 : ZKOrig(NSToolbarItemVisibilityPriority); }
 - (BOOL)allowsButtonRepresentation { return tl_is(self.toolbar, "TToolbar") ? NO : ZKOrig(BOOL); }
 @end
 @interface TPS_NSToolbarItemViewer : NSView @end
 @implementation TPS_NSToolbarItemViewer
+- (BOOL)participatesInOverflow { return tl_toolbar_view(self) && [tb_kind(self.window) isEqualToString:@"unified"] ? NO : ZKOrig(BOOL); }
 - (NSSize)compressedMinSize {
     NSSize s = ZKOrig(NSSize);
     NSToolbarItem *it = [self valueForKey:@"item"];
     if ([it isKindOfClass:NSToolbarItemGroup.class] && ((NSToolbarItemGroup *)it).subitems.count == 4 && tl_toolbar_view(self))
         s.width = MAX(s.width, 28 + 27 + 27 + 29 + 2);
     return s;
+}
+@end
+
+@interface TPS_NSToolbarClippedItemsIndicator : NSPopUpButton @end
+@implementation TPS_NSToolbarClippedItemsIndicator
+- (id)clipIndicatorImage {
+    if (!tl_glyph_image(@"chevron")) return ZKOrig(id);
+    static int n; if (n++ < 2) tl_log(@"toolbar: sl's chevron given to the overflow button");
+    static NSImage *img;
+    if (!img) img = [NSImage imageWithSize:NSMakeSize(14, 12) flipped:YES drawingHandler:^BOOL(NSRect r) { tl_glyph(@"chevron", r, @"normal", YES); return YES; }];
+    return img;
 }
 @end
 
@@ -3166,7 +3234,8 @@ void toolbar_install(void) {
     BOOL mw = objc_getClass("TBrowserWindow") && ZKSwizzle(TPS_TBrowserWindow_min, TBrowserWindow);
     BOOL sv = objc_getClass("TSidebarSplitViewItem") && ZKSwizzle(TPS_TSidebarSplitViewItem, TSidebarSplitViewItem);
     BOOL ig = ZKSwizzle(TPS_NSToolbarItemGroup, NSToolbarItemGroup) && ZKSwizzle(TPS_NSSearchToolbarItem, NSSearchToolbarItem)
-        && (!objc_getClass("NSToolbarItemViewer") || ZKSwizzle(TPS_NSToolbarItemViewer, NSToolbarItemViewer));
+        && (!objc_getClass("NSToolbarItemViewer") || ZKSwizzle(TPS_NSToolbarItemViewer, NSToolbarItemViewer))
+        &&(!objc_getClass("NSToolbarClippedItemsIndicator") || ZKSwizzle(TPS_NSToolbarClippedItemsIndicator, NSToolbarClippedItemsIndicator));
     tl_log([NSString stringWithFormat:@"install: toolbar TToolbarController %@ NSTitlebarView(pill) %@ segments %@ toolbar-row %@ search %@ min-size %@ sidebar-stays %@ groups-expanded %@",
             c ? @"OK" : @"FAILED", p ? @"OK" : @"FAILED", g ? @"OK" : @"FAILED", v ? @"OK" : @"FAILED", sf ? @"OK" : @"FAILED", mw ? @"OK" : @"FAILED", sv ? @"OK" : @"FAILED", ig ? @"OK" : @"FAILED"]);
 }
