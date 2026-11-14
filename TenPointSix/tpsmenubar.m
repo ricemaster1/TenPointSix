@@ -101,14 +101,76 @@ static void mb_paint_views(NSArray *views) {
         v.layer.contentsScale = scale;
     }
 }
-// the replicant backing view (over Sequoia's selection pill): clear, so the pill — restyled as SL's tab — shows
-static void mb_clear(NSView *v) {
+// the top backing view (over Sequoia's grey selection, under the titles): SL's opaque bar, its tab across the open title
+static NSHashTable *mb_overlays;
+static void mb_overlay(NSView *v, NSView *titles) {
     if (![v isKindOfClass:NSView.class]) return;
-    static id clear;
-    if (!clear) { uint8_t z[4] = {0}; CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        CGContextRef c = CGBitmapContextCreate(z, 1, 1, 8, 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
-        clear = (__bridge_transfer id)CGBitmapContextCreateImage(c); CGContextRelease(c); CGColorSpaceRelease(cs); }
-    if (v.layer.contents != clear) v.layer.contents = clear;
+    if (!mb_overlays) mb_overlays = [NSHashTable weakObjectsHashTable];
+    if (objc_getAssociatedObject(v, "titles") != titles) {
+        [mb_overlays addObject:v];
+        objc_setAssociatedObject(v, "titles", titles, OBJC_ASSOCIATION_ASSIGN);
+        for (NSView *i in titles.subviews) i.needsDisplay = YES;        // Sequoia's titles drawn before this: gone
+        for (NSView *i in v.subviews) i.needsDisplay = YES;
+    }
+    NSView *lit = nil;
+    for (NSView *i in titles.subviews) if (mb_lit(i)) lit = i;
+    static char kSpanKey;
+    NSMutableString *span = [NSMutableString stringWithString:lit ? NSStringFromRect(lit.frame) : @"none"];
+    for (NSView *i in titles.subviews) [span appendString:NSStringFromRect(i.frame)];
+    if ([objc_getAssociatedObject(v, &kSpanKey) isEqual:span] && v.layer.contents) return;
+    objc_setAssociatedObject(v, &kSpanKey, span, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CGFloat scale = v.window.backingScaleFactor ?: NSScreen.mainScreen.backingScaleFactor ?: 1;
+    int s = (int)MAX(1, round(scale)), w = (int)MAX(1, round(NSWidth(v.bounds) * s)), h = (int)MAX(1, round(NSHeight(v.bounds) * s));
+    uint8_t *px = malloc((size_t)w * h * 4);
+    for (int y = 0; y < h; y++) {                                       // SL's opaque bar (covers Sequoia's grey selection), its tab
+        int up = (h - 1 - y) / s; uint8_t g = up < 10 ? kSLFoot[9 - up] : 255; const uint8_t *t = kSLTab[up < 22 ? 21 - up : 0];
+        int x0 = lit ? (int)(NSMinX(lit.frame) * s) : w, x1 = lit ? (int)(NSMaxX(lit.frame) * s) : w;
+        for (int x = 0; x < w; x++) { uint8_t *p = px + ((size_t)y * w + x) * 4; BOOL in = x >= x0 && x < x1;
+            p[0] = in ? t[0] : g; p[1] = in ? t[1] : g; p[2] = in ? t[2] : g; p[3] = 255; }
+    }
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef c = CGBitmapContextCreate(px, w, h, 8, w * 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    // every title drawn here, over Sequoia's (this layer is raised above them; the titles' own views don't update mid-menu):
+    // black, the open one white on its tab; SL's Apple black or white. SL's baseline: 16 pt under its 22-pt bar's top
+    CGContextScaleCTM(c, s, s);
+    CGFloat H = NSHeight(v.bounds), fromTop = H - 22 + 16;
+    SEL ia = NSSelectorFromString(@"_isAppleMenu"), ts = NSSelectorFromString(@"_applicableTitle"), fs = NSSelectorFromString(@"_effectiveFont"), rs = NSSelectorFromString(@"_titleFieldFrameRect");
+    for (NSView *i in titles.subviews) {
+        if (![NSStringFromClass(i.class) containsString:@"ItemView"] || NSWidth(i.frame) < 1) continue;
+        BOOL on = i == lit, apple = [i respondsToSelector:ia] && ((BOOL (*)(id, SEL))objc_msgSend)(i, ia);
+        if (apple) {
+            NSImage *a = mb_art(on ? @"menubar-apple-selected" : @"menubar-apple");
+            CGImageRef ci = [a CGImageForProposedRect:NULL context:nil hints:nil];
+            if (ci) CGContextDrawImage(c, CGRectMake(round(NSMidX(i.frame) - 11), round(H / 2 - 11), 22, 22), ci);
+            continue;
+        }
+        NSString *t = [i respondsToSelector:ts] ? ((id (*)(id, SEL))objc_msgSend)(i, ts) : nil;
+        NSFont *f = [i respondsToSelector:fs] ? ((id (*)(id, SEL))objc_msgSend)(i, fs) : nil;
+        NSRect tr = [i respondsToSelector:rs] ? ((NSRect (*)(id, SEL))objc_msgSend)(i, rs) : i.bounds;
+        if (![t isKindOfClass:NSString.class] || !t.length || !f) continue;
+        CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)[[NSAttributedString alloc] initWithString:t
+            attributes:@{NSFontAttributeName: f, NSForegroundColorAttributeName: on ? NSColor.whiteColor : NSColor.blackColor}]);
+        CGContextSetTextMatrix(c, CGAffineTransformIdentity);
+        CGContextSetTextPosition(c, NSMinX(i.frame) + NSMinX(tr), H - fromTop);
+        CTLineDraw(line, c);
+        CFRelease(line);
+    }
+    if (v.layer.zPosition < 100) v.layer.zPosition = 100;                  // above the title views
+    if (v.layer.contentsAreFlipped) {                                       // a flipped view's layer shows its contents upside down
+        CGImageRef up = CGBitmapContextCreateImage(c);
+        CGContextRef f2 = CGBitmapContextCreate(NULL, w, h, 8, w * 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+        CGContextTranslateCTM(f2, 0, h); CGContextScaleCTM(f2, 1, -1);
+        CGContextDrawImage(f2, CGRectMake(0, 0, w, h), up);
+        CGImageRelease(up);
+        v.layer.contents = (__bridge_transfer id)CGBitmapContextCreateImage(f2);
+        CGContextRelease(f2);
+        v.layer.contentsGravity = kCAGravityResize; v.layer.contentsScale = scale;
+        CGContextRelease(c); CGColorSpaceRelease(cs); free(px);
+        return;
+    }
+    v.layer.contents = (__bridge_transfer id)CGBitmapContextCreateImage(c);
+    v.layer.contentsGravity = kCAGravityResize; v.layer.contentsScale = scale;
+    CGContextRelease(c); CGColorSpaceRelease(cs); free(px);
 }
 static void mb_paint(id rep) {
     NSArray *views = nil;
@@ -121,7 +183,7 @@ static void mb_paint(id rep) {
         mb_log(d);
     }
     if (views.count) mb_paint_views(@[views.firstObject]);
-    for (NSUInteger i = 1; i < views.count; i++) mb_clear(views[i]);
+    for (NSUInteger i = 1; i < views.count; i++) mb_overlay(views[i], views.firstObject);   // on top: SL's bar, tab and titles
 }
 
 __attribute__((constructor)) static void tpsmenubar_load(void) {
@@ -167,6 +229,7 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
         // the Apple: the bar tints any image it's given, so SL's glyph is drawn here, in the Apple's own item view
         static IMP drawOrig;
         BOOL appleDraw = mb_hook(NSClassFromString(@"NSMenuBarItemView"), @selector(drawRect:), "v48@0:8{CGRect={CGPoint=dd}{CGSize=dd}}16", ^(NSView *me, NSRect r) {
+            for (NSView *o in mb_overlays.allObjects) if (o == me.superview || objc_getAssociatedObject(o, "titles") == me.superview) return;   // the top layers draw the titles
             SEL ia = NSSelectorFromString(@"_isAppleMenu");
             BOOL isApple = [me respondsToSelector:ia] && ((BOOL (*)(id, SEL))objc_msgSend)(me, ia), lit = mb_lit(me);
             NSImage *sl = isApple ? mb_art(lit ? @"menubar-apple-selected" : @"menubar-apple") : nil;
@@ -192,6 +255,7 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
                 SEL ua = NSSelectorFromString(@"_updateAttributesFromItemIncludingFont:includingColor:");   // its title white on the tab
                 if ([item respondsToSelector:ua]) ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(item, ua, NO, YES);
                 item.needsDisplay = YES;
+                for (NSView *o in mb_overlays.allObjects) { NSView *t = objc_getAssociatedObject(o, "titles"); if (t == item.superview) mb_overlay(o, t); }
             }
         }, &hiOrig);
         static IMP selOrig;
