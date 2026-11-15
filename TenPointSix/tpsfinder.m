@@ -3150,12 +3150,30 @@ static CGFloat tl_top(NSView *tv, NSView *c) {
     NSRect cf = [c convertRect:c.bounds toView:tv];
     return tv.isFlipped ? NSMinY(cf) : NSHeight(tv.bounds) - NSMaxY(cf);
 }
+static char kPinXKey;                 // the x we gave a viewer: Sequoia's own passes can't move it in between (no flicker)
 static void tl_move(NSView *tv, NSView *viewer, NSView *c, CGFloat x, CGFloat top) {
     NSRect vf = viewer.frame;
     vf.origin.x += x - NSMinX([c convertRect:c.bounds toView:tv]);
     CGFloat t = tl_top(tv, c);
     vf.origin.y += tv.isFlipped ? top - t : t - top;
+    objc_setAssociatedObject(viewer, &kPinXKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!NSEqualRects(vf, viewer.frame)) viewer.frame = vf;
+    objc_setAssociatedObject(viewer, &kPinXKey, @(vf.origin.x), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static void tl_pin_viewers(void) {
+    Class vc = objc_getClass("NSToolbarItemViewer");
+    if (!vc) return;
+    static IMP setFrame, setOrigin;
+    setFrame = class_getMethodImplementation(NSView.class, @selector(setFrame:));
+    setOrigin = class_getMethodImplementation(vc, @selector(setFrameOrigin:));
+    class_addMethod(vc, @selector(setFrame:), imp_implementationWithBlock(^(NSView *me, NSRect f) {
+        NSNumber *x = objc_getAssociatedObject(me, &kPinXKey); if (x) f.origin.x = x.doubleValue;
+        ((void (*)(id, SEL, NSRect))setFrame)(me, @selector(setFrame:), f);
+    }), "v48@0:8{CGRect={CGPoint=dd}{CGSize=dd}}16");
+    method_setImplementation(class_getInstanceMethod(vc, @selector(setFrameOrigin:)), imp_implementationWithBlock(^(NSView *me, NSPoint p) {
+        NSNumber *x = objc_getAssociatedObject(me, &kPinXKey); if (x) p.x = x.doubleValue;
+        ((void (*)(id, SEL, NSPoint))setOrigin)(me, @selector(setFrameOrigin:), p);
+    }));
 }
 static CGFloat tl_extent(NSView *tv, NSView *c) {            // a segmented control's drawn width: its segments (a group's picker keeps its first width)
     NSRect cf = [c convertRect:c.bounds toView:tv];
@@ -3191,13 +3209,49 @@ static const CGFloat kSLMinW = 328, kSLMinH = 384;           // SL's smallest br
     [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMaxX(self.bounds) + 2, NSMaxY(self.bounds) - 6) inView:self];
 }
 @end
-static const CGFloat kSearchMinW = 120;   // ponytail: guessed SL field minimum; measure in the VM if the cut-over width looks off
-static void tl_overflow(NSView *tv, NSView *gear, NSView *search, NSSearchField *f, CGFloat afterEye, CGFloat afterGear) {
+static char kAfterEyeKey, kAfterGearKey;
+// Sequoia takes whole viewers out when the row is short (search first claims its minimum): so the items that give way are
+// hidden as items, before its layout runs; their places are remembered from when they showed (nothing moves)
+static void tl_overflow(NSView *tv, NSSearchField *f, CGFloat afterEye, CGFloat afterGear) {
+    NSToolbar *tb = tv.window.toolbar;
+    if (!tl_is(tb, "TToolbar")) return;
+    if (afterEye > 0) objc_setAssociatedObject(tv, &kAfterEyeKey, @(afterEye), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (afterGear > 0) objc_setAssociatedObject(tv, &kAfterGearKey, @(afterGear), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    afterEye = [objc_getAssociatedObject(tv, &kAfterEyeKey) doubleValue]; afterGear = [objc_getAssociatedObject(tv, &kAfterGearKey) doubleValue];
+    if (afterEye <= 0) return;
+    if (afterGear <= 0) afterGear = afterEye + 48;                                 // the gear: 40 + 8, as the eye
+    NSToolbarItem *search = nil, *gearItem = nil;
+    for (NSToolbarItem *it in tb.items) { if ([it isKindOfClass:NSSearchToolbarItem.class] || tl_is(it, "TSearchToolbarItem")) search = it; else if (tl_is(it, "TActionToolbarItem")) gearItem = it; }
     CGFloat W = NSWidth(tv.bounds), cw = 14;
-    BOOL searchOut = f && afterGear + 8 > W - 4 - kSearchMinW;
-    BOOL gearOut = gear && searchOut && afterGear + 2 + cw > W - 4;
-    if (search && search.hidden != searchOut) search.hidden = searchOut;
-    if (gear && gear.hidden != gearOut) gear.hidden = gearOut;
+    // Sequoia's own verdict: a must-stay item (back, the views, the eye) pulled out, or its » up ⇒ the row is short at this width
+    NSMutableSet *shown = [NSMutableSet set];
+    BOOL clipped = NO;
+    for (NSView *v in tv.subviews) {
+        if (tl_is(v, "NSToolbarClippedItemsIndicatorViewer")) { if (!v.hidden) clipped = YES; v.hidden = YES; }
+        else if ([v respondsToSelector:@selector(item)]) { id it = [v performSelector:@selector(item)]; if (it) [shown addObject:it]; }
+    }
+    BOOL dropped = clipped;
+    for (NSToolbarItem *it in tb.items)
+        if (!it.hidden && (tl_is(it, "TBackForwardToolbarItem") || [it isKindOfClass:NSToolbarItemGroup.class] || tl_is(it, "TQuickLookToolbarItem")) && ![shown containsObject:it]) dropped = YES;
+    static char kSearchOutW, kGearOutW;
+    CGFloat sw = [objc_getAssociatedObject(tv, &kSearchOutW) doubleValue], gw = [objc_getAssociatedObject(tv, &kGearOutW) doubleValue];
+    BOOL gearGone = gearItem && !gearItem.hidden && ![shown containsObject:gearItem];   // the gear pulled out by Sequoia: ours to hide (» after the eye)
+    if (gearGone && search && W <= sw && W > gw) objc_setAssociatedObject(tv, &kGearOutW, @(gw = W), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (dropped || (gearGone && W > sw)) {
+        if (search && W > sw) objc_setAssociatedObject(tv, &kSearchOutW, @(sw = W), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        else if (gearItem && W > gw) objc_setAssociatedObject(tv, &kGearOutW, @(gw = W), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    BOOL searchOut = search && W <= sw, gearOut = gearItem && searchOut && W <= gw;
+    static NSString *lastState;
+    NSString *state = [NSString stringWithFormat:@"searchOut %d (was hidden %d) gearOut %d (was hidden %d) dropped %d gearGone %d", searchOut, search.hidden, gearOut, gearItem.hidden, dropped, gearGone];
+    if (![state isEqualToString:lastState]) { lastState = state; tl_log([NSString stringWithFormat:@"overflow W %.0f sw %.0f gw %.0f: %@", W, sw, gw, state]); }
+    [CATransaction begin]; [CATransaction setDisableActions:YES];                // SL: just put or removed
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) {
+        c.duration = 0; c.allowsImplicitAnimation = NO;
+        if (search && search.hidden != searchOut) search.hidden = searchOut;
+        if (gearItem && gearItem.hidden != gearOut) gearItem.hidden = gearOut;
+    }];
+    [CATransaction commit];
     TPSToolbarChevron *ch = nil;
     for (NSView *v in tv.subviews) if ([v isKindOfClass:TPSToolbarChevron.class]) ch = (TPSToolbarChevron *)v;
     if (!ch && (searchOut || gearOut)) {
@@ -3207,10 +3261,16 @@ static void tl_overflow(NSView *tv, NSView *gear, NSView *search, NSSearchField 
     }
     ch.hidden = !(searchOut || gearOut);
     ch.searchOut = searchOut; ch.gearOut = gearOut;
-    for (NSView *v in gear.subviews) if ([v isKindOfClass:TPSToolbarArtButton.class]) ch.gear = (TPSToolbarArtButton *)v;
-    CGFloat x = (gearOut ? afterEye : afterGear) - 8 + 2;                        // SL: the » 2 pt after the last button
+    if ([gearItem.view isKindOfClass:TPSToolbarArtButton.class]) ch.gear = (TPSToolbarArtButton *)gearItem.view;
+    CGFloat x = W - 4 - cw;                                                       // SL: the » 4 pt from the window's right edge
     NSRect r = NSMakeRect(x, tv.isFlipped ? 7 : NSHeight(tv.bounds) - 7 - 12, cw, 12);
     if (ch && !NSEqualRects(ch.frame, r)) ch.frame = r;
+}
+
+static NSSplitView *tl_split(NSView *v) {          // the browser's sidebar | content split (the outermost)
+    if ([v isKindOfClass:NSSplitView.class] && ((NSSplitView *)v).isVertical) return (NSSplitView *)v;
+    for (NSView *s in v.subviews) { NSSplitView *f = tl_split(s); if (f) return f; }
+    return nil;
 }
 
 @interface TPS_NSToolbarView_tl : NSView @end
@@ -3219,11 +3279,13 @@ static void tl_overflow(NSView *tv, NSView *gear, NSView *search, NSSearchField 
     ZKOrig(void);
     if (![tb_kind(self.window) isEqualToString:@"unified"]) return;
     NSWindow *bw = self.window;
-    if (bw.minSize.width < kSLMinW || bw.minSize.height < kSLMinH) [bw setMinSize:bw.minSize];   // SL's floor (through the hook)
+    if (bw.minSize.width != kSLMinW || bw.minSize.height != kSLMinH) [bw setMinSize:bw.minSize];   // SL's (through the hook)
     NSAppearance *aqua = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
     if (![self.appearance.name isEqualToString:aqua.name]) self.appearance = aqua;   // the titlebar's vibrancy plus-darkens SL's light art
-    NSArray *viewers = [self.subviews sortedArrayUsingComparator:^NSComparisonResult(NSView *a, NSView *b) { return [@(NSMinX(a.frame)) compare:@(NSMinX(b.frame))]; }];
-    NSView *back = nil, *search = nil, *gear = nil;
+    NSArray *items = bw.toolbar.items;                                            // the toolbar's order (pinned x's can't be trusted to sort)
+    NSUInteger (^rank)(NSView *) = ^NSUInteger(NSView *v) { id it = [v respondsToSelector:@selector(item)] ? [v performSelector:@selector(item)] : nil; NSUInteger i = it ? [items indexOfObjectIdenticalTo:it] : NSNotFound; return i == NSNotFound ? 10000 : i; };
+    NSArray *viewers = [self.subviews sortedArrayUsingComparator:^NSComparisonResult(NSView *a, NSView *b) { return [@(rank(a)) compare:@(rank(b))]; }];
+    NSView *back = nil, *search = nil;
     CGFloat afterEye = 0, afterGear = 0;
     for (NSView *viewer in viewers) {
         NSView *c = viewer.subviews.firstObject;
@@ -3232,6 +3294,14 @@ static void tl_overflow(NSView *tv, NSView *gear, NSView *search, NSSearchField 
         else if (tl_is(c, "NSToolbarItemGroupPickerView")) for (NSView *s in c.subviews) if ([s isKindOfClass:NSSegmentedControl.class]) tl_seg_widths((NSSegmentedControl *)s, @[@28, @27, @27, @29]);
         if (tl_search_in(viewer)) search = viewer;
     }
+    NSSplitView *split = tl_split(bw.contentView);
+    CGFloat sbEdge = 0, sbLeft = CGFLOAT_MAX;                                          // the leftmost pane (Finder lists its content first)
+    for (NSView *pane in split.arrangedSubviews) {
+        NSRect r = [pane convertRect:pane.bounds toView:self];
+        if (!pane.hidden && NSWidth(r) > 20 && NSMinX(r) < sbLeft) { sbLeft = NSMinX(r); sbEdge = NSMaxX(r); }
+    }
+    if (split.arrangedSubviews.count < 2 || sbEdge > NSWidth(self.bounds) / 2 + 60) sbEdge = 0;   // no sidebar showing: just after back/forward
+    BOOL afterViews = NO;
     NSView *bc = back.subviews.firstObject;
     CGFloat x = bc ? NSMinX([bc convertRect:bc.bounds toView:self]) : 0;
     if (bc) { tl_move(self, back, bc, 8, 2 - floor((NSHeight(bc.frame) - 23) / 2)); x = MAX(x, 8 + tl_extent(self, bc) + 8); }
@@ -3240,11 +3310,13 @@ static void tl_overflow(NSView *tv, NSView *gear, NSView *search, NSSearchField 
         if (viewer == back || viewer == search || !c) continue;
         if (tl_is(c, "_NSToolbarSpace")) { if (bc) x += 26 + 8; continue; }     // SL: 42 between the controls around a space
         if (tl_is(c, "_NSToolbarFlexibleSpace") || NSHeight(c.frame) < 20) continue;
+        if (bc && !afterViews && sbEdge > 0) x = MAX(x, sbEdge + 6);                  // SL: the first after back/forward at the sidebar's edge + 6 (it tracks the sidebar)
+        afterViews = YES;
         CGFloat top = 2 - floor((NSHeight(c.frame) - 23) / 2);                  // the 23-pt art 2 pt down; the control's extra splits around it
         if (bc) { tl_move(self, viewer, c, x, top); x += tl_extent(self, c) + 8; }
         else tl_move(self, viewer, c, NSMinX([c convertRect:c.bounds toView:self]), top);
         if ([c isKindOfClass:TPSToolbarArtButton.class]) {
-            if ([((TPSToolbarArtButton *)c).art isEqualToString:@"gear"]) { gear = viewer; afterGear = x; } else afterEye = x;
+            if ([((TPSToolbarArtButton *)c).art isEqualToString:@"gear"]) afterGear = x; else afterEye = x;
         }
     }
     NSSearchField *f = tl_search_in(search);          // the field's art: 2 columns before its edge, 4 after; 1 pt under the top
@@ -3255,7 +3327,23 @@ static void tl_overflow(NSView *tv, NSView *gear, NSView *search, NSSearchField 
         objc_setAssociatedObject(item, &kSearchWidthKey, c, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (f) tl_move(self, search, f, NSWidth(self.bounds) - 4 - NSWidth(f.frame), 1);
-    if (bc) tl_overflow(self, gear, search, f, afterEye, afterGear ?: afterEye);
+    if (bc) tl_overflow(self, f, afterEye, afterGear);
+    static CGFloat lastW; static int logs;                               // what the live row holds, and what holds the window open
+    if (NSWidth(self.bounds) != lastW && NSWidth(self.bounds) < 520 && logs < 80) {
+        lastW = NSWidth(self.bounds); logs++;
+        NSMutableString *d = [NSMutableString stringWithFormat:@"toolbar row W %.0f, window %.0f min %@ contentMin %@ contentFitting %@ |", lastW, NSWidth(bw.frame),
+            NSStringFromSize(bw.minSize), NSStringFromSize(bw.contentMinSize), NSStringFromSize(bw.contentView.fittingSize)];
+        [d appendFormat:@" splitview %s delegate %s fit %@:", object_getClassName(split), object_getClassName(split.delegate), NSStringFromSize(split.fittingSize)];
+        for (NSView *sv in split.subviews) [d appendFormat:@" [%s w %.0f fit %.0f]", object_getClassName(sv), NSWidth(sv.frame), sv.fittingSize.width];
+        NSSplitViewController *svc = [split.delegate isKindOfClass:NSSplitViewController.class] ? (NSSplitViewController *)split.delegate : nil;
+        for (NSSplitViewItem *i in svc.splitViewItems) [d appendFormat:@" split %s min %.0f collapsed %d width %.0f fit %.0f;", object_getClassName(i.viewController), i.minimumThickness, i.collapsed,
+            NSWidth(i.viewController.view.frame), i.viewController.view.fittingSize.width];
+        SEL mv = NSSelectorFromString(@"minimumViewSize");
+        for (NSViewController *c in svc.childViewControllers) for (NSViewController *g in [@[c] arrayByAddingObjectsFromArray:c.childViewControllers])
+            if ([g respondsToSelector:mv]) [d appendFormat:@" %s minimumViewSize %@;", object_getClassName(g), NSStringFromSize(((NSSize (*)(id, SEL))objc_msgSend)(g, mv))];
+        for (NSView *v in viewers) [d appendFormat:@" %s>%s %@%@", object_getClassName(v), object_getClassName(v.subviews.firstObject), NSStringFromRect(v.frame), v.hidden ? @" HIDDEN" : @""];
+        tl_log(d);
+    }
 }
 @end
 
@@ -3378,7 +3466,7 @@ static void tl_pill(NSView *bar) {
 // others into a pop-up (SL sends what doesn't fit to the » menu)
 @interface TPS_TBrowserWindow_min : NSWindow @end
 @implementation TPS_TBrowserWindow_min
-- (void)setMinSize:(NSSize)s { ZKOrig(void, NSMakeSize(MAX(s.width, kSLMinW), MAX(s.height, kSLMinH))); }
+- (void)setMinSize:(NSSize)s { ZKOrig(void, NSMakeSize(kSLMinW, kSLMinH)); }        // SL's, exactly: Sequoia's toolbar asks more
 @end
 @interface TPS_TSidebarSplitViewItem : NSSplitViewItem @end
 @implementation TPS_TSidebarSplitViewItem
@@ -3397,7 +3485,7 @@ static void tl_pill(NSView *bar) {
 @end
 @interface TPS_NSToolbarItemViewer : NSView @end
 @implementation TPS_NSToolbarItemViewer
-- (BOOL)participatesInOverflow { return tl_toolbar_view(self) && [tb_kind(self.window) isEqualToString:@"unified"] ? NO : ZKOrig(BOOL); }   // SL's own » instead (tl_overflow)
+- (BOOL)alwaysWantsOverflowTransitions { return tl_toolbar_view(self) ? NO : ZKOrig(BOOL); }   // SL: no fade in or out
 - (NSSize)compressedMinSize {
     NSSize s = ZKOrig(NSSize);
     NSToolbarItem *it = [self valueForKey:@"item"];
@@ -3420,6 +3508,7 @@ static void tl_pill(NSView *bar) {
 @end
 
 void toolbar_install(void) {
+    tl_pin_viewers();
     BOOL c = objc_getClass("TToolbarController") && ZKSwizzle(TPS_TToolbarController, TToolbarController);
     BOOL p = objc_getClass("NSTitlebarView") && ZKSwizzle(TPS_NSTitlebarView_toolbar, NSTitlebarView);
     BOOL g = objc_getClass("NSSegmentItemBezelView") && ZKSwizzle(TPS_NSSegmentItemBezelView, NSSegmentItemBezelView);
