@@ -2387,6 +2387,18 @@ static void sb_outline_style(NSOutlineView *ov) {
     [ov enumerateAvailableRowViewsUsingBlock:^(NSTableRowView *rv, NSInteger row) { sb_style_row(rv); }];
 }
 
+static void sb_snap_floor(NSView *ov) {
+    NSSplitView *sv = nil;
+    for (NSView *v = ov.superview; v && !sv; v = v.superview) if ([v isKindOfClass:NSSplitView.class] && ((NSSplitView *)v).isVertical) sv = (NSSplitView *)v;
+    NSSplitViewController *svc = [sv.delegate isKindOfClass:NSSplitViewController.class] ? (NSSplitViewController *)sv.delegate : nil;
+    SEL ms = NSSelectorFromString(@"minimumSidebarWidth");
+    for (NSSplitViewItem *i in svc.splitViewItems) {
+        if (!sb_is(i, "TSidebarSplitViewItem") || ![i.viewController respondsToSelector:ms]) continue;
+        CGFloat want = ((double (*)(id, SEL))objc_msgSend)(i.viewController, ms);
+        if (want > 0 && fabs(i.minimumThickness - want) > 0.5) i.minimumThickness = want;
+    }
+}
+
 @interface TPS_TSidebarView : NSOutlineView @end
 @implementation TPS_TSidebarView
 - (void)viewDidMoveToWindow {
@@ -2405,6 +2417,7 @@ static void sb_outline_style(NSOutlineView *ov) {
 - (void)tps_restyle { sb_outline_style(self); }
 - (void)layout {
     ZKOrig(void);
+    if (sb_window(self.window)) sb_snap_floor(self);
     [self enumerateAvailableRowViewsUsingBlock:^(NSTableRowView *rv, NSInteger row) { sb_style_row(rv); }];
     if (!sb_window(self.window)) return;
     __weak NSOutlineView *ov = self;
@@ -3022,18 +3035,20 @@ static const CGFloat kSLMinW = 328, kSLMinH = 384;
     [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMaxX(self.bounds) + 2, NSMaxY(self.bounds) - 6) inView:self];
 }
 @end
-static char kAfterEyeKey, kAfterGearKey;
-static void tl_overflow(NSView *tv, NSSearchField *f, CGFloat afterEye, CGFloat afterGear) {
+static const CGFloat kSLSearchMin = 60, kChevronW = 14;
+static void tl_set_hidden(NSView *tv, NSToolbarItem *it, BOOL h) {
+    if (!it || it.hidden == h) return;
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) { c.duration = 0; c.allowsImplicitAnimation = NO; it.hidden = h; }];
+    [CATransaction commit];
+    __weak NSView *wtv = tv;
+    dispatch_async(dispatch_get_main_queue(), ^{ NSView *t = wtv; if (!t) return; t.needsLayout = YES; [t layoutSubtreeIfNeeded]; });
+}
+static void tl_overflow(NSView *tv, CGFloat gearEnd, BOOL *searchOutP, BOOL *gearOutP) {
     NSToolbar *tb = tv.window.toolbar;
-    if (!tl_is(tb, "TToolbar")) return;
-    if (afterEye > 0) objc_setAssociatedObject(tv, &kAfterEyeKey, @(afterEye), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (afterGear > 0) objc_setAssociatedObject(tv, &kAfterGearKey, @(afterGear), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    afterEye = [objc_getAssociatedObject(tv, &kAfterEyeKey) doubleValue]; afterGear = [objc_getAssociatedObject(tv, &kAfterGearKey) doubleValue];
-    if (afterEye <= 0) return;
-    if (afterGear <= 0) afterGear = afterEye + 48;
     NSToolbarItem *search = nil, *gearItem = nil;
     for (NSToolbarItem *it in tb.items) { if ([it isKindOfClass:NSSearchToolbarItem.class] || tl_is(it, "TSearchToolbarItem")) search = it; else if (tl_is(it, "TActionToolbarItem")) gearItem = it; }
-    CGFloat W = NSWidth(tv.bounds), cw = 14;
+    CGFloat W = NSWidth(tv.bounds);
     NSMutableSet *shown = [NSMutableSet set];
     BOOL clipped = NO;
     for (NSView *v in tv.subviews) {
@@ -3042,26 +3057,20 @@ static void tl_overflow(NSView *tv, NSSearchField *f, CGFloat afterEye, CGFloat 
     }
     BOOL dropped = clipped;
     for (NSToolbarItem *it in tb.items)
-        if (!it.hidden && (tl_is(it, "TBackForwardToolbarItem") || [it isKindOfClass:NSToolbarItemGroup.class] || tl_is(it, "TQuickLookToolbarItem")) && ![shown containsObject:it]) dropped = YES;
+        if (!it.hidden && (tl_is(it, "TBackForwardToolbarItem") || [it isKindOfClass:NSToolbarItemGroup.class] || tl_is(it, "TQuickLookToolbarItem") || it == gearItem) && ![shown containsObject:it]) dropped = YES;
     static char kSearchOutW, kGearOutW;
     CGFloat sw = [objc_getAssociatedObject(tv, &kSearchOutW) doubleValue], gw = [objc_getAssociatedObject(tv, &kGearOutW) doubleValue];
-    BOOL gearGone = gearItem && !gearItem.hidden && ![shown containsObject:gearItem];
-    if (gearGone && search && W <= sw && W > gw) objc_setAssociatedObject(tv, &kGearOutW, @(gw = W), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (dropped || (gearGone && W > sw)) {
-        if (search && W > sw) objc_setAssociatedObject(tv, &kSearchOutW, @(sw = W), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        else if (gearItem && W > gw) objc_setAssociatedObject(tv, &kGearOutW, @(gw = W), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    BOOL searchOut = search && (gearEnd + 8 + kSLSearchMin + 6 + 4 > W || W <= sw);
+    BOOL gearOut = gearItem && searchOut && (gearEnd + 3 + kChevronW + 4 > W || W <= gw);
+    if (dropped && searchOut == (search ? search.hidden : NO) && gearOut == (gearItem ? gearItem.hidden : NO)) {
+        if (!searchOut && search) { objc_setAssociatedObject(tv, &kSearchOutW, @(W), OBJC_ASSOCIATION_RETAIN_NONATOMIC); searchOut = YES; }
+        else if (!gearOut && gearItem) { objc_setAssociatedObject(tv, &kGearOutW, @(W), OBJC_ASSOCIATION_RETAIN_NONATOMIC); gearOut = YES; }
     }
-    BOOL searchOut = search && W <= sw, gearOut = gearItem && searchOut && W <= gw;
     static NSString *lastState;
-    NSString *state = [NSString stringWithFormat:@"searchOut %d (was hidden %d) gearOut %d (was hidden %d) dropped %d gearGone %d", searchOut, search.hidden, gearOut, gearItem.hidden, dropped, gearGone];
+    NSString *state = [NSString stringWithFormat:@"searchOut %d gearOut %d (sequoia dropped %d; gear ends %.0f)", searchOut, gearOut, dropped, gearEnd];
     if (![state isEqualToString:lastState]) { lastState = state; tl_log([NSString stringWithFormat:@"overflow W %.0f sw %.0f gw %.0f: %@", W, sw, gw, state]); }
-    [CATransaction begin]; [CATransaction setDisableActions:YES];
-    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) {
-        c.duration = 0; c.allowsImplicitAnimation = NO;
-        if (search && search.hidden != searchOut) search.hidden = searchOut;
-        if (gearItem && gearItem.hidden != gearOut) gearItem.hidden = gearOut;
-    }];
-    [CATransaction commit];
+    tl_set_hidden(tv, search, searchOut);
+    tl_set_hidden(tv, gearItem, gearOut);
     TPSToolbarChevron *ch = nil;
     for (NSView *v in tv.subviews) if ([v isKindOfClass:TPSToolbarChevron.class]) ch = (TPSToolbarChevron *)v;
     if (!ch && (searchOut || gearOut)) {
@@ -3072,9 +3081,9 @@ static void tl_overflow(NSView *tv, NSSearchField *f, CGFloat afterEye, CGFloat 
     ch.hidden = !(searchOut || gearOut);
     ch.searchOut = searchOut; ch.gearOut = gearOut;
     if ([gearItem.view isKindOfClass:TPSToolbarArtButton.class]) ch.gear = (TPSToolbarArtButton *)gearItem.view;
-    CGFloat x = W - 4 - cw;
-    NSRect r = NSMakeRect(x, tv.isFlipped ? 7 : NSHeight(tv.bounds) - 7 - 12, cw, 12);
+    NSRect r = NSMakeRect(W - 4 - kChevronW, tv.isFlipped ? 7 : NSHeight(tv.bounds) - 7 - 12, kChevronW, 12);
     if (ch && !NSEqualRects(ch.frame, r)) ch.frame = r;
+    *searchOutP = searchOut; *gearOutP = gearOut;
 }
 
 static NSSplitView *tl_split(NSView *v) {
@@ -3085,18 +3094,20 @@ static NSSplitView *tl_split(NSView *v) {
 
 @interface TPS_NSToolbarView_tl : NSView @end
 @implementation TPS_NSToolbarView_tl
+- (double)sidebarDividerPosition { return [tb_kind(self.window) isEqualToString:@"unified"] ? 0 : ZKOrig(double); }
+- (void)setSidebarDividerPosition:(double)x { ZKOrig(void, [tb_kind(self.window) isEqualToString:@"unified"] ? 0 : x); }
 - (void)layout {
     ZKOrig(void);
     if (![tb_kind(self.window) isEqualToString:@"unified"]) return;
     NSWindow *bw = self.window;
-    if (bw.minSize.width != kSLMinW || bw.minSize.height != kSLMinH) [bw setMinSize:bw.minSize];
+    if (bw.minSize.width > kSLMinW || bw.minSize.height > kSLMinH) [bw setMinSize:bw.minSize];
     NSAppearance *aqua = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
     if (![self.appearance.name isEqualToString:aqua.name]) self.appearance = aqua;
     NSArray *items = bw.toolbar.items;
     NSUInteger (^rank)(NSView *) = ^NSUInteger(NSView *v) { id it = [v respondsToSelector:@selector(item)] ? [v performSelector:@selector(item)] : nil; NSUInteger i = it ? [items indexOfObjectIdenticalTo:it] : NSNotFound; return i == NSNotFound ? 10000 : i; };
     NSArray *viewers = [self.subviews sortedArrayUsingComparator:^NSComparisonResult(NSView *a, NSView *b) { return [@(rank(a)) compare:@(rank(b))]; }];
     NSView *back = nil, *search = nil;
-    CGFloat afterEye = 0, afterGear = 0;
+    CGFloat afterGear = 0;
     for (NSView *viewer in viewers) {
         NSView *c = viewer.subviews.firstObject;
         if ([c isMemberOfClass:NSSegmentedControl.class] && ((NSSegmentedControl *)c).segmentCount == 2) { back = viewer; tl_seg_widths((NSSegmentedControl *)c, @[@26, @27]); }
@@ -3110,24 +3121,42 @@ static NSSplitView *tl_split(NSView *v) {
         NSRect r = [pane convertRect:pane.bounds toView:self];
         if (!pane.hidden && NSWidth(r) > 20 && NSMinX(r) < sbLeft) { sbLeft = NSMinX(r); sbEdge = NSMaxX(r); }
     }
-    if (split.arrangedSubviews.count < 2 || sbEdge > NSWidth(self.bounds) / 2 + 60) sbEdge = 0;
-    BOOL afterViews = NO;
+    if (split.arrangedSubviews.count < 2) sbEdge = 0;
     NSView *bc = back.subviews.firstObject;
-    CGFloat x = bc ? NSMinX([bc convertRect:bc.bounds toView:self]) : 0;
-    if (bc) { tl_move(self, back, bc, 8, 2 - floor((NSHeight(bc.frame) - 23) / 2)); x = MAX(x, 8 + tl_extent(self, bc) + 8); }
-    for (NSView *viewer in viewers) {
-        NSView *c = viewer.subviews.firstObject;
-        if (viewer == back || viewer == search || !c) continue;
-        if (tl_is(c, "_NSToolbarSpace")) { if (bc) x += 26 + 8; continue; }
-        if (tl_is(c, "_NSToolbarFlexibleSpace") || NSHeight(c.frame) < 20) continue;
-        if (bc && !afterViews && sbEdge > 0) x = MAX(x, sbEdge + 6);
-        afterViews = YES;
-        CGFloat top = 2 - floor((NSHeight(c.frame) - 23) / 2);
-        if (bc) { tl_move(self, viewer, c, x, top); x += tl_extent(self, c) + 8; }
-        else tl_move(self, viewer, c, NSMinX([c convertRect:c.bounds toView:self]), top);
-        if ([c isKindOfClass:TPSToolbarArtButton.class]) {
-            if ([((TPSToolbarArtButton *)c).art isEqualToString:@"gear"]) afterGear = x; else afterEye = x;
+    if (bc) tl_move(self, back, bc, 8, 2 - floor((NSHeight(bc.frame) - 23) / 2));
+    __block CGFloat eyeEnd = 0, gearEnd = 0;
+    __block BOOL hasGear = NO;
+    NSMapTable *viewerOf = [NSMapTable strongToStrongObjectsMapTable];
+    for (NSView *viewer in viewers) { id it = [viewer respondsToSelector:@selector(item)] ? [viewer performSelector:@selector(item)] : nil; if (it) [viewerOf setObject:viewer forKey:it]; }
+    void (^run)(CGFloat, BOOL) = ^(CGFloat x0, BOOL move) {
+        CGFloat x = x0; BOOL first = YES; eyeEnd = gearEnd = 0;
+        for (NSToolbarItem *it in items) {
+            if ([it.itemIdentifier isEqualToString:NSToolbarSpaceItemIdentifier]) { if (!first) x += 26 + 8; continue; }
+            NSView *viewer = [viewerOf objectForKey:it];
+            NSView *c = viewer.subviews.firstObject;
+            if (!viewer || viewer == back || viewer == search || !c) continue;
+            if (tl_is(c, "_NSToolbarFlexibleSpace") || NSHeight(c.frame) < 20) continue;
+            CGFloat top = 2 - floor((NSHeight(c.frame) - 23) / 2);
+            if (move) tl_move(self, viewer, c, x, top);
+            x += tl_extent(self, c) + 8;
+            if ([c isKindOfClass:TPSToolbarArtButton.class]) {
+                if ([((TPSToolbarArtButton *)c).art isEqualToString:@"gear"]) { gearEnd = x - 8; hasGear = YES; } else eyeEnd = x - 8;
+            }
+            first = NO;
         }
+    };
+    if (bc) {
+        CGFloat W = NSWidth(self.bounds), L0 = 8 + tl_extent(self, bc) + 8;
+        run(L0, NO);
+        BOOL gearItem = NO; for (NSToolbarItem *it in items) if (tl_is(it, "TActionToolbarItem")) gearItem = YES;
+        CGFloat gear0 = hasGear ? gearEnd : gearItem ? eyeEnd + 8 + 40 : eyeEnd;
+        BOOL searchOut = NO, gearOut = NO;
+        tl_overflow(self, gear0, &searchOut, &gearOut);
+        CGFloat last0 = gearOut ? eyeEnd : gear0;
+        CGFloat limit = searchOut ? W - 4 - kChevronW - 3 : W - 4 - (kSLSearchMin + 6) - 8;
+        CGFloat vx = MAX(L0, MIN(sbEdge > 0 ? sbEdge + 6 : L0, L0 + limit - last0));
+        run(vx, YES);
+        afterGear = (hasGear ? gearEnd : eyeEnd) + 8;
     }
     NSSearchField *f = tl_search_in(search);
     NSView *item = f.superview;
@@ -3136,8 +3165,13 @@ static NSSplitView *tl_split(NSView *v) {
         c.active = YES;
         objc_setAssociatedObject(item, &kSearchWidthKey, c, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    NSLayoutConstraint *sc = item ? objc_getAssociatedObject(item, &kSearchWidthKey) : nil;
+    if (sc && afterGear > 0) {
+        CGFloat art = MAX(kSLSearchMin + 6, MIN(kSearchArt, NSWidth(self.bounds) - 4 - afterGear));
+        CGFloat k = art - (NSWidth(f.frame) - NSWidth(item.bounds));
+        if (fabs(sc.constant - k) > 0.5) sc.constant = k;
+    }
     if (f) tl_move(self, search, f, NSWidth(self.bounds) - 4 - NSWidth(f.frame), 1);
-    if (bc) tl_overflow(self, f, afterEye, afterGear);
     static CGFloat lastW; static int logs;
     if (NSWidth(self.bounds) != lastW && NSWidth(self.bounds) < 520 && logs < 80) {
         lastW = NSWidth(self.bounds); logs++;
@@ -3145,6 +3179,14 @@ static NSSplitView *tl_split(NSView *v) {
             NSStringFromSize(bw.minSize), NSStringFromSize(bw.contentMinSize), NSStringFromSize(bw.contentView.fittingSize)];
         [d appendFormat:@" splitview %s delegate %s fit %@:", object_getClassName(split), object_getClassName(split.delegate), NSStringFromSize(split.fittingSize)];
         for (NSView *sv in split.subviews) [d appendFormat:@" [%s w %.0f fit %.0f]", object_getClassName(sv), NSWidth(sv.frame), sv.fittingSize.width];
+        if (lastW < 470) {
+            NSView *content = nil; for (NSView *pane in split.arrangedSubviews) if (NSWidth(pane.frame) > NSWidth(content.frame)) content = pane;
+            NSMutableArray *req = [NSMutableArray array];
+            for (NSLayoutConstraint *c in [content constraintsAffectingLayoutForOrientation:NSLayoutConstraintOrientationHorizontal])
+                if (c.priority >= 999 && c.constant > 40) [req addObject:[NSString stringWithFormat:@"%s.%ld %s %.0f (%s)", object_getClassName(c.firstItem), (long)c.firstAttribute,
+                    c.relation == NSLayoutRelationGreaterThanOrEqual ? ">=" : c.relation == NSLayoutRelationEqual ? "==" : "<=", c.constant, object_getClassName(c.secondItem)]];
+            [d appendFormat:@" content-required: %@;", [req componentsJoinedByString:@", "]];
+        }
         NSSplitViewController *svc = [split.delegate isKindOfClass:NSSplitViewController.class] ? (NSSplitViewController *)split.delegate : nil;
         for (NSSplitViewItem *i in svc.splitViewItems) [d appendFormat:@" split %s min %.0f collapsed %d width %.0f fit %.0f;", object_getClassName(i.viewController), i.minimumThickness, i.collapsed,
             NSWidth(i.viewController.view.frame), i.viewController.view.fittingSize.width];
@@ -3194,7 +3236,8 @@ static void tl_insert_quicklook(id controller, NSToolbar *tb) {
 }
 
 static void tl_style_item(NSToolbarItem *it) {
-    if (tl_is(it, "TArrangementToolbarItem") || tl_is(it, "TShareToolbarItem") || tl_is(it, "TTagsToolbarItem")) {
+    if (tl_is(it, "TArrangementToolbarItem") || tl_is(it, "TShareToolbarItem") || tl_is(it, "TTagsToolbarItem")
+        || [it.itemIdentifier isEqualToString:NSToolbarSpaceItemIdentifier]) {
         if ([it respondsToSelector:@selector(setHidden:)] && !it.hidden) it.hidden = YES;
     } else if (tl_is(it, "TQuickLookToolbarItem")) {
         if (!it.action) it.action = NSSelectorFromString(@"cmdQuickLookFromToolbar:");
@@ -3268,13 +3311,37 @@ static void tl_pill(NSView *bar) {
 - (void)layout { ZKOrig(void); tl_pill(self); }
 @end
 
+static const CGFloat kSLViewMinW = 192, kSLViewMinH = 128, kSLFlowMinH = 180, kSLColumnMinW = 208;
+@interface TPS_TBrowserViewController_min : NSObject @end
+@implementation TPS_TBrowserViewController_min
+- (NSSize)minimumViewSize {
+    NSScrollView *sv = [self respondsToSelector:@selector(scrollView)] ? ((id (*)(id, SEL))objc_msgSend)(self, @selector(scrollView)) : nil;
+    NSEdgeInsets in = [sv isKindOfClass:NSScrollView.class] ? sv.contentInsets : NSEdgeInsetsZero;
+    CGFloat h = kSLViewMinH + (tl_is(self, "TGalleryCollectionViewController") ? kSLFlowMinH : 0);
+    return NSMakeSize(kSLViewMinW + in.left + in.right, h + in.top + in.bottom);
+}
+@end
+@interface TPS_TColumnViewController_min : NSObject @end
+@implementation TPS_TColumnViewController_min
+- (NSSize)minimumViewSize { NSSize s = ZKOrig(NSSize); s.width += kSLColumnMinW - kSLViewMinW; return s; }
+@end
+@interface TPS_TSidebarViewController_min : NSObject @end
+@implementation TPS_TSidebarViewController_min
+- (double)minimumSidebarWidth {
+    double sl = ZKOrig(double) - 8, opt = 0;
+    SEL ow = NSSelectorFromString(@"optimalWidth");
+    if ([self respondsToSelector:ow]) opt = ((double (*)(id, SEL))objc_msgSend)(self, ow);
+    return MAX(sl, opt);
+}
+@end
 @interface TPS_TBrowserWindow_min : NSWindow @end
 @implementation TPS_TBrowserWindow_min
-- (void)setMinSize:(NSSize)s { ZKOrig(void, NSMakeSize(kSLMinW, kSLMinH)); }
+- (void)setMinSize:(NSSize)s { ZKOrig(void, NSMakeSize(MIN(s.width, kSLMinW), MIN(s.height, kSLMinH))); }
 @end
 @interface TPS_TSidebarSplitViewItem : NSSplitViewItem @end
 @implementation TPS_TSidebarSplitViewItem
 - (BOOL)canCollapseFromWindowResize { return NO; }
+- (BOOL)canCollapse { return NO; }
 @end
 @interface TPS_NSToolbarItemGroup : NSToolbarItem @end
 @implementation TPS_NSToolbarItemGroup
@@ -3294,6 +3361,8 @@ static void tl_pill(NSView *bar) {
     NSToolbarItem *it = [self valueForKey:@"item"];
     if ([it isKindOfClass:NSToolbarItemGroup.class] && ((NSToolbarItemGroup *)it).subitems.count == 4 && tl_toolbar_view(self))
         s.width = MAX(s.width, 28 + 27 + 27 + 29 + 2);
+    if ([it isKindOfClass:NSSearchToolbarItem.class] && tl_toolbar_view(self) && [tb_kind(self.window) isEqualToString:@"unified"])
+        s.width = MIN(s.width, kSLSearchMin + 6);
     return s;
 }
 @end
@@ -3317,7 +3386,10 @@ void toolbar_install(void) {
     BOOL v = objc_getClass("NSToolbarView") && ZKSwizzle(TPS_NSToolbarView_tl, NSToolbarView);
     BOOL sf = ZKSwizzle(TPS_NSSearchField_tl, NSSearchField) && ZKSwizzle(TPS_NSSearchFieldCell_tl, NSSearchFieldCell)
         && (!objc_getClass("SGTSearchFieldCell") || ZKSwizzle(TPS_SGTSearchFieldCell, SGTSearchFieldCell));
-    BOOL mw = objc_getClass("TBrowserWindow") && ZKSwizzle(TPS_TBrowserWindow_min, TBrowserWindow);
+    BOOL mw = objc_getClass("TBrowserWindow") && ZKSwizzle(TPS_TBrowserWindow_min, TBrowserWindow)
+        && (!objc_getClass("TBrowserViewController") || ZKSwizzle(TPS_TBrowserViewController_min, TBrowserViewController))
+        && (!objc_getClass("TColumnViewController") || ZKSwizzle(TPS_TColumnViewController_min, TColumnViewController))
+        && (!objc_getClass("TSidebarViewController") || ZKSwizzle(TPS_TSidebarViewController_min, TSidebarViewController));
     BOOL sv = objc_getClass("TSidebarSplitViewItem") && ZKSwizzle(TPS_TSidebarSplitViewItem, TSidebarSplitViewItem);
     BOOL ig = ZKSwizzle(TPS_NSToolbarItemGroup, NSToolbarItemGroup) && ZKSwizzle(TPS_NSSearchToolbarItem, NSSearchToolbarItem)
         && (!objc_getClass("NSToolbarItemViewer") || ZKSwizzle(TPS_NSToolbarItemViewer, NSToolbarItemViewer))
