@@ -13,3 +13,4 @@ void scopebar_install(void);
 
 NSArray<NSURL *> *tps_browser_selected_urls(id browserViewController);
 void tps_dump_window(NSWindow *w);
+void tl_browse_animate(NSWindow *w, BOOL show, CGFloat side, CGFloat (^apply)(void));
