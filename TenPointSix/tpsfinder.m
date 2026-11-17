@@ -2122,6 +2122,7 @@ static void bb_layout(NSPathCell *c, NSRect f, NSView *v, BBItem *out, NSUIntege
 // SL: with the toolbar showing the status bar can't be hidden (its menu item is off); with the toolbar hidden it can,
 // and bringing the toolbar back brings the status bar with it
 static BOOL bb_call_bool(id o, const char *sel) { SEL s = sel_registerName(sel); return [o respondsToSelector:s] && ((BOOL (*)(id, SEL))objc_msgSend)(o, s); }
+BOOL tl_pill_active(NSWindow *w);
 static BOOL bb_status_logic(void) {
     Class wc = objc_getClass("TBrowserWindowController"), bw = objc_getClass("TBrowserWindow");
     SEL vs = sel_registerName("validateToggleStatusBar:"), ts = @selector(toggleToolbarShown:), cs = sel_registerName("cmdToggleStatusBar:");
@@ -2135,6 +2136,7 @@ static BOOL bb_status_logic(void) {
     method_setImplementation(tm, imp_implementationWithBlock(^(NSWindow *me, id sender) {
         ((void (*)(id, SEL, id))to)(me, ts, sender);
         id c = me.windowController;
+        if (tl_pill_active(me)) return;                                       // the pill's motion brings it back itself
         if (bb_ours(me) && me.toolbar.isVisible && [c respondsToSelector:cs] && !bb_call_bool(c, "isStatusBarVisible")) ((void (*)(id, SEL, id))objc_msgSend)(c, cs, nil);
     }));
     return YES;
@@ -3545,6 +3547,124 @@ static const CGFloat kSLViewMinW = 192, kSLViewMinH = 128, kSLFlowMinH = 180, kS
 - (BOOL)canCollapseFromWindowResize { return NO; }
 - (BOOL)canCollapse { return NO; }                 // a drag stops at the floor (SL's splitter never collapses); hiding still collapses it
 @end
+// SL's pill (VM 2026-11-25, frames sl-vm-pillback-*): ONE window-frame motion with the change itself — the top-right corner
+// stays, the left edge sweeps over the sidebar like a curtain (the sidebar's right edge and the list don't move), the toolbar
+// row grows or folds with the height. Shared with the harness: apply() makes the change (Finder: its own browse-mode switch)
+static const CGFloat kSLToolbarRow = 32, kSLPillDuration = 0.25;           // titlebar.m's kToolbarRow; Finder's own group's
+static char kPillSideKey;
+// the curtain: while the window's edge moves, the split keeps both panes whole — the file pane right-aligned at its width, the
+// sidebar full width just left of it (past the window's edge, which clips it) — as SL's splitter did; AppKit's own layout
+// would squeeze the sidebar against the edge instead
+static char kCurtainKey;
+@interface TPSCurtain : NSObject
+@property (weak) NSView *sidebar, *main, *divider;
+@property CGFloat side, mainW, gap;
+@property BOOL show;
+@end
+@implementation TPSCurtain @end
+static void tl_curtain_apply(NSSplitView *sp) {
+    TPSCurtain *c = objc_getAssociatedObject(sp, &kCurtainKey);
+    if (!c || !c.main) return;
+    CGFloat W = NSWidth(sp.bounds), H = NSHeight(sp.bounds);
+    NSRect m = NSMakeRect(W - c.mainW, 0, c.mainW, H), sd = NSMakeRect(NSMinX(m) - c.gap - c.side, 0, c.side, H);
+    if (!NSEqualRects(c.main.frame, m)) c.main.frame = m;
+    if (c.sidebar && !NSEqualRects(c.sidebar.frame, sd)) c.sidebar.frame = sd;
+    if (c.show && c.sidebar.hidden) c.sidebar.hidden = NO;                  // showing: whole from the start (hiding: AppKit hides it at the end)
+    if (c.divider) { NSRect dv = c.divider.frame; dv.origin.x = NSMinX(m) - c.gap - (NSWidth(dv) - c.gap) / 2; if (!NSEqualRects(c.divider.frame, dv)) c.divider.frame = dv; }
+}
+@interface TPS_NSSplitView_pill : NSSplitView @end
+BOOL tl_pill_active(NSWindow *w);
+@implementation TPS_NSSplitView_pill
+- (void)layout {
+    ZKOrig(void);
+    tl_curtain_apply(self);
+    NSView *tf = self.window.contentView.superview;                             // a visible toolbar's height isn't re-asked per resize step: ask
+    SEL n = NSSelectorFromString(@"_noteToolbarLayoutChanged");
+    if (tl_pill_active(self.window) && [tf respondsToSelector:n]) ((void (*)(id, SEL))objc_msgSend)(tf, n);
+}
+@end
+// the toolbar row folds/grows with the window's motion (titlebar.m asks tps_pill_row); a hiding toolbar really goes at the end
+static __weak NSWindow *gPillWindow; static __weak NSToolbar *gPillToolbar;
+static BOOL gPillShow, gPillHidePending; static NSRect gPillFrom, gPillTo;
+BOOL tl_pill_active(NSWindow *w) { return w && w == gPillWindow; }
+CGFloat tps_pill_row(NSWindow *w) {
+    if (!tl_pill_active(w)) return -1;
+    CGFloat e = !NSEqualRects(gPillFrom, gPillTo) ? (NSWidth(gPillTo) != NSWidth(gPillFrom) ? (NSWidth(w.frame) - NSWidth(gPillFrom)) / (NSWidth(gPillTo) - NSWidth(gPillFrom))
+                                                                                          : (NSHeight(w.frame) - NSHeight(gPillFrom)) / (NSHeight(gPillTo) - NSHeight(gPillFrom))) : 0;
+    e = MAX(0, MIN(1, e));
+    return round(kSLToolbarRow * (gPillShow ? e : 1 - e));
+}
+@interface TPS_NSToolbar_pill : NSToolbar @end
+@implementation TPS_NSToolbar_pill
+- (void)setVisible:(BOOL)v {
+    if (!v && self == gPillToolbar && !gPillShow && gPillWindow) { gPillHidePending = YES; return; }   // folds with the window first
+    ZKOrig(void, v);
+}
+@end
+void tl_browse_animate(NSWindow *w, BOOL show, CGFloat side, CGFloat (^apply)(void)) {   // apply: the change; returns the height it adds/frees
+    NSRect f = w.frame;
+    gPillWindow = w; gPillToolbar = w.toolbar; gPillShow = show; gPillHidePending = NO; gPillFrom = gPillTo = f;
+    NSSplitView *sp = tl_split(w.contentView);
+    TPSCurtain *cur = nil;
+    if (sp && side > 0) {                                                       // before the change: the panes as they are
+        NSView *sb = nil, *mn = nil;
+        for (NSView *pane in sp.arrangedSubviews) { if (!sb || NSMinX(pane.frame) < NSMinX(sb.frame)) sb = pane; }
+        for (NSView *pane in sp.arrangedSubviews) if (pane != sb) mn = pane;
+        if (!show && sp.arrangedSubviews.count < 2) mn = sb, sb = nil;
+        if (show) {                                                             // sidebar collapsed: it's the hidden pane
+            for (NSView *pane in sp.arrangedSubviews) if (pane.hidden) sb = pane;
+            for (NSView *pane in sp.arrangedSubviews) if (!pane.hidden) mn = pane;
+        }
+        cur = [TPSCurtain new];
+        cur.sidebar = sb; cur.main = mn; cur.gap = sp.dividerThickness;
+        cur.side = side - sp.dividerThickness; cur.mainW = NSWidth(mn.frame); cur.show = show;
+        for (NSView *v in sp.subviews) if ([NSStringFromClass(v.class) containsString:@"Divider"]) cur.divider = v;
+    }
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) {
+        c.duration = kSLPillDuration; c.allowsImplicitAnimation = YES;
+        c.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        if (cur) objc_setAssociatedObject(sp, &kCurtainKey, cur, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CGFloat dh = apply(), dx = show ? -side : side, sh = show ? dh : -dh;
+        gPillTo = NSMakeRect(NSMinX(f) + dx, NSMinY(f) - sh, NSWidth(f) - dx, NSHeight(f) + sh);
+        [[w animator] setFrame:gPillTo display:YES];
+    } completionHandler:^{
+        NSToolbar *tb = gPillToolbar; BOOL hide = gPillHidePending;
+        gPillWindow = nil; gPillToolbar = nil; gPillHidePending = NO;
+        if (hide && tb.isVisible) [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) { c.duration = 0; tb.visible = NO; }];
+        w.contentView.superview.needsLayout = YES;
+        if (!sp) return;
+        objc_setAssociatedObject(sp, &kCurtainKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        sp.needsLayout = YES; [sp layoutSubtreeIfNeeded];
+    }];
+}
+@interface TPS_TBrowserWindowController_mode : NSObject @end
+@implementation TPS_TBrowserWindowController_mode
+- (void)animateToBrowseMode:(BOOL)browse {
+    NSWindow *w = [self respondsToSelector:@selector(window)] ? ((id (*)(id, SEL))objc_msgSend)(self, @selector(window)) : nil;
+    if (!bb_ours(w) || w.toolbar.isVisible == browse || (w.styleMask & NSWindowStyleMaskFullScreen)) { ZKOrig(void, browse); return; }
+    NSSplitView *sp = tl_split(w.contentView);
+    CGFloat side = 0;
+    if (browse) side = [objc_getAssociatedObject(w, &kPillSideKey) doubleValue];   // exactly what hiding took (no creeping)
+    else {
+        for (NSView *pane in sp.arrangedSubviews) if (!pane.hidden && NSMinX(pane.frame) < 1 && NSWidth(pane.frame) < NSWidth(sp.bounds) - 1) side = NSWidth(pane.frame);
+        if (side > 0) side += sp.dividerThickness;
+        objc_setAssociatedObject(w, &kPillSideKey, @(side), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CGFloat sbBefore = bb_call_bool(self, "isStatusBarVisible") ? (w.toolbar.isVisible ? kStatusBarHeight : kStatusBarTopHeight) : 0;
+    IMP orig = (IMP)ZKOriginalImplementation(self, _cmd, __PRETTY_FUNCTION__);
+    __block CGFloat sbAfter = 0;
+    id me = self; SEL cmd = _cmd;
+    tl_browse_animate(w, browse, side, ^CGFloat {
+        ((void (*)(id, SEL, BOOL))orig)(me, cmd, browse);
+        SEL cs = sel_registerName("cmdToggleStatusBar:");                  // SL: the toolbar brings the status bar back, in the same motion
+        if (browse && !bb_call_bool(me, "isStatusBarVisible") && [me respondsToSelector:cs]) ((void (*)(id, SEL, id))objc_msgSend)(me, cs, nil);
+        sbAfter = bb_call_bool(me, "isStatusBarVisible") ? (browse ? kStatusBarHeight : kStatusBarTopHeight) : 0;
+        return kSLToolbarRow + fabs(sbAfter - sbBefore);
+    });
+    tl_log([NSString stringWithFormat:@"pill: browse %d, sidebar %.0f, status %.0f→%.0f, frame %@ → %@", browse, side, sbBefore, sbAfter, NSStringFromRect(w.frame), NSStringFromRect(w.animator.frame)]);
+}
+@end
+
 @interface TPS_NSToolbarItemGroup : NSToolbarItem @end
 @implementation TPS_NSToolbarItemGroup
 - (NSToolbarItemGroupControlRepresentation)controlRepresentation { return NSToolbarItemGroupControlRepresentationExpanded; }
@@ -3594,7 +3714,9 @@ void toolbar_install(void) {
         && (!objc_getClass("TBrowserViewController") || ZKSwizzle(TPS_TBrowserViewController_min, TBrowserViewController))
         && (!objc_getClass("TColumnViewController") || ZKSwizzle(TPS_TColumnViewController_min, TColumnViewController))
         && (!objc_getClass("TSidebarViewController") || ZKSwizzle(TPS_TSidebarViewController_min, TSidebarViewController));
-    BOOL sv = objc_getClass("TSidebarSplitViewItem") && ZKSwizzle(TPS_TSidebarSplitViewItem, TSidebarSplitViewItem);
+    BOOL sv = objc_getClass("TSidebarSplitViewItem") && ZKSwizzle(TPS_TSidebarSplitViewItem, TSidebarSplitViewItem)
+        && (!objc_getClass("TBrowserWindowController") || ZKSwizzle(TPS_TBrowserWindowController_mode, TBrowserWindowController))
+        && ZKSwizzle(TPS_NSSplitView_pill, NSSplitView) && ZKSwizzle(TPS_NSToolbar_pill, NSToolbar);
     BOOL ig = ZKSwizzle(TPS_NSToolbarItemGroup, NSToolbarItemGroup) && ZKSwizzle(TPS_NSSearchToolbarItem, NSSearchToolbarItem)
         && (!objc_getClass("NSToolbarItemViewer") || ZKSwizzle(TPS_NSToolbarItemViewer, NSToolbarItemViewer))
         &&(!objc_getClass("NSToolbarClippedItemsIndicator") || ZKSwizzle(TPS_NSToolbarClippedItemsIndicator, NSToolbarClippedItemsIndicator));

@@ -14,3 +14,4 @@ void scopebar_install(void);     // SL search scope bar
 
 NSArray<NSURL *> *tps_browser_selected_urls(id browserViewController);   // Finder's selected nodes as file URLs
 void tps_dump_window(NSWindow *w);                                         // debug: the window's view tree to the log
+void tl_browse_animate(NSWindow *w, BOOL show, CGFloat side, CGFloat (^apply)(void));   // SL's pill motion (harness too): apply makes the change, returns the height it adds/frees
