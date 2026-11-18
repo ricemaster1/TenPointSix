@@ -239,7 +239,15 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
                 SEL ua = NSSelectorFromString(@"_updateAttributesFromItemIncludingFont:includingColor:");
                 if ([item respondsToSelector:ua]) ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(item, ua, NO, YES);
                 item.needsDisplay = YES;
-                for (NSView *o in mb_overlays.allObjects) { NSView *t = objc_getAssociatedObject(o, "titles"); if (t == item.superview) mb_overlay(o, t); }
+                SEL ia = NSSelectorFromString(@"_isAppleMenu");
+                static int logged; if (logged++ < 16) mb_log([NSString stringWithFormat:@"highlight %d %s %@ apple %d", on, object_getClassName(item), NSStringFromRect(item.frame),
+                                                                [item respondsToSelector:ia] && ((BOOL (*)(id, SEL))objc_msgSend)(item, ia)]);
+                for (NSView *o in mb_overlays.allObjects) {
+                    NSView *t = objc_getAssociatedObject(o, "titles");
+                    if (t != item.superview) for (NSView *i in t.subviews)
+                        if ([NSStringFromClass(i.class) containsString:@"ItemView"]) objc_setAssociatedObject(i, &kLitKey, @(on && NSEqualRects(i.frame, item.frame)), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    mb_overlay(o, t);
+                }
             }
         }, &hiOrig);
         static IMP selOrig;
@@ -257,12 +265,9 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
             id img = ((id (*)(id, SEL))imageOrig)(me, @selector(image));
             SEL is = NSSelectorFromString(@"_isAppleMenuItem");
             if (![me respondsToSelector:is] || !((BOOL (*)(id, SEL))objc_msgSend)(me, is)) return img;
-            NSImage *sl = mb_art(@"menubar-apple");
-            if (!sl) return img;
-            NSImage *out = [sl copy];
-            out.size = NSMakeSize(22, 22);
-            out.template = NO;
-            return out;
+            static NSImage *blank;
+            if (!blank) { blank = [NSImage imageWithSize:NSMakeSize(22, 22) flipped:NO drawingHandler:^BOOL(NSRect r) { return YES; }]; blank.template = NO; }
+            return blank;
         }, &imageOrig);
         mb_log([NSString stringWithFormat:@"install: bar %d opaque %d titles %d ctfont %d font %d/%d/%d apple %d/%d untitled %d highlight %d pill %d", root, opaque, titles, font, drawFont, measureFont, sized, apple, appleDraw, untitled, hi, pillHook]);
         SEL is = NSSelectorFromString(@"_menuBarImpl"), es = NSSelectorFromString(@"forEachRepresentationViewDo:");
