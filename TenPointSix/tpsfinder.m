@@ -3558,10 +3558,34 @@ static char kPillSideKey;
 static char kCurtainKey;
 @interface TPSCurtain : NSObject
 @property (weak) NSView *sidebar, *main, *divider;
+@property (weak) NSSplitViewItem *item;                                          // the sidebar's: Finder (un)collapses it on its own clock
 @property CGFloat side, mainW, gap;
-@property BOOL show;
+@property BOOL show, moved;                                                      // moved: our frame motion is over
+@property NSTimeInterval started, flipped;
 @end
 @implementation TPSCurtain @end
+// the curtain lets go only once the sidebar has really settled — collapsed and hidden, or expanded with Finder's own
+// expand run — whenever Finder gets to it (its browse-mode switch (un)collapses it after our motion), or after 1.5 s
+static BOOL tl_curtain_settled(TPSCurtain *c) {
+    NSTimeInterval now = NSDate.timeIntervalSinceReferenceDate;
+    if (now - c.started > 1.5) return YES;
+    if (!c.moved || !c.item) return !c.item && c.moved;
+    if (c.item.collapsed == c.show) { c.flipped = 0; return NO; }
+    if (!c.flipped) c.flipped = now;
+    return c.show ? now - c.flipped > 0.35 : c.sidebar.hidden || now - c.flipped > 0.35;
+}
+static void tl_curtain_release(NSSplitView *sp) {
+    objc_setAssociatedObject(sp, &kCurtainKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    sp.needsLayout = YES; [sp layoutSubtreeIfNeeded];
+}
+static void tl_curtain_watch(NSSplitView *sp) {                                 // after our motion: poll until settled
+    __weak NSSplitView *wsp = sp;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        NSSplitView *s2 = wsp; TPSCurtain *c = s2 ? objc_getAssociatedObject(s2, &kCurtainKey) : nil;
+        if (!c) return;
+        if (tl_curtain_settled(c)) tl_curtain_release(s2); else { s2.needsLayout = YES; tl_curtain_watch(s2); }
+    });
+}
 static void tl_curtain_apply(NSSplitView *sp) {
     TPSCurtain *c = objc_getAssociatedObject(sp, &kCurtainKey);
     if (!c || !c.main) return;
@@ -3606,19 +3630,24 @@ void tl_browse_animate(NSWindow *w, BOOL show, CGFloat side, CGFloat (^apply)(vo
     gPillWindow = w; gPillToolbar = w.toolbar; gPillShow = show; gPillHidePending = NO; gPillFrom = gPillTo = f;
     NSSplitView *sp = tl_split(w.contentView);
     TPSCurtain *cur = nil;
-    if (sp && side > 0) {                                                       // before the change: the panes as they are
-        NSView *sb = nil, *mn = nil;
-        for (NSView *pane in sp.arrangedSubviews) { if (!sb || NSMinX(pane.frame) < NSMinX(sb.frame)) sb = pane; }
-        for (NSView *pane in sp.arrangedSubviews) if (pane != sb) mn = pane;
-        if (!show && sp.arrangedSubviews.count < 2) mn = sb, sb = nil;
-        if (show) {                                                             // sidebar collapsed: it's the hidden pane
-            for (NSView *pane in sp.arrangedSubviews) if (pane.hidden) sb = pane;
-            for (NSView *pane in sp.arrangedSubviews) if (!pane.hidden) mn = pane;
+    if (sp && side > 0) {                                                       // before the change: the panes, from the split's items
+        NSSplitViewController *svc = [sp.delegate isKindOfClass:NSSplitViewController.class] ? (NSSplitViewController *)sp.delegate : nil;
+        NSSplitViewItem *sbItem = nil; NSView *sb = nil, *mn = nil;
+        for (NSSplitViewItem *it in svc.splitViewItems) {
+            NSView *pane = nil;
+            for (NSView *p in sp.arrangedSubviews) if ([it.viewController.view isDescendantOf:p]) pane = p;
+            BOOL isSide = it.behavior == NSSplitViewItemBehaviorSidebar || [NSStringFromClass(it.class) containsString:@"Sidebar"];
+            if (isSide) { sbItem = it; sb = pane; } else if (!mn) mn = pane;
         }
-        cur = [TPSCurtain new];
-        cur.sidebar = sb; cur.main = mn; cur.gap = sp.dividerThickness;
-        cur.side = side - sp.dividerThickness; cur.mainW = NSWidth(mn.frame); cur.show = show;
-        for (NSView *v in sp.subviews) if ([NSStringFromClass(v.class) containsString:@"Divider"]) cur.divider = v;
+        if (mn && sb) {
+            cur = [TPSCurtain new];
+            cur.sidebar = sb; cur.main = mn; cur.item = sbItem; cur.gap = sp.dividerThickness;
+            cur.side = side - sp.dividerThickness; cur.mainW = NSWidth(mn.frame); cur.show = show;
+            cur.started = NSDate.timeIntervalSinceReferenceDate;
+            for (NSView *v in sp.subviews) if ([NSStringFromClass(v.class) containsString:@"Divider"]) cur.divider = v;
+        }
+        tl_log([NSString stringWithFormat:@"pill curtain: show %d sidebar %s %@ hidden %d collapsed %d, main %@, side %.0f", show, object_getClassName(sb), NSStringFromRect(sb.frame), sb.hidden,
+                sbItem.collapsed, NSStringFromRect(mn.frame), side]);
     }
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) {
         c.duration = kSLPillDuration; c.allowsImplicitAnimation = YES;
@@ -3632,9 +3661,10 @@ void tl_browse_animate(NSWindow *w, BOOL show, CGFloat side, CGFloat (^apply)(vo
         gPillWindow = nil; gPillToolbar = nil; gPillHidePending = NO;
         if (hide && tb.isVisible) [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) { c.duration = 0; tb.visible = NO; }];
         w.contentView.superview.needsLayout = YES;
-        if (!sp) return;
-        objc_setAssociatedObject(sp, &kCurtainKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        sp.needsLayout = YES; [sp layoutSubtreeIfNeeded];
+        TPSCurtain *c = sp ? objc_getAssociatedObject(sp, &kCurtainKey) : nil;
+        if (!c) return;
+        c.moved = YES;
+        if (tl_curtain_settled(c)) tl_curtain_release(sp); else tl_curtain_watch(sp);
     }];
 }
 @interface TPS_TBrowserWindowController_mode : NSObject @end
