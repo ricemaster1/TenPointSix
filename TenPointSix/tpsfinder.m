@@ -1937,6 +1937,7 @@ static void bb_status_slider(NSView *v, NSView *bar, id controller, BOOL top) {
     for (NSView *s in v.subviews) bb_status_slider(s, bar, controller, top);
 }
 
+BOOL tl_pill_active(NSWindow *w);                                              // the toolbar pill's motion (toolbar section)
 @interface TPS_TStatusBarController : NSViewController @end
 @implementation TPS_TStatusBarController
 - (void)viewDidLayout {
@@ -2122,7 +2123,6 @@ static void bb_layout(NSPathCell *c, NSRect f, NSView *v, BBItem *out, NSUIntege
 // SL: with the toolbar showing the status bar can't be hidden (its menu item is off); with the toolbar hidden it can,
 // and bringing the toolbar back brings the status bar with it
 static BOOL bb_call_bool(id o, const char *sel) { SEL s = sel_registerName(sel); return [o respondsToSelector:s] && ((BOOL (*)(id, SEL))objc_msgSend)(o, s); }
-BOOL tl_pill_active(NSWindow *w);
 static BOOL bb_status_logic(void) {
     Class wc = objc_getClass("TBrowserWindowController"), bw = objc_getClass("TBrowserWindow");
     SEL vs = sel_registerName("validateToggleStatusBar:"), ts = @selector(toggleToolbarShown:), cs = sel_registerName("cmdToggleStatusBar:");
@@ -3531,141 +3531,251 @@ static const CGFloat kSLViewMinW = 192, kSLViewMinH = 128, kSLFlowMinH = 180, kS
 @end
 @interface TPS_TSidebarViewController_min : NSObject @end
 @implementation TPS_TSidebarViewController_min
-- (double)minimumSidebarWidth {                                                // never below where Finder snaps it (every name whole)
-    double sl = ZKOrig(double) - 8, opt = 0;                                    // SL's floor: scroller + 120 (Sequoia: + 128)
-    SEL ow = NSSelectorFromString(@"optimalWidth");
-    if ([self respondsToSelector:ow]) opt = ((double (*)(id, SEL))objc_msgSend)(self, ow);
-    return MAX(sl, opt);
+- (double)minimumSidebarWidth { return ZKOrig(double) - 8; }                   // SL's floor: scroller + 120 (Sequoia: + 128); a shrinking window squeezes it there
+@end
+@interface TPS_TSidebarSplitViewController : NSSplitViewController @end
+@implementation TPS_TSidebarSplitViewController
+- (CGFloat)splitView:(NSSplitView *)sv constrainSplitPosition:(CGFloat)p ofSubviewAt:(NSInteger)i {   // a drag stops where Finder snaps it (every name whole)
+    CGFloat r = ZKOrig(CGFloat, sv, p, i);
+    SEL ow = NSSelectorFromString(@"sidebarOptimalWidth");
+    return [self respondsToSelector:ow] ? MAX(r, ((double (*)(id, SEL))objc_msgSend)(self, ow)) : r;
 }
 @end
+static char kPillLockKey;                                                       // the pill's frame: Finder's own resizes (at once, and animated later) don't land
+static NSRect tl_pill_frame(NSWindow *w, NSRect f) { NSValue *v = objc_getAssociatedObject(w, &kPillLockKey); return v ? v.rectValue : f; }
 @interface TPS_TBrowserWindow_min : NSWindow @end
 @implementation TPS_TBrowserWindow_min
 - (void)setMinSize:(NSSize)s { ZKOrig(void, NSMakeSize(MIN(s.width, kSLMinW), MIN(s.height, kSLMinH))); }   // never above SL's: the views' constraints decide
+- (void)setFrame:(NSRect)f display:(BOOL)d { ZKOrig(void, tl_pill_frame(self, f), d); }
+- (void)setFrame:(NSRect)f display:(BOOL)d animate:(BOOL)a { ZKOrig(void, tl_pill_frame(self, f), d, a); }
 @end
 @interface TPS_TSidebarSplitViewItem : NSSplitViewItem @end
 @implementation TPS_TSidebarSplitViewItem
 - (BOOL)canCollapseFromWindowResize { return NO; }
 - (BOOL)canCollapse { return NO; }                 // a drag stops at the floor (SL's splitter never collapses); hiding still collapses it
 @end
-// SL's pill (VM 2026-11-25, frames sl-vm-pillback-*): ONE window-frame motion with the change itself — the top-right corner
-// stays, the left edge sweeps over the sidebar like a curtain (the sidebar's right edge and the list don't move), the toolbar
-// row grows or folds with the height. Shared with the harness: apply() makes the change (Finder: its own browse-mode switch)
-static const CGFloat kSLToolbarRow = 32, kSLPillDuration = 0.25;           // titlebar.m's kToolbarRow; Finder's own group's
-static char kPillSideKey;
-// the curtain: while the window's edge moves, the split keeps both panes whole — the file pane right-aligned at its width, the
-// sidebar full width just left of it (past the window's edge, which clips it) — as SL's splitter did; AppKit's own layout
-// would squeeze the sidebar against the edge instead
-static char kCurtainKey;
-@interface TPSCurtain : NSObject
-@property (weak) NSView *sidebar, *main, *divider;
-@property (weak) NSSplitViewItem *item;                                          // the sidebar's: Finder (un)collapses it on its own clock
-@property CGFloat side, mainW, gap;
-@property BOOL show, moved;                                                      // moved: our frame motion is over
-@property NSTimeInterval started, flipped;
+// SL's pill, as SL Finder does it (RE'd: -[TBrowserWindowController animateToBrowseMode:], getBrowseModeAnimationInfo:,
+// getContainerModeAnimationInfo:, configureForBrowseMode:): the window is photographed (its toolbar items apart), hidden,
+// switched at once, photographed again, and an overlay window of layers cut from the two photos plays the change —
+// the title/toolbar band stretched (100-pt caps, TCA3PartLayer) and cross-faded, the toolbar items faded, the sidebar
+// shrunk to nothing at the window's new left edge (its content pinned left), the file area and status bar moved/faded,
+// the window's shadow following — 0.33 s ease-in-out; then the real window comes back. Shared with the harness: apply()
+// makes the change (Finder: its own browse-mode switch) and returns the height it adds/frees
+static const CGFloat kSLPillDuration = 0.33, kSLBandCap = 100;
+static char kPillSideKey, kPillFramesKey;
+static BOOL gPillRunning;
+BOOL tl_pill_active(NSWindow *w) { return gPillRunning; }
+
+@interface TLPhoto : NSObject                                                     // one state of the window: images + rects (top-left)
+@property CGImageRef full, items;
+@property NSRect frame, band, items_r, sidebar, main, status;
+@property CGFloat scale;
 @end
-@implementation TPSCurtain @end
-// the curtain lets go only once the sidebar has really settled — collapsed and hidden, or expanded with Finder's own
-// expand run — whenever Finder gets to it (its browse-mode switch (un)collapses it after our motion), or after 1.5 s
-static BOOL tl_curtain_settled(TPSCurtain *c) {
-    NSTimeInterval now = NSDate.timeIntervalSinceReferenceDate;
-    if (now - c.started > 1.5) return YES;
-    if (!c.moved || !c.item) return !c.item && c.moved;
-    if (c.item.collapsed == c.show) { c.flipped = 0; return NO; }
-    if (!c.flipped) c.flipped = now;
-    return c.show ? now - c.flipped > 0.35 : c.sidebar.hidden || now - c.flipped > 0.35;
-}
-static void tl_curtain_release(NSSplitView *sp) {
-    objc_setAssociatedObject(sp, &kCurtainKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    sp.needsLayout = YES; [sp layoutSubtreeIfNeeded];
-}
-static void tl_curtain_watch(NSSplitView *sp) {                                 // after our motion: poll until settled
-    __weak NSSplitView *wsp = sp;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        NSSplitView *s2 = wsp; TPSCurtain *c = s2 ? objc_getAssociatedObject(s2, &kCurtainKey) : nil;
-        if (!c) return;
-        if (tl_curtain_settled(c)) tl_curtain_release(s2); else { s2.needsLayout = YES; tl_curtain_watch(s2); }
-    });
-}
-static void tl_curtain_apply(NSSplitView *sp) {
-    TPSCurtain *c = objc_getAssociatedObject(sp, &kCurtainKey);
-    if (!c || !c.main) return;
-    CGFloat W = NSWidth(sp.bounds), H = NSHeight(sp.bounds);
-    NSRect m = NSMakeRect(W - c.mainW, 0, c.mainW, H), sd = NSMakeRect(NSMinX(m) - c.gap - c.side, 0, c.side, H);
-    if (!NSEqualRects(c.main.frame, m)) c.main.frame = m;
-    if (c.sidebar && !NSEqualRects(c.sidebar.frame, sd)) c.sidebar.frame = sd;
-    if (c.show && c.sidebar.hidden) c.sidebar.hidden = NO;                  // showing: whole from the start (hiding: AppKit hides it at the end)
-    if (c.divider) { NSRect dv = c.divider.frame; dv.origin.x = NSMinX(m) - c.gap - (NSWidth(dv) - c.gap) / 2; if (!NSEqualRects(c.divider.frame, dv)) c.divider.frame = dv; }
-}
-@interface TPS_NSSplitView_pill : NSSplitView @end
-BOOL tl_pill_active(NSWindow *w);
-@implementation TPS_NSSplitView_pill
-- (void)layout {
-    ZKOrig(void);
-    tl_curtain_apply(self);
-    NSView *tf = self.window.contentView.superview;                             // a visible toolbar's height isn't re-asked per resize step: ask
-    SEL n = NSSelectorFromString(@"_noteToolbarLayoutChanged");
-    if (tl_pill_active(self.window) && [tf respondsToSelector:n]) ((void (*)(id, SEL))objc_msgSend)(tf, n);
-}
+@implementation TLPhoto
+- (void)dealloc { if (_full) CGImageRelease(_full); if (_items) CGImageRelease(_items); }
 @end
-// the toolbar row folds/grows with the window's motion (titlebar.m asks tps_pill_row); a hiding toolbar really goes at the end
-static __weak NSWindow *gPillWindow; static __weak NSToolbar *gPillToolbar;
-static BOOL gPillShow, gPillHidePending; static NSRect gPillFrom, gPillTo;
-BOOL tl_pill_active(NSWindow *w) { return w && w == gPillWindow; }
-CGFloat tps_pill_row(NSWindow *w) {
-    if (!tl_pill_active(w)) return -1;
-    CGFloat e = !NSEqualRects(gPillFrom, gPillTo) ? (NSWidth(gPillTo) != NSWidth(gPillFrom) ? (NSWidth(w.frame) - NSWidth(gPillFrom)) / (NSWidth(gPillTo) - NSWidth(gPillFrom))
-                                                                                          : (NSHeight(w.frame) - NSHeight(gPillFrom)) / (NSHeight(gPillTo) - NSHeight(gPillFrom))) : 0;
-    e = MAX(0, MIN(1, e));
-    return round(kSLToolbarRow * (gPillShow ? e : 1 - e));
+static CGImageRef tl_snap(NSView *v, NSRect r) {                                 // r in v's coordinates
+    NSBitmapImageRep *rep = [v bitmapImageRepForCachingDisplayInRect:r];
+    if (!rep) return NULL;
+    [v cacheDisplayInRect:r toBitmapImageRep:rep];
+    return CGImageRetain(rep.CGImage);
 }
-@interface TPS_NSToolbar_pill : NSToolbar @end
-@implementation TPS_NSToolbar_pill
-- (void)setVisible:(BOOL)v {
-    if (!v && self == gPillToolbar && !gPillShow && gPillWindow) { gPillHidePending = YES; return; }   // folds with the window first
-    ZKOrig(void, v);
+static NSView *tl_find(NSView *v, BOOL (^ok)(NSView *)) {
+    if (ok(v)) return v;
+    for (NSView *s in v.subviews) { NSView *f = tl_find(s, ok); if (f) return f; }
+    return nil;
 }
-@end
-void tl_browse_animate(NSWindow *w, BOOL show, CGFloat side, CGFloat (^apply)(void)) {   // apply: the change; returns the height it adds/frees
-    NSRect f = w.frame;
-    gPillWindow = w; gPillToolbar = w.toolbar; gPillShow = show; gPillHidePending = NO; gPillFrom = gPillTo = f;
+static NSRect tl_top_left(NSView *tf, NSView *v) {                               // v's frame in the window, origin top-left
+    NSRect r = [v convertRect:v.bounds toView:tf];
+    if (!tf.isFlipped) r.origin.y = NSHeight(tf.bounds) - NSMaxY(r);
+    return r;
+}
+static TLPhoto *tl_photo(NSWindow *w) {
+    NSView *tf = w.contentView.superview;
+    [tf layoutSubtreeIfNeeded];
+    TLPhoto *p = [TLPhoto new];
+    p.frame = w.frame; p.scale = w.backingScaleFactor ?: 2;
+    CGFloat W = NSWidth(tf.bounds), H = NSHeight(tf.bounds);
+    p.band = NSMakeRect(0, 0, W, H - NSMaxY(w.contentLayoutRect));             // title row (+ toolbar row)
+    NSView *tv = w.toolbar.isVisible ? tl_find(tf, ^BOOL(NSView *v) { return tl_is(v, "NSToolbarView"); }) : nil;
+    if (tv && !tv.hidden) {                                                     // the toolbar's items apart, as SL does
+        p.items = tl_snap(tv, tv.bounds); p.items_r = tl_top_left(tf, tv);
+        tv.hidden = YES; p.full = tl_snap(tf, tf.bounds); tv.hidden = NO;
+    } else p.full = tl_snap(tf, tf.bounds);
     NSSplitView *sp = tl_split(w.contentView);
-    TPSCurtain *cur = nil;
-    if (sp && side > 0) {                                                       // before the change: the panes, from the split's items
-        NSSplitViewController *svc = [sp.delegate isKindOfClass:NSSplitViewController.class] ? (NSSplitViewController *)sp.delegate : nil;
-        NSSplitViewItem *sbItem = nil; NSView *sb = nil, *mn = nil;
-        for (NSSplitViewItem *it in svc.splitViewItems) {
-            NSView *pane = nil;
-            for (NSView *p in sp.arrangedSubviews) if ([it.viewController.view isDescendantOf:p]) pane = p;
-            BOOL isSide = it.behavior == NSSplitViewItemBehaviorSidebar || [NSStringFromClass(it.class) containsString:@"Sidebar"];
-            if (isSide) { sbItem = it; sb = pane; } else if (!mn) mn = pane;
-        }
-        if (mn && sb) {
-            cur = [TPSCurtain new];
-            cur.sidebar = sb; cur.main = mn; cur.item = sbItem; cur.gap = sp.dividerThickness;
-            cur.side = side - sp.dividerThickness; cur.mainW = NSWidth(mn.frame); cur.show = show;
-            cur.started = NSDate.timeIntervalSinceReferenceDate;
-            for (NSView *v in sp.subviews) if ([NSStringFromClass(v.class) containsString:@"Divider"]) cur.divider = v;
-        }
-        tl_log([NSString stringWithFormat:@"pill curtain: show %d sidebar %s %@ hidden %d collapsed %d, main %@, side %.0f", show, object_getClassName(sb), NSStringFromRect(sb.frame), sb.hidden,
-                sbItem.collapsed, NSStringFromRect(mn.frame), side]);
+    NSView *sb = nil;
+    for (NSView *pane in sp.arrangedSubviews) if (!pane.hidden && NSWidth(pane.frame) > 1 && NSMinX(pane.frame) < 1 && NSWidth(pane.frame) < NSWidth(sp.bounds) - 1) sb = pane;
+    p.sidebar = sb ? tl_top_left(tf, sb) : NSZeroRect;
+    if (sb) p.sidebar = NSMakeRect(NSMinX(p.sidebar), NSMinY(p.sidebar), NSWidth(p.sidebar) + sp.dividerThickness, NSHeight(p.sidebar));
+    NSView *st = tl_find(w.contentView, ^BOOL(NSView *v) { return [NSStringFromClass(v.class) containsString:@"StatusBar"] && !v.hidden && NSHeight(v.frame) > 1 && NSWidth(v.frame) > 40; });
+    p.status = st ? tl_top_left(tf, st) : NSZeroRect;
+    CGFloat top = NSMaxY(p.band), bottom = H;                                    // the file area: under the band, beside the sidebar, off the status bar
+    if (st && NSMinY(p.status) <= top + 1) top = NSMaxY(p.status);
+    if (st && NSMinY(p.status) > top + 1) bottom = NSMinY(p.status);
+    CGFloat left = sb ? NSMaxX(p.sidebar) : 0;
+    p.main = NSMakeRect(left, top, W - left, MAX(0, bottom - top));
+    return p;
+}
+static CALayer *tl_piece(CGImageRef img, NSRect r, NSSize full, CGFloat scale) { // a layer cut from a photo (r: top-left points)
+    CALayer *l = [CALayer layer];
+    l.contents = (__bridge id)img; l.contentsScale = scale;
+    l.contentsRect = CGRectMake(NSMinX(r) / full.width, (full.height - NSMaxY(r)) / full.height, NSWidth(r) / full.width, NSHeight(r) / full.height);   // unit space: y from the image's bottom
+    return l;
+}
+static CALayer *tl_strip(CGImageRef img, NSRect r, NSSize full, CGFloat scale) {  // stretched across only: SL's 100-pt caps
+    CALayer *l = tl_piece(img, r, full, scale);
+    CGFloat cap = MIN(kSLBandCap, NSWidth(r) / 2 - 1);
+    l.contentsCenter = CGRectMake(cap / NSWidth(r), 0, (NSWidth(r) - 2 * cap) / NSWidth(r), 1);
+    return l;
+}
+static CALayer *tl_pinned(CGImageRef img, CGFloat scale) {                     // a photo shown unscaled in a clip (placed by tl_pin)
+    CALayer *c = [CALayer layer]; c.masksToBounds = YES;
+    CALayer *l = [CALayer layer]; l.contents = (__bridge id)img; l.contentsScale = scale;
+    [c addSublayer:l];
+    return c;
+}
+static CGRect tl_bl(NSRect r, CGFloat ch) { return CGRectMake(NSMinX(r), ch - NSMaxY(r), NSWidth(r), NSHeight(r)); }   // top-left → a parent's bottom-left
+static void tl_pin(CALayer *c, NSRect frame, CGFloat parentH, NSRect crop, NSSize full) {   // c at frame; its photo's crop pinned to c's top-left
+    c.frame = tl_bl(frame, parentH);
+    c.sublayers.firstObject.frame = tl_bl(NSMakeRect(-NSMinX(crop), -NSMinY(crop), full.width, full.height), NSHeight(frame));
+}
+static __weak NSWindow *gPillOverlay;
+NSWindow *tl_pill_overlay(void) { return gPillOverlay; }                         // the harness watches it
+void tl_browse_animate(NSWindow *w, BOOL show, CGFloat side, CGFloat (^apply)(void)) {
+    if (!w.isVisible || gPillRunning) { [NSAnimationContext beginGrouping]; NSAnimationContext.currentContext.duration = 0; apply(); [NSAnimationContext endGrouping]; return; }
+    gPillRunning = YES;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    NSDisableScreenUpdates();                                                   // SL: CGSDisableUpdate while it photographs and swaps
+#pragma clang diagnostic pop
+    TLPhoto *A = tl_photo(w);
+    NSRect fA = w.frame;
+    // the overlay goes up first, showing photo A (the window as it is), and the real window goes out of sight under it
+    NSRect O = NSInsetRect(fA, -(side + 80), -120);                             // room for the motion and the shadow
+    NSWindow *ov = [[NSWindow alloc] initWithContentRect:O styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    ov.opaque = NO; ov.backgroundColor = NSColor.clearColor; ov.hasShadow = NO; ov.level = w.level; ov.ignoresMouseEvents = YES; ov.releasedWhenClosed = NO;
+    gPillOverlay = ov;
+    NSView *host = ov.contentView; host.wantsLayer = YES;
+    CALayer *root = host.layer;                                                 // bottom-left throughout (flipping isn't inherited by grandchildren)
+    CALayer *interim = [CALayer layer]; interim.contents = (__bridge id)A.full; interim.contentsScale = A.scale;
+    interim.frame = CGRectMake(NSMinX(fA) - NSMinX(O), NSMinY(fA) - NSMinY(O), NSWidth(fA), NSHeight(fA));
+    interim.shadowOpacity = 0.5; interim.shadowRadius = 12; interim.shadowOffset = CGSizeMake(0, -8);
+    [CATransaction begin]; [CATransaction setDisableActions:YES]; [root addSublayer:interim]; [CATransaction commit];
+    [ov orderWindow:NSWindowAbove relativeTo:w.windowNumber];
+    [ov displayIfNeeded]; [CATransaction flush];
+    w.alphaValue = 0;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    NSEnableScreenUpdates();
+#pragma clang diagnostic pop
+    // the switch, out of sight and at once (Finder shows/collapses the sidebar and moves the status bar on later turns)
+    NSValue *lock = [NSValue valueWithRect:fA];
+    objc_setAssociatedObject(w, &kPillLockKey, lock, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [NSAnimationContext beginGrouping];
+    NSAnimationContext.currentContext.duration = 0; NSAnimationContext.currentContext.allowsImplicitAnimation = NO;
+    CGFloat dh = apply();
+    NSSplitView *sp = tl_split(w.contentView);
+    NSSplitViewController *svc = [sp.delegate isKindOfClass:NSSplitViewController.class] ? (NSSplitViewController *)sp.delegate : nil;
+    NSSplitViewItem *sbItem = nil;
+    for (NSSplitViewItem *it in svc.splitViewItems)
+        if (it.behavior == NSSplitViewItemBehaviorSidebar || [NSStringFromClass(it.class) containsString:@"Sidebar"]) sbItem = it;
+    if (sbItem.collapsed == show) sbItem.collapsed = !show;
+    NSArray *was = objc_getAssociatedObject(w, &kPillFramesKey);               // SL: hiding shrinks by the sidebar and the row, showing goes straight back
+    NSRect fT;
+    if (show && was.count == 2 && NSEqualRects([was[1] rectValue], fA)) fT = [was[0] rectValue];
+    else { CGFloat dx = show ? -side : side, sh = show ? dh : -dh; fT = NSMakeRect(NSMinX(fA) + dx, NSMinY(fA) - sh, NSWidth(fA) - dx, NSHeight(fA) + sh); }
+    objc_setAssociatedObject(w, &kPillLockKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [w setFrame:fT display:NO];
+    lock = [NSValue valueWithRect:w.frame];
+    objc_setAssociatedObject(w, &kPillLockKey, lock, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(w, &kPillFramesKey, show ? nil : @[[NSValue valueWithRect:fA], lock], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [NSAnimationContext endGrouping];
+    // ... and let it: the second photo has to be the final window (else the real one differs from the overlay's last frame)
+    NSView *sbPane = nil;
+    for (NSView *pane in sp.arrangedSubviews) if ([sbItem.viewController.view isDescendantOf:pane]) sbPane = pane;
+    NSString *(^state)(void) = ^NSString *{
+        NSView *st = tl_find(w.contentView, ^BOOL(NSView *v) { return [NSStringFromClass(v.class) containsString:@"StatusBar"] && !v.hidden && NSHeight(v.frame) > 1 && NSWidth(v.frame) > 40; });
+        return [NSString stringWithFormat:@"%@|%@|%@|%d", NSStringFromRect(w.frame), st ? NSStringFromRect([st convertRect:st.bounds toView:nil]) : @"-", NSStringFromRect(sbPane.frame), sbPane.hidden];
+    };
+    NSString *last = nil; int still = 0;
+    for (int k = 0; k < 50 && still < 3; k++) {
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        [w.contentView.superview layoutSubtreeIfNeeded];
+        BOOL there = !sbPane || (show ? !sbPane.hidden && NSWidth(sbPane.frame) > 1 : sbPane.hidden);
+        NSString *now = state();
+        still = there && [now isEqualToString:last] ? still + 1 : 0;
+        last = now;
     }
-    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) {
-        c.duration = kSLPillDuration; c.allowsImplicitAnimation = YES;
-        c.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        if (cur) objc_setAssociatedObject(sp, &kCurtainKey, cur, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        CGFloat dh = apply(), dx = show ? -side : side, sh = show ? dh : -dh;
-        gPillTo = NSMakeRect(NSMinX(f) + dx, NSMinY(f) - sh, NSWidth(f) - dx, NSHeight(f) + sh);
-        [[w animator] setFrame:gPillTo display:YES];
-    } completionHandler:^{
-        NSToolbar *tb = gPillToolbar; BOOL hide = gPillHidePending;
-        gPillWindow = nil; gPillToolbar = nil; gPillHidePending = NO;
-        if (hide && tb.isVisible) [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) { c.duration = 0; tb.visible = NO; }];
-        w.contentView.superview.needsLayout = YES;
-        TPSCurtain *c = sp ? objc_getAssociatedObject(sp, &kCurtainKey) : nil;
-        if (!c) return;
-        c.moved = YES;
-        if (tl_curtain_settled(c)) tl_curtain_release(sp); else tl_curtain_watch(sp);
+    TLPhoto *B = tl_photo(w);
+    NSRect (^whole)(TLPhoto *) = ^NSRect(TLPhoto *p) {                           // a state's window, in the overlay
+        return NSMakeRect(NSMinX(p.frame) - NSMinX(O), NSMaxY(O) - NSMaxY(p.frame), NSWidth(p.frame), NSHeight(p.frame));
+    };
+    TLPhoto *wide = show ? B : A;                                              // the state with the sidebar
+    CGFloat tbA = NSHeight(A.band) - 22, tbB = NSHeight(B.band) - 22;              // toolbar rows (title row: 22)
+    TLPhoto *tbp = tbA > tbB ? A : B;
+    BOOL (^atBottom)(TLPhoto *) = ^BOOL(TLPhoto *p) { return NSMinY(p.status) > NSHeight(p.frame) / 2; };
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    CALayer *body = [CALayer layer];                                            // the window's shadow, following its rect (an opaque body: shadowPath won't animate)
+    body.backgroundColor = NSColor.whiteColor.CGColor;
+    body.shadowOpacity = 0.5; body.shadowRadius = 12; body.shadowOffset = CGSizeMake(0, -8);
+    [root addSublayer:body];
+    CALayer *clip = [CALayer layer]; clip.masksToBounds = YES; [root addSublayer:clip];   // the real window's outline (10-pt corners, measured)
+    clip.cornerRadius = body.cornerRadius = 10;
+    CALayer *side_l = NSIsEmptyRect(wide.sidebar) ? nil : tl_pinned(wide.full, wide.scale);   // pinned left
+    if (side_l) [clip addSublayer:side_l];
+    CALayer *mainA = tl_pinned(A.full, A.scale), *mainB = tl_pinned(B.full, B.scale);   // over the sidebar; the old file area fading into the new
+    [clip addSublayer:mainA]; [clip addSublayer:mainB];
+    CALayer *stA = NSIsEmptyRect(A.status) ? nil : tl_piece(A.full, A.status, A.frame.size, A.scale);
+    CALayer *stB = NSIsEmptyRect(B.status) ? nil : tl_piece(B.full, B.status, B.frame.size, B.scale);
+    if (stA) [clip addSublayer:stA];
+    if (stB) [clip addSublayer:stB];
+    CALayer *titleA = tl_strip(A.full, NSMakeRect(0, 0, NSWidth(A.frame), 22), A.frame.size, A.scale);
+    CALayer *titleB = tl_strip(B.full, NSMakeRect(0, 0, NSWidth(B.frame), 22), B.frame.size, B.scale);
+    CALayer *row = [CALayer layer]; row.masksToBounds = YES;                     // the toolbar row: covered/uncovered from below
+    CALayer *rowBg = MAX(tbA, tbB) > 0 ? tl_strip(tbp.full, NSMakeRect(0, 22, NSWidth(tbp.frame), MAX(tbA, tbB)), tbp.frame.size, tbp.scale) : nil;
+    CALayer *items = tbp.items ? tl_piece(tbp.items, NSMakeRect(0, 0, NSWidth(tbp.items_r), NSHeight(tbp.items_r)), tbp.items_r.size, tbp.scale) : nil;
+    if (rowBg) [row addSublayer:rowBg];
+    if (items) [row addSublayer:items];
+    for (CALayer *l in @[titleA, titleB, row]) [clip addSublayer:l];
+    CGFloat OH = NSHeight(O);
+    void (^lay)(BOOL) = ^(BOOL end) {
+        TLPhoto *p = end ? B : A;
+        NSRect W = whole(p);
+        CGFloat ww = NSWidth(W), hh = NSHeight(W);
+        clip.frame = body.frame = tl_bl(W, OH);
+        titleA.frame = titleB.frame = tl_bl(NSMakeRect(0, 0, ww, 22), hh);
+        titleA.opacity = end ? 0 : 1; titleB.opacity = end ? 1 : 0;
+        CGFloat tb = end ? tbB : tbA, tbMax = MAX(tbA, tbB);
+        row.frame = tl_bl(NSMakeRect(0, 22, ww, tb), hh);
+        rowBg.frame = tl_bl(NSMakeRect(0, 0, ww, tbMax), tb);                   // pinned to the row's top: the content's edge covers it
+        if (items) { items.frame = tl_bl(NSMakeRect(NSMinX(tbp.items_r), NSMinY(tbp.items_r) - 22, NSWidth(tbp.items_r), NSHeight(tbp.items_r)), tb); items.opacity = (tbp == B) == end ? 1 : 0; }
+        tl_pin(mainA, p.main, hh, A.main, A.frame.size); mainA.opacity = end ? 0 : 1;   // the file area: p's rect, each photo pinned top-left in it
+        tl_pin(mainB, p.main, hh, B.main, B.frame.size); mainB.opacity = end ? 1 : 0;
+        if (side_l) {                                                           // from the window's edge to the file area, below the band
+            NSRect crop = NSMakeRect(NSMinX(wide.sidebar), NSMinY(wide.main), NSWidth(wide.sidebar), NSMaxY(wide.sidebar) - NSMinY(wide.main));
+            tl_pin(side_l, NSMakeRect(0, NSMinY(p.main), NSMinX(p.main), NSHeight(crop)), hh, crop, wide.frame.size);
+        }
+        if (stA) { NSRect r = A.status; if (end && atBottom(A)) r.origin.y += NSHeight(B.frame) - NSHeight(A.frame); stA.frame = tl_bl(r, hh); stA.opacity = end ? 0 : 1; }
+        if (stB) { NSRect r = B.status; if (!end && atBottom(B)) r.origin.y += NSHeight(A.frame) - NSHeight(B.frame); stB.frame = tl_bl(r, hh); stB.opacity = end ? 1 : 0; }
+    };
+    lay(NO);
+    [interim removeFromSuperlayer];                                             // the same picture, now in pieces
+    [CATransaction commit];
+    [CATransaction flush];
+    NSTimeInterval d = (NSEvent.modifierFlags & NSEventModifierFlagShift) ? 3.0 : kSLPillDuration;   // SL: shift = slow motion
+    [CATransaction begin];
+    [CATransaction setAnimationDuration:d];
+    [CATransaction setAnimationTimingFunction:[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut]];
+    [CATransaction setCompletionBlock:^{                                          // the real window back OVER the overlay, freshly drawn;
+        [w displayIfNeeded];                                                    // the overlay leaves a beat later, unseen underneath
+        w.alphaValue = 1;
+        [w orderWindow:NSWindowAbove relativeTo:ov.windowNumber];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [ov orderOut:nil]; gPillRunning = NO; });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (objc_getAssociatedObject(w, &kPillLockKey) == lock) objc_setAssociatedObject(w, &kPillLockKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); });
     }];
+    lay(YES);
+    [CATransaction commit];
 }
 @interface TPS_TBrowserWindowController_mode : NSObject @end
 @implementation TPS_TBrowserWindowController_mode
@@ -3680,18 +3790,15 @@ void tl_browse_animate(NSWindow *w, BOOL show, CGFloat side, CGFloat (^apply)(vo
         if (side > 0) side += sp.dividerThickness;
         objc_setAssociatedObject(w, &kPillSideKey, @(side), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    CGFloat sbBefore = bb_call_bool(self, "isStatusBarVisible") ? (w.toolbar.isVisible ? kStatusBarHeight : kStatusBarTopHeight) : 0;
     IMP orig = (IMP)ZKOriginalImplementation(self, _cmd, __PRETTY_FUNCTION__);
-    __block CGFloat sbAfter = 0;
     id me = self; SEL cmd = _cmd;
     tl_browse_animate(w, browse, side, ^CGFloat {
         ((void (*)(id, SEL, BOOL))orig)(me, cmd, browse);
-        SEL cs = sel_registerName("cmdToggleStatusBar:");                  // SL: the toolbar brings the status bar back, in the same motion
+        SEL cs = sel_registerName("cmdToggleStatusBar:");                  // SL: the toolbar brings the status bar back
         if (browse && !bb_call_bool(me, "isStatusBarVisible") && [me respondsToSelector:cs]) ((void (*)(id, SEL, id))objc_msgSend)(me, cs, nil);
-        sbAfter = bb_call_bool(me, "isStatusBarVisible") ? (browse ? kStatusBarHeight : kStatusBarTopHeight) : 0;
-        return kSLToolbarRow + fabs(sbAfter - sbBefore);
+        return 32;                                                             // the toolbar row (titlebar.m's 32); Finder resizes for its status bar itself
     });
-    tl_log([NSString stringWithFormat:@"pill: browse %d, sidebar %.0f, status %.0f→%.0f, frame %@ → %@", browse, side, sbBefore, sbAfter, NSStringFromRect(w.frame), NSStringFromRect(w.animator.frame)]);
+    tl_log([NSString stringWithFormat:@"pill: browse %d, sidebar %.0f, frame now %@", browse, side, NSStringFromRect(w.frame)]);
 }
 @end
 
@@ -3745,8 +3852,9 @@ void toolbar_install(void) {
         && (!objc_getClass("TColumnViewController") || ZKSwizzle(TPS_TColumnViewController_min, TColumnViewController))
         && (!objc_getClass("TSidebarViewController") || ZKSwizzle(TPS_TSidebarViewController_min, TSidebarViewController));
     BOOL sv = objc_getClass("TSidebarSplitViewItem") && ZKSwizzle(TPS_TSidebarSplitViewItem, TSidebarSplitViewItem)
+        && (!objc_getClass("TSidebarSplitViewController") || ZKSwizzle(TPS_TSidebarSplitViewController, TSidebarSplitViewController))
         && (!objc_getClass("TBrowserWindowController") || ZKSwizzle(TPS_TBrowserWindowController_mode, TBrowserWindowController))
-        && ZKSwizzle(TPS_NSSplitView_pill, NSSplitView) && ZKSwizzle(TPS_NSToolbar_pill, NSToolbar);
+;
     BOOL ig = ZKSwizzle(TPS_NSToolbarItemGroup, NSToolbarItemGroup) && ZKSwizzle(TPS_NSSearchToolbarItem, NSSearchToolbarItem)
         && (!objc_getClass("NSToolbarItemViewer") || ZKSwizzle(TPS_NSToolbarItemViewer, NSToolbarItemViewer))
         &&(!objc_getClass("NSToolbarClippedItemsIndicator") || ZKSwizzle(TPS_NSToolbarClippedItemsIndicator, NSToolbarClippedItemsIndicator));

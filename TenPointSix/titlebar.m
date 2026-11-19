@@ -26,7 +26,6 @@ NSString *tb_kind(NSWindow *w) {
     if (info && [w isKindOfClass:info]) return @"plain";
     return nil;
 }
-CGFloat tps_pill_row(NSWindow *w);                                      // tpsfinder.m: the pill's row height mid-motion, else -1
 static const CGFloat kTitleRow = 22, kToolbarRow = 32, kLightsTop = 4, kLightsX = 7, kLightsPitch = 21;
 
 // AppKit's own hover for the button group (SL shows ×/−/+ on all three while the pointer is over any)
@@ -95,8 +94,7 @@ static NSPoint tb_light_origin(NSButton *w, NSPoint p) {
 }
 - (NSRect)_calculateToolbarFrameAndUpdateSize:(BOOL)u {
     NSRect r = ZKOrig(NSRect, u);
-    CGFloat pill = tps_pill_row(self.window), want = pill >= 0 ? pill : kToolbarRow;   // the pill's motion folds/grows the row
-    if ([tb_kind(self.window) isEqualToString:@"unified"] && NSHeight(r) > 0 && NSHeight(r) != want) { r.origin.y += NSHeight(r) - want; r.size.height = want; }   // SL's 32, whatever Sequoia picked (Finder: 29)
+    if ([tb_kind(self.window) isEqualToString:@"unified"] && NSHeight(r) > 0 && NSHeight(r) != kToolbarRow) { r.origin.y += NSHeight(r) - kToolbarRow; r.size.height = kToolbarRow; }   // SL's 32, whatever Sequoia picked (Finder: 29)
     return r;
 }
 @end
