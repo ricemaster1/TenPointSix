@@ -1197,11 +1197,15 @@ static BOOL iw_bool(id o, NSString *k) { @try { return [[o valueForKey:k] boolVa
 }
 @end
 
+static NSImage *iw_sl_named(NSString *n);
+static BOOL iw_auth_button(NSButton *b) { Class c = objc_getClass("TPrivsAuthButtonController"); return c && [b.nextResponder isKindOfClass:c]; }
 // SL's section headers take the focus on click (the blue bar), with or without full keyboard access
 @interface TPS_TButton_info : NSButton @end
 @implementation TPS_TButton_info
 - (BOOL)acceptsFirstResponder { return iw_window(self.window) && iw_disclosure(self.cell) ? YES : ZKOrig(BOOL); }
 - (BOOL)canBecomeKeyView { return iw_window(self.window) && iw_disclosure(self.cell) ? YES : ZKOrig(BOOL); }
+- (void)setImage:(NSImage *)i { ZKOrig(void, i && iw_auth_button(self) ? iw_sl_named(NSImageNameLockLockedTemplate) : i); }   // the padlock: Finder draws its own
+- (void)setAlternateImage:(NSImage *)i { ZKOrig(void, i && iw_auth_button(self) ? iw_sl_named(NSImageNameLockUnlockedTemplate) : i); }
 @end
 
 // ---- the Label row ----
