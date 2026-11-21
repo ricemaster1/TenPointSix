@@ -3037,8 +3037,11 @@ static const CGFloat kSLMinW = 328, kSLMinH = 384;
         if (sub.numberOfItems && [sub itemAtIndex:0].title.length == 0) [sub removeItemAtIndex:0];
         a.submenu = sub;
     }
-    if (self.searchOut) [m addItemWithTitle:@"Search" action:NSSelectorFromString(@"cmdFindFile:") keyEquivalent:@""];
-    [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMaxX(self.bounds) + 2, NSMaxY(self.bounds) - 6) inView:self];
+    if (self.searchOut) {
+        if (m.numberOfItems) [m addItem:NSMenuItem.separatorItem];
+        [m addItemWithTitle:@"Search" action:NSSelectorFromString(@"cmdFindFile:") keyEquivalent:@""];
+    }
+    [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMaxX(self.bounds), NSMaxY(self.bounds) - 10) inView:self];
 }
 @end
 static const CGFloat kSLSearchMin = 60, kChevronW = 14;
