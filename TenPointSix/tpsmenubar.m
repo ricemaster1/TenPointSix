@@ -58,11 +58,14 @@ static BOOL mb_lit(id v) { return [objc_getAssociatedObject(v, &kLitKey) boolVal
 static const uint8_t kSLTab[22][3] = {{118,145,248},{100,131,248},{97,129,248},{92,126,247},{88,122,247},{85,119,247},{80,116,247},{77,113,247},
     {72,110,247},{68,107,247},{64,105,246},{58,101,246},{54,98,246},{50,96,246},{46,93,245},{44,91,245},{40,88,245},{37,86,245},{34,85,245},
     {36,85,244},{33,84,244},{13,64,216}};
-// SL's tab as a 1-px column image, its rows on the bottom (a taller pill repeats the top row)
-static id mb_tab_column(CGFloat pt, CGFloat scale) {
+// SL's menu selection (VM, the » menu's Action row and its submenu's Clean Up): 18 rows, a light top line, a dark bottom one
+static const uint8_t kSLMenuSel[18][3] = {{90,122,238},{100,131,248},{96,128,248},{91,124,247},{87,121,247},{81,117,247},{77,114,247},{72,110,247},
+    {69,107,247},{63,104,246},{58,101,246},{53,97,246},{49,94,246},{44,91,245},{41,89,245},{38,87,245},{34,85,245},{16,71,236}};
+// a gradient as a 1-px column image, its rows on the bottom (a taller pill repeats the top row)
+static id mb_column(const uint8_t (*rows)[3], int n, CGFloat pt, CGFloat scale) {
     int sc = (int)MAX(1, round(scale)), h = (int)round(MAX(pt, 1) * sc);
     uint8_t *px = malloc((size_t)h * 4);
-    for (int y = 0; y < h; y++) { int up = (h - 1 - y) / sc; const uint8_t *t = kSLTab[up < 22 ? 21 - up : 0]; px[y * 4] = t[0]; px[y * 4 + 1] = t[1]; px[y * 4 + 2] = t[2]; px[y * 4 + 3] = 255; }
+    for (int y = 0; y < h; y++) { int up = (h - 1 - y) / sc; const uint8_t *t = rows[up < n ? n - 1 - up : 0]; px[y * 4] = t[0]; px[y * 4 + 1] = t[1]; px[y * 4 + 2] = t[2]; px[y * 4 + 3] = 255; }
     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef c = CGBitmapContextCreate(px, 1, h, 8, 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
     CGImageRef img = CGBitmapContextCreateImage(c);
@@ -70,7 +73,7 @@ static id mb_tab_column(CGFloat pt, CGFloat scale) {
     return (__bridge_transfer id)img;
 }
 // Sequoia's selection pill, made by -[NSCocoaMenuImpl _newSelectionRect] (an effect view): squared, SL's tab gradient over it
-static void mb_pill(NSView *pill) {
+static void mb_pill(NSView *pill, BOOL menu) {
     pill.wantsLayer = YES;
     CALayer *L = pill.layer;
     L.cornerRadius = 0; L.masksToBounds = YES;
@@ -79,7 +82,7 @@ static void mb_pill(NSView *pill) {
     tab.name = @"tps-tab"; tab.contentsGravity = kCAGravityResize; tab.zPosition = 1000;
     tab.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
     tab.frame = L.bounds; tab.contentsScale = 2;
-    tab.contents = mb_tab_column(22, 2);                              // SL's 22 rows, stretched to the pill's height
+    tab.contents = menu ? mb_column(kSLMenuSel, 18, 18, 2) : mb_column(kSLTab, 22, 22, 2);   // SL's rows, stretched to the pill's height
     [L addSublayer:tab];
 }
 static BOOL mb_hook(Class cls, SEL sel, const char *types, id block, IMP *orig) {
@@ -186,6 +189,140 @@ static void mb_paint(id rep) {
     for (NSUInteger i = 1; i < views.count; i++) mb_overlay(views[i], views.firstObject);   // on top: SL's bar, tab and titles
 }
 
+// ---- SL's menus (VM, raw 1x: the Finder » menu + its Action submenu, the File menu): 4 pt of padding top and bottom, 18-pt rows
+// (19 under the menu bar), 12-pt separators, Lucida Grande 14 ----
+static const CGFloat kSLMenuRow = 18, kSLMenuSeparator = 12, kSLMenuPad = 4, kSLMenuFont = 14;
+static BOOL mb_menus_install(void) {
+    NSColor *slDisabled = [NSColor colorWithSRGBRed:145 / 255.0 green:145 / 255.0 blue:146 / 255.0 alpha:1];   // SL's disabled grey
+    Class impl = NSClassFromString(@"NSContextMenuImpl");
+    static IMP heightOrig, padOrig, fontOrig;
+    BOOL rows = mb_hook(impl, NSSelectorFromString(@"preferredViewHeightForMenuItemAtIndex:"), "d24@0:8Q16", ^double(id me, NSUInteger i) {
+        double h = ((double (*)(id, SEL, NSUInteger))heightOrig)(me, NSSelectorFromString(@"preferredViewHeightForMenuItemAtIndex:"), i);
+        NSMenu *m = [me respondsToSelector:@selector(menu)] ? ((id (*)(id, SEL))objc_msgSend)(me, @selector(menu)) : nil;
+        NSMenuItem *it = i < (NSUInteger)m.numberOfItems ? [m itemAtIndex:i] : nil;
+        BOOL bar = NO;                                                    // SL: 19 under the menu bar (the File menu), 18 in a pop-up (the » menu)
+        for (NSMenu *u = m.supermenu; u && !bar; u = u.supermenu) bar = u == NSApp.mainMenu;
+        return it.isSeparatorItem ? kSLMenuSeparator : h > 17 && h < 27 && !it.view ? kSLMenuRow + bar : h;
+    }, &heightOrig);
+    BOOL pad = mb_hook(impl, NSSelectorFromString(@"_paddingOnEdge:"), "d24@0:8Q16", ^double(id me, NSUInteger e) {
+        double p = ((double (*)(id, SEL, NSUInteger))padOrig)(me, NSSelectorFromString(@"_paddingOnEdge:"), e);
+        return p == 5 ? kSLMenuPad : p;
+    }, &padOrig);
+    BOOL font = mb_hook(object_getClass(NSFont.class), @selector(menuFontOfSize:), "@24@0:8d16", ^NSFont *(id me, CGFloat s) {   // measured and drawn alike
+        return (s == 0 || s == 13 ? [NSFont fontWithName:@"LucidaGrande" size:kSLMenuFont] : nil) ?: ((NSFont *(*)(id, SEL, CGFloat))fontOrig)(me, @selector(menuFontOfSize:), s);
+    }, &fontOrig);
+    static IMP insetOrig, targetOrig;
+    BOOL inset = mb_hook(NSClassFromString(@"NSTableViewBackedMenuRepresentation"), NSSelectorFromString(@"_styleInsets"), "{NSEdgeInsets=dddd}16@0:8", ^NSEdgeInsets(id me) {
+        NSEdgeInsets e = ((NSEdgeInsets (*)(id, SEL))insetOrig)(me, NSSelectorFromString(@"_styleInsets"));
+        if (e.top == 5) e.top = kSLMenuPad;
+        if (e.bottom == 5) e.bottom = kSLMenuPad;
+        return e;
+    }, &insetOrig);
+    BOOL target = mb_hook(impl, NSSelectorFromString(@"_targetHeight:"), "d20@0:8B16", ^double(id me, BOOL b) {
+        double h = ((double (*)(id, SEL, BOOL))targetOrig)(me, NSSelectorFromString(@"_targetHeight:"), b);
+        NSMenu *m = [me respondsToSelector:@selector(menu)] ? ((id (*)(id, SEL))objc_msgSend)(me, @selector(menu)) : nil;
+        SEL ph = NSSelectorFromString(@"preferredViewHeightForMenuItemAtIndex:");
+        double ours = 2 * kSLMenuPad;                                    // SL's: the rows as laid out (Sequoia's sum keeps its own)
+        for (NSInteger i = 0; i < m.numberOfItems; i++) {
+            NSMenuItem *it = [m itemAtIndex:i];
+            if (!it.hidden && !it.isAlternate) ours += ((double (*)(id, SEL, NSUInteger))objc_msgSend)(me, ph, (NSUInteger)i);
+        }
+        return MIN(h, ours);
+    }, &targetOrig);
+    // the window: SL's near-white (≈ 0.95 over whatever's behind), 5-pt corners — a menu-bar menu's top straight under the bar
+    static IMP bgLayoutOrig, maskOrig;
+    BOOL bg = mb_hook(NSClassFromString(@"NSRootMenuWindowBackgroundView"), @selector(layout), "v16@0:8", ^(NSVisualEffectView *me) {
+        ((void (*)(id, SEL))bgLayoutOrig)(me, @selector(layout));
+        if (me.material != NSVisualEffectMaterialMenu) return;
+        NSView *w = me.subviews.firstObject;
+        if (![w.identifier isEqualToString:@"tps-menu-white"]) {
+            w = [[NSView alloc] initWithFrame:me.bounds]; w.identifier = @"tps-menu-white"; w.wantsLayer = YES;
+            w.layer.backgroundColor = [NSColor colorWithSRGBRed:1 green:1 blue:1 alpha:0.95].CGColor;
+            w.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            [me addSubview:w positioned:NSWindowBelow relativeTo:nil];
+        }
+        w.frame = me.bounds;
+    }, &bgLayoutOrig);
+    BOOL corners = mb_hook(NSClassFromString(@"NSPopupMenuWindow"), NSSelectorFromString(@"_cornerMask"), "@16@0:8", ^NSImage *(NSWindow *me) {
+        SEL ai = NSSelectorFromString(@"associatedImpl");
+        id im = [me respondsToSelector:ai] ? ((id (*)(id, SEL))objc_msgSend)(me, ai) : nil;
+        NSMenu *m = [im respondsToSelector:@selector(menu)] ? ((id (*)(id, SEL))objc_msgSend)(im, @selector(menu)) : nil;
+        BOOL bar = m.supermenu && m.supermenu == NSApp.mainMenu;
+        static NSImage *roundMask, *flatMask;
+        if (!roundMask) {
+            const CGFloat r = 5;
+            NSImage *(^make)(BOOL) = ^NSImage *(BOOL straightTop) {
+                NSImage *img = [NSImage imageWithSize:NSMakeSize(2 * r + 1, 2 * r + 1) flipped:NO drawingHandler:^BOOL(NSRect b) {
+                    [NSColor.blackColor set];
+                    NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:b xRadius:r yRadius:r];
+                    if (straightTop) [p appendBezierPathWithRect:NSMakeRect(0, r, NSWidth(b), NSHeight(b) - r)];
+                    [p fill];
+                    return YES;
+                }];
+                img.capInsets = NSEdgeInsetsMake(r, r, r, r); img.resizingMode = NSImageResizingModeStretch;
+                return img;
+            };
+            roundMask = make(NO); flatMask = make(YES);
+        }
+        @try { if (me.contentView) [me.contentView setValue:@(bar ? 0 : 5) forKey:@"_materialCornerRadius"]; } @catch (__unused NSException *e) {}
+        return bar ? flatMask : roundMask;
+    }, &maskOrig);
+    // rows: SL's separator (a 1-pt 223 line 5 under the row's top, 1 in from each side) and its solid ▶
+    static IMP drawOrig, itemLayoutOrig, hiOrig, selFrameOrig;
+    Class iv = NSClassFromString(@"NSContextMenuItemView");
+    BOOL rowsDrawn = mb_hook(iv, @selector(drawRect:), "v48@0:8{CGRect={CGPoint=dd}{CGSize=dd}}16", ^(NSView *me, NSRect r) {
+        NSMenuItem *it = [me respondsToSelector:@selector(menuItem)] ? ((id (*)(id, SEL))objc_msgSend)(me, @selector(menuItem)) : nil;
+        NSRect b = me.bounds;
+        if (it.isSeparatorItem) {
+            [[NSColor colorWithSRGBRed:223 / 255.0 green:223 / 255.0 blue:223 / 255.0 alpha:1] set];
+            NSRectFill(NSMakeRect(1, me.isFlipped ? NSMinY(b) + 5 : NSMaxY(b) - 6, NSWidth(b) - 2, 1));
+            return;
+        }
+        ((void (*)(id, SEL, NSRect))drawOrig)(me, @selector(drawRect:), r);
+        if (!it.hasSubmenu) return;
+        BOOL lit = [me respondsToSelector:@selector(isHighlighted)] && ((BOOL (*)(id, SEL))objc_msgSend)(me, @selector(isHighlighted));
+        CGFloat x1 = NSWidth(b) - 11, mid = NSMidY(b);
+        NSBezierPath *p = [NSBezierPath bezierPath];
+        [p moveToPoint:NSMakePoint(x1 - 8, mid - 5)]; [p lineToPoint:NSMakePoint(x1, mid)]; [p lineToPoint:NSMakePoint(x1 - 8, mid + 5)]; [p closePath];
+        [(lit ? NSColor.whiteColor : [NSColor colorWithSRGBRed:108 / 255.0 green:108 / 255.0 blue:109 / 255.0 alpha:1]) set];
+        [p fill];
+    }, &drawOrig);
+    BOOL arrowHidden = mb_hook(iv, @selector(layout), "v16@0:8", ^(NSView *me) {
+        ((void (*)(id, SEL))itemLayoutOrig)(me, @selector(layout));
+        NSMenuItem *it = [me respondsToSelector:@selector(menuItem)] ? ((id (*)(id, SEL))objc_msgSend)(me, @selector(menuItem)) : nil;
+        if (it && !it.enabled) for (NSTextField *f in me.subviews)
+            if ([f isKindOfClass:NSTextField.class] && [f.stringValue isEqualToString:it.title] && f.attributedStringValue.length
+                && ![[f.attributedStringValue attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL] isEqual:slDisabled]) {
+                NSMutableAttributedString *m = [f.attributedStringValue mutableCopy];
+                [m addAttribute:NSForegroundColorAttributeName value:slDisabled range:NSMakeRange(0, m.length)];
+                f.attributedStringValue = m;
+            }
+        if (!it.hasSubmenu) return;
+        NSTextField *arrow = nil;                                        // Sequoia's chevron: an attachment-only field, the rightmost
+        for (NSTextField *f in me.subviews)
+            if ([f isKindOfClass:NSTextField.class] && f.stringValue.length && [[f.stringValue stringByReplacingOccurrencesOfString:@"￼" withString:@""] length] == 0 && (!arrow || NSMinX(f.frame) > NSMinX(arrow.frame))) arrow = f;
+        if (arrow && !arrow.hidden) arrow.hidden = YES;
+    }, &itemLayoutOrig);
+    BOOL relit = mb_hook(NSClassFromString(@"NSMenuItemView"), @selector(setHighlighted:), "v20@0:8B16", ^(NSView *me, BOOL on) {
+        ((void (*)(id, SEL, BOOL))hiOrig)(me, @selector(setHighlighted:), on);
+        me.needsDisplay = YES;                                           // the ▶ goes white on the selection
+    }, &hiOrig);
+    // the selection: SL's blue across the whole row
+    BOOL selWide = mb_hook(impl, NSSelectorFromString(@"_selectionLayerFrameForView:"), "{CGRect={CGPoint=dd}{CGSize=dd}}24@0:8@16", ^NSRect(id me, NSView *v) {
+        NSRect f = ((NSRect (*)(id, SEL, id))selFrameOrig)(me, NSSelectorFromString(@"_selectionLayerFrameForView:"), v);
+        if (![v isKindOfClass:NSView.class]) return f;
+        return NSMakeRect(0, NSMinY(f) - (NSHeight(v.bounds) - NSHeight(f)) / 2, NSWidth(v.bounds), NSHeight(v.bounds));
+    }, &selFrameOrig);
+    // ink: SL's black key equivalents (white on the selection)
+    static IMP keyOrig;
+    BOOL keys = mb_hook(iv, NSSelectorFromString(@"updateBadgeColor:keyEquivalentColor:highlightingState:"), "v36@0:8@16@24B32", ^(NSView *me, NSColor *badge, NSColor *key, BOOL lit) {
+        NSMenuItem *it = [me respondsToSelector:@selector(menuItem)] ? ((id (*)(id, SEL))objc_msgSend)(me, @selector(menuItem)) : nil;
+        if (key) key = lit ? NSColor.whiteColor : it.enabled ? NSColor.blackColor : slDisabled;
+        ((void (*)(id, SEL, id, id, BOOL))keyOrig)(me, NSSelectorFromString(@"updateBadgeColor:keyEquivalentColor:highlightingState:"), badge, key, lit);
+    }, &keyOrig);
+    return rows && pad && font && inset && target && bg && corners && rowsDrawn && arrowHidden && relit && selWide && keys;
+}
+
 __attribute__((constructor)) static void tpsmenubar_load(void) {
     if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 15) return;
     BOOL font = DobbyHook(DobbySymbolResolver(NULL, "CTFontCreateWithFontDescriptor"), (void *)mb_ct, (void **)&ctOrig) == 0;   // before anything is laid out
@@ -273,7 +410,7 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
             Ivar bv = rect ? class_getInstanceVariable(object_getClass(rect), "_backingView") : NULL;
             NSView *pill = bv ? object_getIvar(rect, bv) : nil;
             static int n; if (n++ < 3) mb_log([NSString stringWithFormat:@"new selection rect for %s: pill %s %@", object_getClassName(me), object_getClassName(pill), pill ? NSStringFromRect(pill.frame) : @"-"]);
-            if (bar && [me isKindOfClass:bar] && [pill isKindOfClass:NSView.class]) mb_pill(pill);
+            if ([pill isKindOfClass:NSView.class]) mb_pill(pill, !(bar && [me isKindOfClass:bar]));
             return rect;
         }, &selOrig);
         // SL's Apple (SArtFile), at SL's size
@@ -288,7 +425,8 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
             if (!blank) { blank = [NSImage imageWithSize:NSMakeSize(22, 22) flipped:NO drawingHandler:^BOOL(NSRect r) { return YES; }]; blank.template = NO; }
             return blank;
         }, &imageOrig);
-        mb_log([NSString stringWithFormat:@"install: bar %d opaque %d titles %d ctfont %d font %d/%d/%d apple %d/%d untitled %d highlight %d pill %d", root, opaque, titles, font, drawFont, measureFont, sized, apple, appleDraw, untitled, hi, pillHook]);
+        BOOL menus = mb_menus_install();
+        mb_log([NSString stringWithFormat:@"install: bar %d opaque %d titles %d ctfont %d font %d/%d/%d apple %d/%d untitled %d highlight %d pill %d menus %d", root, opaque, titles, font, drawFont, measureFont, sized, apple, appleDraw, untitled, hi, pillHook, menus]);
         SEL is = NSSelectorFromString(@"_menuBarImpl"), es = NSSelectorFromString(@"forEachRepresentationViewDo:");
         id impl = [NSApp.mainMenu respondsToSelector:is] ? ((id (*)(id, SEL))objc_msgSend)(NSApp.mainMenu, is) : nil;
         void (^repaint)(NSString *) = ^(NSString *why) {

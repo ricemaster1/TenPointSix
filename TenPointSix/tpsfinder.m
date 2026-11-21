@@ -3225,8 +3225,11 @@ static const CGFloat kSLMinW = 328, kSLMinH = 384;           // SL's smallest br
         if (sub.numberOfItems && [sub itemAtIndex:0].title.length == 0) [sub removeItemAtIndex:0];   // a pull-down's title item
         a.submenu = sub;
     }
-    if (self.searchOut) [m addItemWithTitle:@"Search" action:NSSelectorFromString(@"cmdFindFile:") keyEquivalent:@""];
-    [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMaxX(self.bounds) + 2, NSMaxY(self.bounds) - 6) inView:self];
+    if (self.searchOut) {
+        if (m.numberOfItems) [m addItem:NSMenuItem.separatorItem];                       // SL: Action ▸, a line, Search
+        [m addItemWithTitle:@"Search" action:NSSelectorFromString(@"cmdFindFile:") keyEquivalent:@""];
+    }
+    [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMaxX(self.bounds), NSMaxY(self.bounds) - 10) inView:self];   // SL: 2 right of the glyph, 6 above its top
 }
 @end
 // SL's row (Finder 10.6's default: back · flexible · views · space · eye · gear · flexible × 2 · search 60–250, RE'd): what
