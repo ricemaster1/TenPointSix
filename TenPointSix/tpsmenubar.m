@@ -192,8 +192,53 @@ static void mb_paint(id rep) {
 // ---- SL's menus (VM, raw 1x: the Finder » menu + its Action submenu, the File menu): 4 pt of padding top and bottom, 18-pt rows
 // (19 under the menu bar), 12-pt separators, Lucida Grande 14 ----
 static const CGFloat kSLMenuRow = 18, kSLMenuSeparator = 12, kSLMenuPad = 4, kSLMenuFont = 14;
+static void mb_menu_white(NSView *me) {                                  // the menu's own backdrop (its window's content), not the selection's
+    if (![me isKindOfClass:NSVisualEffectView.class] || me.window.contentView != me) return;
+    NSView *w = me.subviews.firstObject;
+    if (![w.identifier isEqualToString:@"tps-menu-white"]) {
+        w = [[NSView alloc] initWithFrame:me.bounds]; w.identifier = @"tps-menu-white"; w.wantsLayer = YES;
+        w.layer.backgroundColor = [NSColor colorWithSRGBRed:1 green:1 blue:1 alpha:0.95].CGColor;
+        w.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [me addSubview:w positioned:NSWindowBelow relativeTo:nil];
+    }
+    if (!NSEqualRects(w.frame, me.bounds)) w.frame = me.bounds;
+}
+static NSColor *mb_sl_disabled(void) { return [NSColor colorWithSRGBRed:145 / 255.0 green:145 / 255.0 blue:146 / 255.0 alpha:1]; }   // SL's disabled grey
+static char kKeptLit;                                                   // drawn white for its open submenu (Sequoia has it un-highlighted)
+static void mb_ink(NSView *v, BOOL lit) {                               // SL's ink, set outright: white on the selection, else the row's own
+    NSMenuItem *it = [v respondsToSelector:@selector(menuItem)] ? ((id (*)(id, SEL))objc_msgSend)(v, @selector(menuItem)) : nil;
+    NSColor *ink = lit ? NSColor.whiteColor : !it || it.enabled ? NSColor.labelColor : mb_sl_disabled();
+    for (NSView *f in v.subviews) {
+        if ([f isKindOfClass:NSTextField.class] && ((NSTextField *)f).attributedStringValue.length) {
+            NSAttributedString *a = ((NSTextField *)f).attributedStringValue;
+            if ([[a attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL] isEqual:ink]) continue;
+            NSMutableAttributedString *m = [a mutableCopy];
+            [m addAttribute:NSForegroundColorAttributeName value:ink range:NSMakeRange(0, m.length)];
+            ((NSTextField *)f).attributedStringValue = m;
+        } else if ([f isKindOfClass:NSImageView.class]) ((NSImageView *)f).contentTintColor = lit ? NSColor.whiteColor : nil;
+    }
+    v.needsDisplay = YES;
+}
+static void mb_keep_lit(NSView *v, BOOL keep);
+static void mb_watch_kept(NSView *v) {                                  // its submenu can close unannounced (Services; the pointer on a disabled row)
+    __weak NSView *wv = v;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        NSView *k = wv;
+        if (![objc_getAssociatedObject(k, &kKeptLit) boolValue]) return;
+        SEL pi = NSSelectorFromString(@"_popupMenuImpl");
+        id im = [k respondsToSelector:pi] ? ((id (*)(id, SEL))objc_msgSend)(k, pi) : nil;
+        id open = [im respondsToSelector:@selector(viewPresentingSubmenu)] ? ((id (*)(id, SEL))objc_msgSend)(im, @selector(viewPresentingSubmenu)) : nil;
+        if (k.window && open == k) mb_watch_kept(k); else mb_keep_lit(k, NO);
+    });
+}
+static void mb_keep_lit(NSView *v, BOOL keep) {                         // drawn selected for its open submenu (Sequoia has it un-highlighted)
+    BOOL was = [objc_getAssociatedObject(v, &kKeptLit) boolValue];
+    objc_setAssociatedObject(v, &kKeptLit, keep ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    mb_ink(v, keep || ((BOOL (*)(id, SEL))objc_msgSend)(v, @selector(isHighlighted)));
+    if (keep && !was) mb_watch_kept(v);
+}
 static BOOL mb_menus_install(void) {
-    NSColor *slDisabled = [NSColor colorWithSRGBRed:145 / 255.0 green:145 / 255.0 blue:146 / 255.0 alpha:1];   // SL's disabled grey
+    NSColor *slDisabled = mb_sl_disabled();
     Class impl = NSClassFromString(@"NSContextMenuImpl");
     static IMP heightOrig, padOrig, fontOrig;
     BOOL rows = mb_hook(impl, NSSelectorFromString(@"preferredViewHeightForMenuItemAtIndex:"), "d24@0:8Q16", ^double(id me, NSUInteger i) {
@@ -222,26 +267,23 @@ static BOOL mb_menus_install(void) {
         double h = ((double (*)(id, SEL, BOOL))targetOrig)(me, NSSelectorFromString(@"_targetHeight:"), b);
         NSMenu *m = [me respondsToSelector:@selector(menu)] ? ((id (*)(id, SEL))objc_msgSend)(me, @selector(menu)) : nil;
         SEL ph = NSSelectorFromString(@"preferredViewHeightForMenuItemAtIndex:");
+        Ivar hv = class_getInstanceVariable(object_getClass(me), "_preferredHeights");
+        NSArray *cached = hv ? object_getIvar(me, hv) : nil;             // Sequoia's own: 0 for what it doesn't show
+        if (cached.count != (NSUInteger)m.numberOfItems) cached = nil;
         double ours = 2 * kSLMenuPad;                                    // SL's: the rows as laid out (Sequoia's sum keeps its own)
         for (NSInteger i = 0; i < m.numberOfItems; i++) {
             NSMenuItem *it = [m itemAtIndex:i];
-            if (!it.hidden && !it.isAlternate) ours += ((double (*)(id, SEL, NSUInteger))objc_msgSend)(me, ph, (NSUInteger)i);
+            BOOL shown = cached ? [cached[i] doubleValue] > 0 : !it.hidden && !it.isAlternate;
+            if (shown) ours += ((double (*)(id, SEL, NSUInteger))objc_msgSend)(me, ph, (NSUInteger)i);
         }
+        static int n; if (n++ < 8) mb_log([NSString stringWithFormat:@"target %g, ours %g, cached %@", h, ours, [cached componentsJoinedByString:@","]]);
         return MIN(h, ours);
     }, &targetOrig);
     // the window: SL's near-white (≈ 0.95 over whatever's behind), 5-pt corners — a menu-bar menu's top straight under the bar
     static IMP bgLayoutOrig, maskOrig;
     BOOL bg = mb_hook(NSClassFromString(@"NSRootMenuWindowBackgroundView"), @selector(layout), "v16@0:8", ^(NSVisualEffectView *me) {
         ((void (*)(id, SEL))bgLayoutOrig)(me, @selector(layout));
-        if (me.material != NSVisualEffectMaterialMenu) return;
-        NSView *w = me.subviews.firstObject;
-        if (![w.identifier isEqualToString:@"tps-menu-white"]) {
-            w = [[NSView alloc] initWithFrame:me.bounds]; w.identifier = @"tps-menu-white"; w.wantsLayer = YES;
-            w.layer.backgroundColor = [NSColor colorWithSRGBRed:1 green:1 blue:1 alpha:0.95].CGColor;
-            w.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-            [me addSubview:w positioned:NSWindowBelow relativeTo:nil];
-        }
-        w.frame = me.bounds;
+        mb_menu_white(me);
     }, &bgLayoutOrig);
     BOOL corners = mb_hook(NSClassFromString(@"NSPopupMenuWindow"), NSSelectorFromString(@"_cornerMask"), "@16@0:8", ^NSImage *(NSWindow *me) {
         SEL ai = NSSelectorFromString(@"associatedImpl");
@@ -265,8 +307,16 @@ static BOOL mb_menus_install(void) {
             roundMask = make(NO); flatMask = make(YES);
         }
         @try { if (me.contentView) [me.contentView setValue:@(bar ? 0 : 5) forKey:@"_materialCornerRadius"]; } @catch (__unused NSException *e) {}
+        mb_menu_white(me.contentView);
         return bar ? flatMask : roundMask;
     }, &maskOrig);
+    // SL's menus are light whatever the app's appearance (dark mode: Sequoia's white ink on SL's white): the rows made Aqua
+    static IMP makeOrig;
+    BOOL lightRows = mb_hook(impl, NSSelectorFromString(@"_makeItemViewForMenuItem:filterQuery:appearanceOverride:"), "@40@0:8@16@24@32", ^id(id me, id item, id q, NSAppearance *a) {
+        NSView *v = ((id (*)(id, SEL, id, id, id))makeOrig)(me, NSSelectorFromString(@"_makeItemViewForMenuItem:filterQuery:appearanceOverride:"), item, q, [NSAppearance appearanceNamed:NSAppearanceNameAqua]);
+        if ([v isKindOfClass:NSView.class]) v.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+        return v;
+    }, &makeOrig);
     // rows: SL's separator (a 1-pt 223 line 5 under the row's top, 1 in from each side) and its solid ▶
     static IMP drawOrig, itemLayoutOrig, hiOrig, selFrameOrig;
     Class iv = NSClassFromString(@"NSContextMenuItemView");
@@ -280,7 +330,7 @@ static BOOL mb_menus_install(void) {
         }
         ((void (*)(id, SEL, NSRect))drawOrig)(me, @selector(drawRect:), r);
         if (!it.hasSubmenu) return;
-        BOOL lit = [me respondsToSelector:@selector(isHighlighted)] && ((BOOL (*)(id, SEL))objc_msgSend)(me, @selector(isHighlighted));
+        BOOL lit = [objc_getAssociatedObject(me, &kKeptLit) boolValue] || ([me respondsToSelector:@selector(isHighlighted)] && ((BOOL (*)(id, SEL))objc_msgSend)(me, @selector(isHighlighted)));
         CGFloat x1 = NSWidth(b) - 11, mid = NSMidY(b);
         NSBezierPath *p = [NSBezierPath bezierPath];
         [p moveToPoint:NSMakePoint(x1 - 8, mid - 5)]; [p lineToPoint:NSMakePoint(x1, mid)]; [p lineToPoint:NSMakePoint(x1 - 8, mid + 5)]; [p closePath];
@@ -304,9 +354,20 @@ static BOOL mb_menus_install(void) {
         if (arrow && !arrow.hidden) arrow.hidden = YES;
     }, &itemLayoutOrig);
     BOOL relit = mb_hook(NSClassFromString(@"NSMenuItemView"), @selector(setHighlighted:), "v20@0:8B16", ^(NSView *me, BOOL on) {
+        SEL pi = NSSelectorFromString(@"_popupMenuImpl");                // SL keeps the row whose submenu is open white on blue: ink only,
+        id im = [me respondsToSelector:pi] ? ((id (*)(id, SEL))objc_msgSend)(me, pi) : nil;   // Sequoia's highlight state untouched
+        id open = [im respondsToSelector:@selector(viewPresentingSubmenu)] ? ((id (*)(id, SEL))objc_msgSend)(im, @selector(viewPresentingSubmenu)) : nil;
+        if (on) for (NSView *row in me.superview.superview.subviews) for (NSView *o in row.subviews)   // another row of this menu lit: a kept one lets go
+            if (o != me && [objc_getAssociatedObject(o, &kKeptLit) boolValue]) mb_keep_lit(o, NO);    // at once (its submenu closes a beat later)
         ((void (*)(id, SEL, BOOL))hiOrig)(me, @selector(setHighlighted:), on);
-        me.needsDisplay = YES;                                           // the ▶ goes white on the selection
+        mb_keep_lit(me, !on && open == me);                              // white while selected or kept, the ▶ too
     }, &hiOrig);
+    static IMP presentOrig;
+    BOOL kept = mb_hook(NSClassFromString(@"NSCocoaMenuImpl"), NSSelectorFromString(@"setViewPresentingSubmenu:"), "v24@0:8@16", ^(id me, NSView *v) {
+        NSView *old = [me respondsToSelector:@selector(viewPresentingSubmenu)] ? ((id (*)(id, SEL))objc_msgSend)(me, @selector(viewPresentingSubmenu)) : nil;
+        ((void (*)(id, SEL, id))presentOrig)(me, NSSelectorFromString(@"setViewPresentingSubmenu:"), v);
+        if (old && old != v) mb_keep_lit(old, NO);                       // its submenu closed: Sequoia's own ink back
+    }, &presentOrig);
     // the selection: SL's blue across the whole row
     BOOL selWide = mb_hook(impl, NSSelectorFromString(@"_selectionLayerFrameForView:"), "{CGRect={CGPoint=dd}{CGSize=dd}}24@0:8@16", ^NSRect(id me, NSView *v) {
         NSRect f = ((NSRect (*)(id, SEL, id))selFrameOrig)(me, NSSelectorFromString(@"_selectionLayerFrameForView:"), v);
@@ -320,7 +381,7 @@ static BOOL mb_menus_install(void) {
         if (key) key = lit ? NSColor.whiteColor : it.enabled ? NSColor.blackColor : slDisabled;
         ((void (*)(id, SEL, id, id, BOOL))keyOrig)(me, NSSelectorFromString(@"updateBadgeColor:keyEquivalentColor:highlightingState:"), badge, key, lit);
     }, &keyOrig);
-    return rows && pad && font && inset && target && bg && corners && rowsDrawn && arrowHidden && relit && selWide && keys;
+    return rows && pad && font && inset && target && bg && corners && rowsDrawn && arrowHidden && relit && selWide && keys && kept && lightRows;
 }
 
 __attribute__((constructor)) static void tpsmenubar_load(void) {
