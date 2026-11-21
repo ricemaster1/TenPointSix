@@ -4413,6 +4413,15 @@ static NSAttributedString *ql_sl_spacing(NSAttributedString *a) {
 - (void)imageAndTextViewFrameChanged:(id)n { ZKOrig(void, n); if (ql_bundle_sl(self)) ql_generic_layout(ql_ivar(self, "_imageAndTextLayer")); }
 @end
 
+@interface TPS_QLDisplayBundle : NSObject @end
+@implementation TPS_QLDisplayBundle
+- (void)set_QLBundleAppearance:(NSAppearance *)a { ZKOrig(void, tl_is(self, "QLImageAndTextDisplayBundle") ? a : [NSAppearance appearanceNamed:NSAppearanceNameAqua]); }
+@end
+@interface TPS_QLRemoteDisplayBundle : NSObject @end
+@implementation TPS_QLRemoteDisplayBundle
+- (void)set_QLBundleAppearance:(NSAppearance *)a { ZKOrig(void, [NSAppearance appearanceNamed:NSAppearanceNameAqua]); }
+@end
+
 @interface TPS_QLImageAndTextLayer : CALayer @end
 @implementation TPS_QLImageAndTextLayer
 - (void)layoutSublayers { ZKOrig(void); if (ql_layer_sl(self)) ql_generic_layout(self); }
@@ -4428,10 +4437,12 @@ void quicklook_install(void) {
             && objc_getClass("QLControlsContainerView") && ZKSwizzle(TPS_QLControlsContainerView, QLControlsContainerView)
             && objc_getClass("QLFullscreenControlsPanel") && ZKSwizzle(TPS_QLFullscreenControlsPanel, QLFullscreenControlsPanel);
     BOOL sizing = objc_getClass("QLPreviewView") && ZKSwizzle(TPS_QLPreviewView, QLPreviewView);
+    BOOL pages = objc_getClass("QLDisplayBundle") && ZKSwizzle(TPS_QLDisplayBundle, QLDisplayBundle)
+              && (!objc_getClass("QLRemoteDisplayBundle") || ZKSwizzle(TPS_QLRemoteDisplayBundle, QLRemoteDisplayBundle));
     BOOL bundle = objc_getClass("QLImageAndTextDisplayBundle") && ZKSwizzle(TPS_QLImageAndTextDisplayBundle, QLImageAndTextDisplayBundle)
                && objc_getClass("QLCustomTextLayer") && ZKSwizzle(TPS_QLCustomTextLayer, QLCustomTextLayer);
-    ql_log([NSString stringWithFormat:@"install: QuickLookUI %s, background %@ panel %@ titlebar %@ generic %@ bundle %@ sizing %@", h ? "loaded" : dlerror(), bg ? @"OK" : @"FAILED",
-            panel ? @"OK" : @"FAILED", bar ? @"OK" : @"FAILED", layer ? @"OK" : @"FAILED", bundle ? @"OK" : @"FAILED", sizing ? @"OK" : @"FAILED"]);
+    ql_log([NSString stringWithFormat:@"install: QuickLookUI %s, background %@ panel %@ titlebar %@ generic %@ bundle %@ sizing %@ pages %@", h ? "loaded" : dlerror(), bg ? @"OK" : @"FAILED",
+            panel ? @"OK" : @"FAILED", bar ? @"OK" : @"FAILED", layer ? @"OK" : @"FAILED", bundle ? @"OK" : @"FAILED", sizing ? @"OK" : @"FAILED", pages ? @"OK" : @"FAILED"]);
 }
 
 #pragma mark - scopebar
