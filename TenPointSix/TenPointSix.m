@@ -6,6 +6,8 @@
 #import "titlebar.h"
 #import "growbox.h"
 
+void aboutmac_install(void);
+
 #define TPS_MARK "/tmp/tenpointsix.launch"
 static BOOL tps_crash_guard(void) {
     int strikes = 0;
@@ -29,6 +31,7 @@ static void tenpointsix_load(void) {
     @autoreleasepool {
         @try {
             if (access("/tmp/tenpointsix.off", F_OK) == 0) return;
+            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.SystemProfiler"]) { aboutmac_install(); return; }
             if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.finder"]) return;
             if (!tps_crash_guard()) return;
             imagekit_install();
