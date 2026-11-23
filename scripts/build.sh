@@ -6,11 +6,11 @@ mkdir -p "$OUT"
 
 swiftc -emit-object -wmo -O -g -target "$TRIPLE" -module-name TenPointSix -parse-as-library \
   -emit-objc-header-path "$OUT/TenPointSix-Swift.h" -o "$OUT/swift.o" "$SRC/coverflow.swift" "$SRC/columnview.swift"
-for m in tpsfinder titlebar growbox aboutmac TenPointSix ZKSwizzle/ZKSwizzle; do
+for m in tpsfinder titlebar growbox aboutmac tpsstacks TenPointSix ZKSwizzle/ZKSwizzle; do
   clang -c -arch arm64e -mmacosx-version-min=15.0 -fobjc-arc -fmodules \
     -I"$SRC" -I"$SRC/ZKSwizzle" -I"$OUT" "$SRC/$m.m" -o "$OUT/$(basename "$m").o"
 done
-swiftc -emit-library -target "$TRIPLE" "$OUT"/{swift,tpsfinder,titlebar,growbox,aboutmac,TenPointSix,ZKSwizzle}.o \
+swiftc -emit-library -target "$TRIPLE" "$OUT"/{swift,tpsfinder,titlebar,growbox,aboutmac,tpsstacks,TenPointSix,ZKSwizzle}.o \
   -framework Cocoa -framework QuartzCore -framework QuickLookThumbnailing -framework IOKit -Xlinker -install_name -Xlinker libTenPointSix.dylib -o "$D"
 codesign -f -s - "$D"
 if otool -L "$D" | tail -n +2 | grep -vqE '/usr/lib/|/System/|libTenPointSix'; then

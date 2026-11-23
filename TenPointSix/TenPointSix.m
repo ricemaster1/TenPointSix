@@ -7,6 +7,7 @@
 #import "growbox.h"
 
 void aboutmac_install(void);
+void stacks_install(void);
 
 #define TPS_MARK "/tmp/tenpointsix.launch"
 static BOOL tps_crash_guard(void) {
@@ -32,6 +33,7 @@ static void tenpointsix_load(void) {
         @try {
             if (access("/tmp/tenpointsix.off", F_OK) == 0) return;
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.SystemProfiler"]) { aboutmac_install(); return; }
+            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock"]) { stacks_install(); return; }
             if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.finder"]) return;
             if (!tps_crash_guard()) return;
             imagekit_install();
