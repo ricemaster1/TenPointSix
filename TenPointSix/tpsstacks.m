@@ -39,22 +39,15 @@ static CALayer *st_flatBackdrop(CGFloat radius) {
 }
 @end
 
-#pragma mark - ECMaterialLayer: render SL's flat dark instead of the vibrant material blur
+#pragma mark - ECMaterialLayer: strip the vibrant material, force SL's flat dark
 
 @interface TPS_MaterialLayer : CALayer @end
 @implementation TPS_MaterialLayer
-- (void)drawInContext:(CGContextRef)ctx {
-    CGContextSaveGState(ctx);
-    CGPathRef path = self.cornerRadius > 0
-        ? CGPathCreateWithRoundedRect(self.bounds, self.cornerRadius, self.cornerRadius, NULL)
-        : CGPathCreateWithRect(self.bounds, NULL);
-    CGContextAddPath(ctx, path);
-    CGContextClip(ctx);
-    CGContextSetFillColorWithColor(ctx, st_bg().CGColor);
-    CGContextFillRect(ctx, self.bounds);
-    CGContextRestoreGState(ctx);
-    if (path) CGPathRelease(path);
-}
+- (void)setVibrantCompositingFilter:(NSString *)f { ZKOrig(void, (NSString *)nil); }
+- (void)setCompositingFilter:(id)f { ZKOrig(void, (id)nil); }
+- (void)setBackgroundFilters:(NSArray *)f { ZKOrig(void, (NSArray *)nil); }
+- (void)setBackgroundColor:(CGColorRef)c { ZKOrig(void, st_bg().CGColor); }
+- (void)setOpacity:(float)o { ZKOrig(void, (float)0.94); }
 @end
 
 #pragma mark - _DOCKStackGridHoverLayer: the lighter rounded-square hover
@@ -81,14 +74,34 @@ static CALayer *st_flatBackdrop(CGFloat radius) {
 - (void)setCornerRadius:(CGFloat)r { ZKOrig(void, 6.0); }
 @end
 
+#pragma mark - ECRoundBackdropLayerController: force the dark material style
+
+@interface TPS_RoundBackdropStyle : NSObject @end
+@implementation TPS_RoundBackdropStyle
+- (void)setMaterialStyle:(NSInteger)style { ZKOrig(void, (NSInteger)2); }
+- (void)setAppearance:(NSInteger)a { ZKOrig(void, (NSInteger)2); }
+@end
+
 #pragma mark - install
 
-void stacks_install(void) {
+static BOOL st_hook(void) {
     BOOL ok = NO;
-    if (objc_getClass("ECRoundBackdropLayerController")) { ZKSwizzle(TPS_RoundBackdropController, ECRoundBackdropLayerController); ok = YES; }
+    if (objc_getClass("ECRoundBackdropLayerController")) { ZKSwizzle(TPS_RoundBackdropController, ECRoundBackdropLayerController); ZKSwizzle(TPS_RoundBackdropStyle, ECRoundBackdropLayerController); ok = YES; }
     if (objc_getClass("ECMaterialLayer")) { ZKSwizzle(TPS_MaterialLayer, ECMaterialLayer); ok = YES; }
     if (objc_getClass("_DOCKStackGridHoverLayer")) { ZKSwizzle(TPS_StackGridHoverLayer, _DOCKStackGridHoverLayer); ok = YES; }
     if (objc_getClass("BezelIconListLabelLayer")) { ZKSwizzle(TPS_StackLabelLayer, BezelIconListLabelLayer); ok = YES; }
     if (objc_getClass("DOCKStackGoBackButtonLayer")) { ZKSwizzle(TPS_StackGoBackLayer, DOCKStackGoBackButtonLayer); ok = YES; }
-    st_log(ok ? @"installed (backdrop + stack layers hooked)" : @"no stack classes found");
+    return ok;
+}
+
+void stacks_install(void) {
+    st_log(@"install: gating for com.apple.dock, deferring hook until stack classes load");
+    __block int tries = 0;
+    void (^attempt)(void) = ^{
+        tries++;
+        if (st_hook()) { st_log([NSString stringWithFormat:@"installed (backdrop + stack layers hooked) on try %d", tries]); return; }
+        if (tries < 40) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), attempt);
+        else st_log([NSString stringWithFormat:@"gave up: no stack classes after %d tries", tries]);
+    };
+    dispatch_async(dispatch_get_main_queue(), attempt);
 }
