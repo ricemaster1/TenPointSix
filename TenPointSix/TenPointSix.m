@@ -33,7 +33,7 @@ static void tenpointsix_load(void) {
         @try {
             if (access("/tmp/tenpointsix.off", F_OK) == 0) return;
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.SystemProfiler"]) { aboutmac_install(); return; }
-            if ([NSBundle.mainBundle.bundleIdentifier hasPrefix:@"com.apple.dock"]) { stacks_install(); return; }
+            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock"]) { stacks_install(); return; }
             if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.finder"]) return;
             if (!tps_crash_guard()) return;
             imagekit_install();
