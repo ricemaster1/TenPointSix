@@ -94,19 +94,25 @@ static void gb_place(NSWindow *w) {
 void growbox_refresh(NSWindow *w) { gb_place(w); }
 // no bottom bar: the corner's scroll view leaves SL's box free — a lone scroller stops 15 short of the corner
 @interface TPS_NSScrollView_growbox : NSScrollView @end
-// any app's window: SL's scroll bar in place of AppKit's stock one (custom scrollers are the app's own; left alone)
+// any app's window: SL's scroll bar in place of AppKit's stock one. Adopt unless it's ours. The gate can't read
+// sv.window at tile time (a scroll view tiles BEFORE it's in a window, so sv.window is nil and the gate always
+// failed — that's why no app got the bar). Adopt on the swap; the window-kind check happens at draw/place time.
 static void gb_adopt(NSScrollView *sv) {
     static Class sl;
     if (!sl) sl = NSClassFromString(@"_TtC11TenPointSix17TPSLegacyScroller");
-    if (!sl || ![tb_kind(sv.window) hasPrefix:@"app"]) return;
+    if (!sl) return;
     NSScroller *v = sv.verticalScroller, *h = sv.horizontalScroller;
-    if ([v isKindOfClass:sl] || (v && v.class != NSScroller.class) || (h && h.class != NSScroller.class)) return;
+    if ([v isKindOfClass:sl] || [h isKindOfClass:sl]) return;      // already SL's
     sv.verticalScroller = [sl new];
     sv.horizontalScroller = [sl new];
     sv.scrollerStyle = NSScrollerStyleLegacy;
 }
 
 @implementation TPS_NSScrollView_growbox
+- (void)viewDidMoveToWindow {
+    ZKOrig(void);
+    if (self.window) gb_adopt(self);     // adopt once the scroll view is actually in a window (tile runs too early)
+}
 - (void)tile {
     gb_adopt(self);
     ZKOrig(void);
