@@ -10,4 +10,9 @@ rm -f /tmp/tenpointsix.launch
 cp "$D" "$T/.libTenPointSix.dylib.new"
 mv -f "$T/.libTenPointSix.dylib.new" "$T/libTenPointSix.dylib"
 rm -rf "$T/TenPointSix.bundle" && cp -R TenPointSix.bundle "$T/"
-echo "deployed. as your user: rm -f /tmp/tenpointsix.off && killall Finder"
+M=build/libTenPointSixMenuBar.dylib
+cp "$M" "$T/.libTenPointSixMenuBar.dylib.new"
+mv -f "$T/.libTenPointSixMenuBar.dylib.new" "$T/libTenPointSixMenuBar.dylib"
+cp libTenPointSix.dylib.blacklist "$T/libTenPointSixMenuBar.dylib.blacklist"
+rm -f "$T/libTenPointSixMenuBar.dylib.allowlist"
+echo "deployed. as your user: rm -f /tmp/tenpointsix.off && killall Finder Dock (apps pick it up on their next launch)"

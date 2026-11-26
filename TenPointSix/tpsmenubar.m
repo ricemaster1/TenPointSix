@@ -1,4 +1,5 @@
 #import <Cocoa/Cocoa.h>
+#import <unistd.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <CoreText/CoreText.h>
@@ -366,6 +367,7 @@ static BOOL mb_menus_install(void) {
 
 __attribute__((constructor)) static void tpsmenubar_load(void) {
     if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 15) return;
+    if (access("/tmp/tenpointsix.off", F_OK) == 0 || ![NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) return;
     BOOL font = DobbyHook(DobbySymbolResolver(NULL, "CTFontCreateWithFontDescriptor"), (void *)mb_ct, (void **)&ctOrig) == 0;
     dispatch_async(dispatch_get_main_queue(), ^{
         static IMP rootOrig;
