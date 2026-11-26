@@ -87,15 +87,19 @@ void growbox_refresh(NSWindow *w) { gb_place(w); }
 static void gb_adopt(NSScrollView *sv) {
     static Class sl;
     if (!sl) sl = NSClassFromString(@"_TtC11TenPointSix17TPSLegacyScroller");
-    if (!sl || ![tb_kind(sv.window) hasPrefix:@"app"]) return;
+    if (!sl) return;
     NSScroller *v = sv.verticalScroller, *h = sv.horizontalScroller;
-    if ([v isKindOfClass:sl] || (v && v.class != NSScroller.class) || (h && h.class != NSScroller.class)) return;
+    if ([v isKindOfClass:sl] || [h isKindOfClass:sl]) return;
     sv.verticalScroller = [sl new];
     sv.horizontalScroller = [sl new];
     sv.scrollerStyle = NSScrollerStyleLegacy;
 }
 
 @implementation TPS_NSScrollView_growbox
+- (void)viewDidMoveToWindow {
+    ZKOrig(void);
+    if (self.window) gb_adopt(self);
+}
 - (void)tile {
     gb_adopt(self);
     ZKOrig(void);
