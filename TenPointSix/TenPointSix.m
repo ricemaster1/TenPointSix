@@ -8,6 +8,7 @@
 
 void aboutmac_install(void);
 void stacks_install(void);
+void docicons_install(void);
 
 // Crash-loop breaker: a marker lives from load until Finder has survived 20 s. Finding it at load means the last
 // Finder died young; the second such death in a row flips the kill-switch, so a bad build costs two crashes, not a
@@ -38,9 +39,10 @@ static void tenpointsix_load(void) {
         @try {
             if (access("/tmp/tenpointsix.off", F_OK) == 0) return;
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.SystemProfiler"]) { aboutmac_install(); return; }   // About This Mac
-            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock"]) { stacks_install(); return; }                // Stacks (DOCKStack* live in the Dock itself)
+            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock"]) { stacks_install(); docicons_install(); return; }                // Stacks (DOCKStack* live in the Dock itself)
             if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.finder"]) return;
             if (!tps_crash_guard()) return;
+            docicons_install();
             imagekit_install();
             columnview_install();
             titlebar_install();
