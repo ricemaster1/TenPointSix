@@ -4916,7 +4916,7 @@ static NSString *sc_escape(NSString *s) {
 // and the query is the typed text (Contents / File Name do what the menu's two rows did)
 @interface TPS_SGTSearchField : NSSearchField @end
 @implementation TPS_SGTSearchField
-- (void)_launchSuggestionsWithInput:(id)input readyBlock:(void (^)(void))block { if (!tb_kind(self.window)) ZKOrig(void, input, block); }
+- (void)_launchSuggestionsWithInput:(id)input readyBlock:(void (^)(void))block { if (!tb_finder(self.window)) ZKOrig(void, input, block); }
 @end
 @interface TPS_TBrowserContainerController_search : NSObject @end
 @implementation TPS_TBrowserContainerController_search

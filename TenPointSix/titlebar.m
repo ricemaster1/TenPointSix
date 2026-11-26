@@ -7,7 +7,7 @@
 #import <stdio.h>
 #import <time.h>
 
-// TenPointSix: SL window chrome for Finder's windows. Lights: SL's CoreUI ArtFile titlebarcontrols. Browser windows get
+// TenPointSix: SL window chrome for Finder's windows and every app's. Lights: SL's CoreUI ArtFile titlebarcontrols. Browser windows get
 // SL's layout — a 22-pt title row over a 32-pt toolbar row (Sequoia's expanded style, rows trimmed) — Info windows a
 // 22-pt titlebar; both under SL's gradient (VM pixels).
 
@@ -18,14 +18,28 @@ static void tb_log(NSString *s) {
     fclose(f);
 }
 
-// which windows: browser windows (title row + toolbar row) and Info windows (plain titlebar)
+// which windows: Finder's browser (title row + toolbar row) and Info windows (plain titlebar); in every app, titled windows
+// that keep AppKit's titlebar — "app" (no toolbar: SL's 22-pt bar) and "app-toolbar" (SL's gradient, Sequoia's geometry).
+// Windows drawing their own titlebar (full-size content, transparent bar), utility/HUD panels, sheets and Quick Look: untouched.
+static NSString *tb_app_kind(NSWindow *w) {
+    if (!w || w.sheetParent) return nil;
+    NSWindowStyleMask m = w.styleMask;
+    if (!(m & NSWindowStyleMaskTitled) || (m & (NSWindowStyleMaskFullSizeContentView | NSWindowStyleMaskFullScreen | NSWindowStyleMaskUtilityWindow | NSWindowStyleMaskHUDWindow))) return nil;
+    if (w.titlebarAppearsTransparent) return nil;
+    static Class ql;
+    if (!ql) ql = objc_getClass("QLPreviewPanel");
+    if (ql && [w isKindOfClass:ql]) return nil;
+    return w.toolbar.isVisible ? @"app-toolbar" : @"app";
+}
 NSString *tb_kind(NSWindow *w) {
     static Class browser, info;
     if (!browser) { browser = objc_getClass("TBrowserWindow"); info = objc_getClass("TInfoWindow"); }
     if (browser && [w isKindOfClass:browser]) return @"unified";
     if (info && [w isKindOfClass:info]) return @"plain";
-    return nil;
+    return tb_app_kind(w);
 }
+BOOL tb_finder(NSWindow *w) { NSString *k = tb_kind(w); return [k isEqualToString:@"unified"] || [k isEqualToString:@"plain"]; }
+static BOOL tb_sl_rows(NSWindow *w) { NSString *k = tb_kind(w); return k && ![k isEqualToString:@"app-toolbar"]; }   // SL's 22-pt title row + lights
 static const CGFloat kTitleRow = 22, kToolbarRow = 32, kLightsTop = 4, kLightsX = 7, kLightsPitch = 21;
 
 // AppKit's own hover for the button group (SL shows ×/−/+ on all three while the pointer is over any)
@@ -65,7 +79,7 @@ static NSString *tb_art(NSButtonCell *cell, NSView *view) {
 static NSPoint tb_light_origin(NSButton *w, NSPoint p) {
     long long b = [w.cell respondsToSelector:@selector(buttonID)] ? ((long long (*)(id, SEL))objc_msgSend)(w.cell, @selector(buttonID)) : 0;
     NSView *bar = w.superview;
-    if (b < 25 || b > 27 || !bar || !tb_kind(w.window)) return p;
+    if (b < 25 || b > 27 || !bar || !tb_sl_rows(w.window)) return p;
     return NSMakePoint(kLightsX + kLightsPitch * (b - 25), bar.isFlipped ? kLightsTop : NSHeight(bar.bounds) - kLightsTop - 16);
 }
 @interface TPS__NSThemeWidget : NSButton @end
@@ -85,11 +99,11 @@ static NSPoint tb_light_origin(NSButton *w, NSPoint p) {
 // the frame: SL's 22-pt title row, and (browser) the toolbar row trimmed to SL's 32
 @interface TPS_NSThemeFrame : NSView @end
 @implementation TPS_NSThemeFrame
-- (double)customTitlebarHeight { return tb_kind(self.window) ? kTitleRow : ZKOrig(double); }
-- (BOOL)_hasCustomTitlebarHeight { return tb_kind(self.window) ? YES : ZKOrig(BOOL); }
+- (double)customTitlebarHeight { return tb_sl_rows(self.window) ? kTitleRow : ZKOrig(double); }
+- (BOOL)_hasCustomTitlebarHeight { return tb_sl_rows(self.window) ? YES : ZKOrig(BOOL); }
 - (void)viewDidMoveToWindow {
     ZKOrig(void);
-    if (tb_kind(self.window) && [self respondsToSelector:@selector(setCustomTitlebarHeight:)])
+    if (tb_sl_rows(self.window) && [self respondsToSelector:@selector(setCustomTitlebarHeight:)])
         ((void (*)(id, SEL, double))objc_msgSend)(self, @selector(setCustomTitlebarHeight:), kTitleRow);
 }
 - (NSRect)_calculateToolbarFrameAndUpdateSize:(BOOL)u {
@@ -113,7 +127,7 @@ static void tb_title(NSView *bar);
 }
 - (void)windowStateChanged:(NSNotification *)n { self.needsDisplay = YES; tb_title(self.superview); }
 - (void)drawRect:(NSRect)r {
-    NSString *kind = tb_kind(self.window);
+    NSString *k = tb_kind(self.window), *kind = [k isEqualToString:@"unified"] || [k isEqualToString:@"app-toolbar"] ? @"unified" : @"plain";
     BOOL active = NSApp.isActive && (self.window.isMainWindow || self.window.isKeyWindow);
     NSImage *img = [TPSCarousel pixelArt:[NSString stringWithFormat:@"titlebar-%@-%@", kind, active ? @"active" : @"inactive"]];
     [img drawInRect:self.bounds fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1 respectFlipped:YES
@@ -149,7 +163,7 @@ static CGFloat tb_title_room(NSTextField *t, CGFloat *lo) {
 }
 static NSPoint tb_title_origin(NSTextField *t, NSPoint p, NSSize sz) {
     NSView *bar = t.superview, *doc = bar ? tb_doc(bar) : nil;
-    if (!bar || !tb_kind(t.window) || !t.font) return p;
+    if (!bar || !tb_sl_rows(t.window) || !t.font) return p;
     CGFloat lo, room = tb_title_room(t, &lo);
     CGFloat text = MIN(ceil([t.attributedStringValue size].width), room), dw = doc ? NSWidth(doc.frame) + 4 : 0;
     CGFloat x = MAX(lo, round((NSWidth(bar.bounds) - dw - text) / 2));

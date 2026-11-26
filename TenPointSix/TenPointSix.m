@@ -40,7 +40,10 @@ static void tenpointsix_load(void) {
             if (access("/tmp/tenpointsix.off", F_OK) == 0) return;
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.SystemProfiler"]) { aboutmac_install(); return; }   // About This Mac
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock"]) { stacks_install(); docicons_install(); return; }                // Stacks (DOCKStack* live in the Dock itself)
-            if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.finder"]) return;
+            if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.finder"]) {           // every other app: SL's lights, titlebar, scroll bar, grow box
+                if ([NSBundle.mainBundle.bundlePath hasSuffix:@".app"] && ![NSBundle.mainBundle.infoDictionary[@"LSBackgroundOnly"] boolValue]) { titlebar_install(); growbox_install(); }
+                return;
+            }
             if (!tps_crash_guard()) return;
             docicons_install();
             imagekit_install();

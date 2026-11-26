@@ -3,6 +3,7 @@
 // REQUIRES a 16:10 display mode (1920x1200 on this MacBook): the bar is then SL's 22 pt below the notch; the notch's
 // ~37-pt strip is not handled.
 #import <Cocoa/Cocoa.h>
+#import <unistd.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <CoreText/CoreText.h>
@@ -386,6 +387,7 @@ static BOOL mb_menus_install(void) {
 
 __attribute__((constructor)) static void tpsmenubar_load(void) {
     if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 15) return;
+    if (access("/tmp/tenpointsix.off", F_OK) == 0 || ![NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) return;   // every app (kill switch); no daemons
     BOOL font = DobbyHook(DobbySymbolResolver(NULL, "CTFontCreateWithFontDescriptor"), (void *)mb_ct, (void **)&ctOrig) == 0;   // before anything is laid out
     dispatch_async(dispatch_get_main_queue(), ^{
         static IMP rootOrig;

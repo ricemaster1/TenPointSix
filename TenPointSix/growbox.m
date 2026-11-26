@@ -7,8 +7,8 @@
 #import <stdio.h>
 #import <time.h>
 
-// TenPointSix: SL's grow box. The grip in the bottom-right corner is the only way to resize Finder's browser and Info
-// windows (no edges, no outside margin), as in SL; the art is SL's (VM pixels).
+// TenPointSix: SL's grow box. The grip in the bottom-right corner is the only way to resize a window (Finder's and every
+// app's titled ones: no edges, no outside margin), as in SL; the art is SL's (VM pixels). Every app's scroll views get SL's scroll bar.
 
 static const CGFloat kGrip = 15;
 
@@ -94,11 +94,25 @@ static void gb_place(NSWindow *w) {
 void growbox_refresh(NSWindow *w) { gb_place(w); }
 // no bottom bar: the corner's scroll view leaves SL's box free — a lone scroller stops 15 short of the corner
 @interface TPS_NSScrollView_growbox : NSScrollView @end
+// any app's window: SL's scroll bar in place of AppKit's stock one (custom scrollers are the app's own; left alone)
+static void gb_adopt(NSScrollView *sv) {
+    static Class sl;
+    if (!sl) sl = NSClassFromString(@"_TtC11TenPointSix17TPSLegacyScroller");
+    if (!sl || ![tb_kind(sv.window) hasPrefix:@"app"]) return;
+    NSScroller *v = sv.verticalScroller, *h = sv.horizontalScroller;
+    if ([v isKindOfClass:sl] || (v && v.class != NSScroller.class) || (h && h.class != NSScroller.class)) return;
+    sv.verticalScroller = [sl new];
+    sv.horizontalScroller = [sl new];
+    sv.scrollerStyle = NSScrollerStyleLegacy;
+}
+
 @implementation TPS_NSScrollView_growbox
 - (void)tile {
+    gb_adopt(self);
     ZKOrig(void);
     NSWindow *w = self.window;
-    if (![tb_kind(w) isEqualToString:@"unified"] || !gb_ours(w)) return;
+    NSString *k = tb_kind(w);
+    if (!([k isEqualToString:@"unified"] || [k hasPrefix:@"app"]) || !gb_ours(w)) return;   // Info windows shorten their own
     NSRect f = [self convertRect:self.bounds toView:nil], cb = [w.contentView convertRect:w.contentView.bounds toView:nil];
     if (NSMaxX(f) < NSMaxX(cb) - 1 || NSMinY(f) > NSMinY(cb) + 1 || gb_style(w) == TPSGrowBar) return gb_place(w);
     BOOL v = gb_showing(self, YES), h = gb_showing(self, NO);
