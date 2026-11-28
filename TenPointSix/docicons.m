@@ -4,6 +4,8 @@
 #import <os/lock.h>
 #import "ZKSwizzle.h"
 
+@interface NSObject (TPSIcnsIcon) - (instancetype)initWithContentOfURL:(NSURL *)url; @end
+
 static NSDictionary *di_ext, *di_uti;
 static NSString *di_dir;
 static NSMutableDictionary *di_icons;
@@ -28,10 +30,10 @@ static id di_sl(id icon) {
     os_unfair_lock_lock(&di_lock);
     id sl = di_icons[file];
     if (!sl) {
-        NSURL *u = [NSURL fileURLWithPath:[di_dir stringByAppendingPathComponent:file]];
-        sl = ((id (*)(id, SEL, id))objc_msgSend)([objc_getClass("ISIcnsIcon") alloc], sel_registerName("initWithContentOfURL:"), u);
+        NSString *p = [di_dir stringByAppendingPathComponent:file];
+        if ([NSFileManager.defaultManager isReadableFileAtPath:p]) sl = [[objc_getClass("ISIcnsIcon") alloc] initWithContentOfURL:[NSURL fileURLWithPath:p]];
         if (sl) di_icons[file] = sl;
-        if (di_logged < 12) { di_logged++; NSLog(@"tpsdocicons: %@ %@ → %@", c == tagC ? @"tag" : @"type", key, file); }
+        if (di_logged < 12) { di_logged++; NSLog(@"tpsdocicons: %@ %@ → %@%@", c == tagC ? @"tag" : @"type", key, file, sl ? @"" : @" unreadable"); }
     }
     os_unfair_lock_unlock(&di_lock);
     return sl;
