@@ -14,9 +14,5 @@ cp -R TenPointSix.bundle "$T/.TenPointSix.bundle.new"
 if [ -d "$T/TenPointSix.bundle" ]; then mv "$T/TenPointSix.bundle" "$T/.TenPointSix.bundle.old"; fi
 mv "$T/.TenPointSix.bundle.new" "$T/TenPointSix.bundle"                                   # one rename: live Finder/Dock/Spotlight never see a half-copied bundle
 rm -rf "$T/.TenPointSix.bundle.old"
-M=build/libTenPointSixMenuBar.dylib                                 # the menu bar: every app (its own gate skips non-.app processes)
-cp "$M" "$T/.libTenPointSixMenuBar.dylib.new"
-mv -f "$T/.libTenPointSixMenuBar.dylib.new" "$T/libTenPointSixMenuBar.dylib"
-cp libTenPointSix.dylib.blacklist "$T/libTenPointSixMenuBar.dylib.blacklist"
-rm -f "$T/libTenPointSixMenuBar.dylib.allowlist"
-echo "deployed. as your user: rm -f /tmp/tenpointsix.off && killall Finder Dock (apps pick it up on their next launch)"
+rm -f "$T"/libTenPointSixMenuBar.dylib "$T"/libTenPointSixMenuBar.dylib.blacklist "$T"/libTenPointSixMenuBar.dylib.allowlist   # the menu bar used to be its own dylib
+echo "deployed. as your user: rm -f /tmp/tenpointsix.off && killall Finder Dock Spotlight ControlCenter (apps pick it up on their next launch)"
