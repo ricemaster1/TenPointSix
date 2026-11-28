@@ -9,7 +9,11 @@ cp libTenPointSix.dylib.blacklist "$T/"
 rm -f /tmp/tenpointsix.launch
 cp "$D" "$T/.libTenPointSix.dylib.new"
 mv -f "$T/.libTenPointSix.dylib.new" "$T/libTenPointSix.dylib"   # new inode: a loaded dylib can't be overwritten in place
-rm -rf "$T/TenPointSix.bundle" && cp -R TenPointSix.bundle "$T/"
+rm -rf "$T/.TenPointSix.bundle.new" "$T/.TenPointSix.bundle.old"
+cp -R TenPointSix.bundle "$T/.TenPointSix.bundle.new"
+if [ -d "$T/TenPointSix.bundle" ]; then mv "$T/TenPointSix.bundle" "$T/.TenPointSix.bundle.old"; fi
+mv "$T/.TenPointSix.bundle.new" "$T/TenPointSix.bundle"                                   # one rename: live Finder/Dock/Spotlight never see a half-copied bundle
+rm -rf "$T/.TenPointSix.bundle.old"
 M=build/libTenPointSixMenuBar.dylib                                 # the menu bar: every app (its own gate skips non-.app processes)
 cp "$M" "$T/.libTenPointSixMenuBar.dylib.new"
 mv -f "$T/.libTenPointSixMenuBar.dylib.new" "$T/libTenPointSixMenuBar.dylib"

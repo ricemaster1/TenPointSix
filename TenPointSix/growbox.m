@@ -148,8 +148,10 @@ static void gb_adopt(NSScrollView *sv) {
 - (id)_cornerMask {                                   // SL's windows: rounded on top, square at the bottom (the grip sits in the corner)
     NSImage *m = ZKOrig(id);
     if (!m || !tb_kind(self.window)) return m;
-    static char kSquare;
-    NSImage *sq = objc_getAssociatedObject(m, &kSquare);
+    static NSMutableDictionary<NSString *, NSImage *> *masks;                            // by size: AppKit hands out a fresh mask per frame (an association on it never hit, only leaked)
+    if (!masks) masks = [NSMutableDictionary dictionary];
+    NSString *key = [NSString stringWithFormat:@"%@ %lu", NSStringFromSize(m.size), (unsigned long)self.window.styleMask];
+    NSImage *sq = masks[key];
     if (!sq) {
         sq = [NSImage imageWithSize:m.size flipped:NO drawingHandler:^BOOL(NSRect r) {
             [m drawInRect:r];
@@ -159,7 +161,7 @@ static void gb_adopt(NSScrollView *sv) {
         }];
         sq.capInsets = m.capInsets;
         sq.resizingMode = m.resizingMode;
-        objc_setAssociatedObject(m, &kSquare, sq, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        masks[key] = sq;
     }
     return sq;
 }
