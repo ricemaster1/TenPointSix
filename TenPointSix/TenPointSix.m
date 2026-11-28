@@ -2,12 +2,20 @@
 #import <unistd.h>
 #import <stdio.h>
 #import <time.h>
+#import <string.h>
+#import <sys/sysctl.h>
 #import "tpsfinder.h"
 #import "titlebar.h"
 #import "growbox.h"
 
 void docicons_install(void);
 void docthumbs_install(void);
+
+static BOOL tps_os15(void) {
+    char v[16] = "";
+    size_t n = sizeof v;
+    return !sysctlbyname("kern.osproductversion", v, &n, NULL, 0) && !strncmp(v, "15.", 3);
+}
 
 #define TPS_MARK "/tmp/tenpointsix.launch"
 static BOOL tps_crash_guard(void) {
@@ -31,9 +39,10 @@ __attribute__((constructor))
 static void tenpointsix_load(void) {
     @autoreleasepool {
         @try {
-            if (access("/tmp/tenpointsix.off", F_OK) == 0) return;
+            if (access("/tmp/tenpointsix.off", F_OK) == 0 || !tps_os15()) return;
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.SystemProfiler"]) { aboutmac_install(); return; }
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock"]) { stacks_install(); docicons_install(); return; }
+            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock.extra"]) { docktiles_install(); return; }
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Spotlight"]) { docicons_install(); return; }
             if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.finder"]) {
                 if ([NSBundle.mainBundle.bundlePath hasSuffix:@".app"] && ![NSBundle.mainBundle.infoDictionary[@"LSBackgroundOnly"] boolValue]) { titlebar_install(); growbox_install(); }
@@ -53,6 +62,8 @@ static void tenpointsix_load(void) {
             listview_install();
             quicklook_install();
             scopebar_install();
+            connecting_install();
+            connectto_install();
         } @catch (__unused NSException *e) {}
     }
 }

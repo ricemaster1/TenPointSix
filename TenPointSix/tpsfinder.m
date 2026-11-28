@@ -6,6 +6,7 @@
 #import <stdio.h>
 #import <time.h>
 #import <dlfcn.h>
+#import <mach-o/dyld.h>
 #import <QuartzCore/QuartzCore.h>
 #import <CoreServices/CoreServices.h>
 #import <IOKit/IOKitLib.h>
@@ -2163,6 +2164,9 @@ static void sb_toggle_shut(NSOutlineView *ov, BOOL places);
                                      hints:@{NSImageHintInterpolation: @(NSImageInterpolationNone)}];
 }
 - (void)toggle:(id)sender {
+    NSEvent *e = NSApp.currentEvent;
+    BOOL click = e.type == NSEventTypeLeftMouseUp && e.window == self.window && NSPointInRect([self convertPoint:e.locationInWindow fromView:nil], NSInsetRect(self.bounds, -3, -3));
+    if (!click && !((e.type == NSEventTypeKeyDown || e.type == NSEventTypeKeyUp) && e.window == self.window)) return;
     NSOutlineView *ov = sb_outline(self); id item = [ov itemAtRow:[ov rowForView:self]];
     if (sb_zone(item, 2)) sb_toggle_shut(ov, YES);
     else if (item && [ov isItemExpanded:item]) [ov.animator collapseItem:item];
@@ -2272,7 +2276,9 @@ static void sb_style_row(NSTableRowView *rv) {
             if ([v isKindOfClass:TPSSidebarTriangle.class]) tri = (TPSSidebarTriangle *)v;
             else if ([v isKindOfClass:NSTextField.class]) t = (NSTextField *)v;
             else if ([v isKindOfClass:NSButton.class]) toggle = (NSButton *)v;
+            else if (([v isKindOfClass:TPSSidebarBand.class] || [v isKindOfClass:TPSSidebarSearchHeader.class]) && !v.hidden) v.hidden = YES;
         }
+        if (tri.hidden) tri.hidden = NO;
         if (toggle && toggle.alphaValue > 0) toggle.alphaValue = 0;
         if (!tri) {
             tri = [[TPSSidebarTriangle alloc] initWithFrame:NSZeroRect];
@@ -3962,7 +3968,7 @@ void listview_install(void) {
 
 #pragma mark - quicklook
 
-static const CGFloat kTitle = 19, kQLBand = 44;
+static const CGFloat kTitle = 19, kQLBand = 45;
 
 static void ql_log(NSString *s) {
     FILE *f = fopen("/tmp/tenpointsix-debug.log", "a");
@@ -3977,6 +3983,7 @@ static BOOL ql_panel(NSWindow *w) {
     return c && [w isKindOfClass:c] && !(w.styleMask & NSWindowStyleMaskFullScreen);
 }
 static BOOL ql_is(id o, const char *cls) { Class c = objc_getClass(cls); return c && [o isKindOfClass:c]; }
+static BOOL ql_fullscreen(NSWindow *w) { return ql_is(w, "QLFullscreenWindow"); }
 
 static NSString *ql_title(NSWindow *w) {
     id item = [w respondsToSelector:@selector(currentPreviewItem)] ? ((id (*)(id, SEL))objc_msgSend)(w, @selector(currentPreviewItem)) : nil;
@@ -3986,7 +3993,7 @@ static NSString *ql_title(NSWindow *w) {
     return t.length ? t : w.title;
 }
 
-@interface TPSQLHUD : NSView @property BOOL strip; @end
+@interface TPSQLHUD : NSView @property BOOL strip, audio; @end
 @implementation TPSQLHUD
 - (BOOL)isFlipped { return YES; }
 - (NSView *)hitTest:(NSPoint)p { return nil; }
@@ -4011,6 +4018,10 @@ static NSString *ql_title(NSWindow *w) {
     if (self.strip) {
         [[NSColor colorWithSRGBRed:40 / 255.0 green:40 / 255.0 blue:40 / 255.0 alpha:0.85] setFill];
         NSRectFillUsingOperation(NSMakeRect(1, H - 45, W - 2, 39), NSCompositingOperationCopy);
+    }
+    if (self.audio) {
+        [[NSColor colorWithWhite:1 alpha:0.9] setFill];
+        NSRectFillUsingOperation(NSMakeRect(floor(W / 2) - 2, H - 9 - 28, 1, 28), NSCompositingOperationSourceOver);
     }
     [[TPSCarousel pixelArt:@"qlclose"] drawInRect:NSMakeRect(5, 3, 13, 13) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nn];
     NSString *t = ql_title(self.window);
@@ -4041,12 +4052,34 @@ static NSView *ql_find(NSView *v, const char *cls) {
     for (NSView *s in v.subviews) { NSView *f = ql_find(s, cls); if (f) return f; }
     return nil;
 }
+@class TPSQLFullscreenControls;
+@interface TPSQLTimeSlider : NSView @property (weak) id bundle; @property BOOL remaining; @property (strong) NSBezierPath *clip; - (void)tick; @end
+@interface TPSQLAudioView : NSView @property (weak) id bundle; @property (weak) TPSQLTimeSlider *slider; @property BOOL movie; - (void)tick; + (void)bandPlay:(NSButton *)b; + (void)fsPlay:(NSButton *)b; @end
+static __weak TPSQLAudioView *gAudioFS;
+static __weak TPSQLFullscreenControls *gFSControls;
+static TPSQLAudioView *ql_audio(NSView *mc);
+static NSView *ql_av_container(NSView *root);
+static char kAudioKey, kPlayKey, kRowKey;
+static double ql_dbl(id o, NSString *s) { SEL c = NSSelectorFromString(s); double v = [o respondsToSelector:c] ? ((double (*)(id, SEL))objc_msgSend)(o, c) : 0; return isfinite(v) ? v : 0; }
+static BOOL ql_bool(id o, NSString *s) { SEL c = NSSelectorFromString(s); return [o respondsToSelector:c] && ((BOOL (*)(id, SEL))objc_msgSend)(o, c); }
+static void ql_send(id o, NSString *s, double v) {
+    SEL c = NSSelectorFromString(s);
+    if (![o respondsToSelector:c]) return;
+    if ([s isEqualToString:@"setCurrentTime:"]) ((void (*)(id, SEL, double))objc_msgSend)(o, c, v); else ((void (*)(id, SEL, BOOL))objc_msgSend)(o, c, v != 0);
+}
 
+static void ql_text_hook(void) {
+    static BOOL done;
+    if (done || !objc_getClass("QLTextScrollView")) return;
+    done = YES;
+    ql_log([NSString stringWithFormat:@"text scroll view %@", ZKSwizzle(TPS_QLTextScrollView, QLTextScrollView) ? @"OK" : @"FAILED"]);
+}
 static char kTextKey;
 static void ql_text(NSScrollView *sv) {
     NSTextView *tv = [sv.documentView isKindOfClass:NSTextView.class] ? sv.documentView : nil;
     NSTextStorage *ts = tv.textStorage;
     NSFont *f = [NSFont fontWithName:@"Monaco" size:10];
+    if (![sv.appearance.name isEqualToString:NSAppearanceNameAqua]) sv.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
     for (NSView *v in sv.superview.subviews) if (ql_is(v, "QLOverlayBorderView") && v.alphaValue > 0) v.alphaValue = 0;
     SEL cr = NSSelectorFromString(@"_cornerRadius"), scr = NSSelectorFromString(@"_setCornerRadius:");
     if ([sv respondsToSelector:cr] && ((double (*)(id, SEL))objc_msgSend)(sv, cr) > 0) ((void (*)(id, SEL, double))objc_msgSend)(sv, scr, 0);
@@ -4068,7 +4101,61 @@ static void ql_text(NSScrollView *sv) {
     }
     tv.typingAttributes = @{NSFontAttributeName: f, NSForegroundColorAttributeName: NSColor.blackColor, NSParagraphStyleAttributeName: ps};
 }
-static char kOrigKey, kCloseKey, kFullKey, kGripKey, kSeenKey;
+@protocol TPSQLHover <NSObject>
+@property (weak) NSView *hover; @property (copy) NSString *hoverLabel;
+- (NSArray<NSView *> *)hoverTargets;
+- (NSString *)labelFor:(NSView *)target;
+@end
+static const CGFloat kQLLabelShadow = 0.85;
+static void ql_label(NSView *v, NSString *s, CGFloat midX, CGFloat bottom) {
+    static NSDictionary *a;
+    if (!a) {
+        NSShadow *sh = [NSShadow new];
+        sh.shadowColor = [NSColor colorWithWhite:0 alpha:kQLLabelShadow]; sh.shadowBlurRadius = 3; sh.shadowOffset = NSMakeSize(0, -1);
+        a = @{NSFontAttributeName: [NSFont fontWithName:@"LucidaGrande-Bold" size:14] ?: [NSFont boldSystemFontOfSize:14],
+              NSForegroundColorAttributeName: NSColor.whiteColor, NSShadowAttributeName: sh};
+    }
+    NSSize z = [s sizeWithAttributes:a];
+    [s drawInRect:NSMakeRect(midX - round(z.width / 2), v.isFlipped ? bottom - z.height : bottom, z.width, z.height) withAttributes:a];
+}
+static char kPollKey;
+static void ql_hover_watch(NSView<TPSQLHover> *v) {
+    if (!v.window || objc_getAssociatedObject(v, &kPollKey)) return;
+    __weak NSView<TPSQLHover> *wv = v;
+    NSTimer *t = [NSTimer timerWithTimeInterval:1 / 30.0 repeats:YES block:^(NSTimer *t) {
+        NSView<TPSQLHover> *h = wv; NSWindow *w = h.window; NSView *on = nil;
+        if (!h || !w.isVisible) { [t invalidate]; if (h) objc_setAssociatedObject(h, &kPollKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        else if (w.alphaValue > 0 && NSApp.isActive && !h.hiddenOrHasHiddenAncestor) {
+            NSPoint m = NSEvent.mouseLocation;
+            for (NSView *b in h.hoverTargets)
+                if (!b.hiddenOrHasHiddenAncestor && NSPointInRect(m, [w convertRectToScreen:[b convertRect:b.bounds toView:nil]])) { on = b; break; }
+        }
+        NSString *s = on ? [h labelFor:on] : nil;
+        if (h && (on != h.hover || (s != h.hoverLabel && ![s isEqual:h.hoverLabel]))) { h.hover = on; h.hoverLabel = s; h.needsDisplay = YES; }
+    }];
+    t.tolerance = 0.01;
+    [NSRunLoop.mainRunLoop addTimer:t forMode:NSRunLoopCommonModes];
+    objc_setAssociatedObject(v, &kPollKey, t, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+@interface TPSQLFooterLabel : NSView <TPSQLHover> @property (weak) NSButton *button, *play; @property (weak) id bundle; @property (weak) NSView *hover; @property (copy) NSString *hoverLabel; @end
+@implementation TPSQLFooterLabel
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)p { return nil; }
+- (NSArray<NSView *> *)hoverTargets { NSMutableArray *a = [NSMutableArray array]; if (self.button) [a addObject:self.button]; if (self.play && !self.play.hidden) [a addObject:self.play]; return a; }
+- (NSString *)labelFor:(NSView *)b { return b == self.play ? (ql_bool(self.bundle, @"playing") ? @"Pause" : @"Play") : @"Full Screen"; }
+- (void)viewDidMoveToWindow {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    if (self.window) [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(watch) name:NSWindowDidChangeOcclusionStateNotification object:self.window];
+    [self watch];
+}
+- (void)watch { ql_hover_watch(self); }
+- (void)drawRect:(NSRect)r {
+    if (!self.hover || !self.hoverLabel.length) return;
+    NSRect f = [self convertRect:self.hover.bounds fromView:self.hover];
+    ql_label(self, self.hoverLabel, NSMidX(f), NSMinY(f) - 21);
+}
+@end
+static char kOrigKey, kCloseKey, kFullKey, kGripKey, kSeenKey, kTipKey;
 static NSButton *ql_button(NSView *bar, SEL action) {
     for (NSView *v in bar.subviews) if ([v isKindOfClass:NSButton.class] && ((NSButton *)v).action == action && ql_is(v, "QLPreviewWindowButton")) return (NSButton *)v;
     return nil;
@@ -4098,10 +4185,10 @@ static void ql_bar(NSView *bar, BOOL sl) {
     for (NSView *v in bar.subviews)
         if (!v.hidden && !objc_getAssociatedObject(v, &kOursKey)) { v.hidden = YES; [hid addObject:v]; }
 }
-static BOOL ql_remote(NSView *pv) {
+static BOOL ql_framed(NSView *pv) {
     SEL sb = NSSelectorFromString(@"sizingDisplayBundle");
     id b = [pv respondsToSelector:sb] ? ((id (*)(id, SEL))objc_msgSend)(pv, sb) : nil;
-    return ql_is(b, "QLRemoteDisplayBundle") || (pv && ql_find(pv, "NSRemoteView"));
+    return (b && !ql_is(b, "QLImageAndTextDisplayBundle") && !ql_is(b, "QLTextDisplayBundle")) || (pv && ql_find(pv, "NSRemoteView"));
 }
 static void ql_style(NSView *bg) {
     NSWindow *w = bg.window;
@@ -4135,14 +4222,28 @@ static void ql_style(NSView *bg) {
     if (vev && (vev.maskImage == clear) != sl) vev.maskImage = sl ? clear : nil;
     NSScrollView *text = (NSScrollView *)ql_find(content, "QLTextScrollView");
     BOOL doc = text != nil;
-    static BOOL textHooked;
-    if (doc && !textHooked) { textHooked = YES; ql_log([NSString stringWithFormat:@"text scroll view %@", ZKSwizzle(TPS_QLTextScrollView, QLTextScrollView) ? @"OK" : @"FAILED"]); }
+    if (doc) ql_text_hook();
     if (sl && doc) ql_text(text);
     hud.strip = sl && doc;
-    BOOL remote = !doc && ql_remote(ql_find(content, "QLPreviewView"));
-    NSString *seen = [NSString stringWithFormat:@"content %s %@ doc %d remote %d sl %d", object_getClassName(content), NSStringFromRect(content.frame), doc, remote, sl];
+    BOOL framed = !doc && ql_framed(ql_find(content, "QLPreviewView"));
+    NSView *mc = sl && !doc ? ql_av_container(content) : nil;
+    TPSQLAudioView *av = mc ? ql_audio(mc) : nil;
+    BOOL audio = av != nil;
+    if (audio && !av.movie) framed = NO;
+    hud.audio = audio;
+    NSString *seen = [NSString stringWithFormat:@"content %s %@ doc %d framed %d audio %d sl %d clip %d", object_getClassName(content), NSStringFromRect(content.frame), doc, framed,
+                      audio, sl, content.layer.masksToBounds];
     if (![objc_getAssociatedObject(bg, &kSeenKey) isEqual:seen]) { objc_setAssociatedObject(bg, &kSeenKey, seen, OBJC_ASSOCIATION_RETAIN_NONATOMIC); ql_log([@"style: " stringByAppendingString:seen]); }
-    ql_constraints(box, bar, content, sl, doc ? 45 : remote ? kQLBand : 0, doc || remote ? 1 : 0);
+    BOOL movie = audio && av.movie;
+    ql_constraints(box, bar, content, sl, kQLBand + (movie ? 16 : 0), doc || framed ? 1 : 0);
+    TPSQLTimeSlider *row = objc_getAssociatedObject(bg, &kRowKey), *mine = movie ? objc_getAssociatedObject(av, &kRowKey) : nil;
+    if (row != mine) { [row removeFromSuperview]; objc_setAssociatedObject(bg, &kRowKey, mine, OBJC_ASSOCIATION_RETAIN_NONATOMIC); row = mine; }
+    if (row) {
+        if (row.superview != box) [box addSubview:row];
+        NSRect rf = NSMakeRect(1, box.isFlipped ? NSHeight(box.bounds) - kQLBand - 16 : kQLBand, NSWidth(box.bounds) - 2, 16);
+        if (!NSEqualRects(row.frame, rf)) row.frame = rf;
+        row.autoresizingMask = NSViewWidthSizable | (box.isFlipped ? NSViewMinYMargin : NSViewMaxYMargin);
+    }
     NSButton *close = ql_button(bar, @selector(close)), *full = ql_button(bar, @selector(enterFullscreen:));
     ql_bar(bar, sl);
     NSButton *hit = objc_getAssociatedObject(bg, &kCloseKey);
@@ -4168,9 +4269,20 @@ static void ql_style(NSView *bg) {
         objc_setAssociatedObject(bg, &kFullKey, fs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     fs.hidden = !sl;
-    NSRect want = NSMakeRect(floor((NSWidth(box.bounds) - 29) / 2) + 1, box.isFlipped ? NSHeight(box.bounds) - 9 - 27 : 9, 29, 27);
+    NSRect want = NSMakeRect(audio ? floor(NSWidth(box.bounds) / 2) + 15 : floor((NSWidth(box.bounds) - 29) / 2) + 1, box.isFlipped ? NSHeight(box.bounds) - 9 - 27 : 9, 29, 27);
     if (!NSEqualRects(fs.frame, want)) fs.frame = want;
     if (box.subviews.lastObject != fs) [box addSubview:fs positioned:NSWindowAbove relativeTo:nil];
+    NSButton *pl = objc_getAssociatedObject(bg, &kPlayKey);
+    if (!pl && audio) {
+        pl = [[NSButton alloc] initWithFrame:NSMakeRect(0, 0, 30, 30)];
+        pl.bordered = NO; pl.title = @""; pl.imagePosition = NSImageOnly; pl.imageScaling = NSImageScaleNone;
+        [pl setButtonType:NSButtonTypeMomentaryChange]; pl.image = [TPSCarousel pixelArt:@"ql-play"];
+        pl.target = TPSQLAudioView.class; pl.action = @selector(bandPlay:);
+        [box addSubview:pl positioned:NSWindowAbove relativeTo:nil];
+        objc_setAssociatedObject(bg, &kPlayKey, pl, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    pl.hidden = !audio;
+    if (pl) { want = NSMakeRect(floor(NSWidth(box.bounds) / 2) - 45, box.isFlipped ? NSHeight(box.bounds) - 8 - 30 : 8, 30, 30); if (!NSEqualRects(pl.frame, want)) pl.frame = want; }
     TPSQLGrip *grip = objc_getAssociatedObject(bg, &kGripKey);
     if (!grip) {
         grip = [[TPSQLGrip alloc] initWithFrame:NSZeroRect];
@@ -4181,24 +4293,63 @@ static void ql_style(NSView *bg) {
     grip.hidden = !sl;
     want = NSMakeRect(NSWidth(box.bounds) - 15, box.isFlipped ? NSHeight(box.bounds) - 15 : 5, 10, 10);
     if (!NSEqualRects(grip.frame, want)) grip.frame = want;
+    TPSQLFooterLabel *tip = objc_getAssociatedObject(bg, &kTipKey);
+    if (!tip && fs) {
+        tip = [[TPSQLFooterLabel alloc] initWithFrame:box.bounds];
+        tip.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [box addSubview:tip positioned:NSWindowBelow relativeTo:fs];
+        objc_setAssociatedObject(bg, &kTipKey, tip, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    tip.button = fs; tip.play = audio ? pl : nil; tip.bundle = av.bundle; tip.hidden = !sl;
+    if (tip && !NSEqualRects(tip.frame, box.bounds)) tip.frame = box.bounds;
+    if (sl && tip) ql_hover_watch(tip);
     content.wantsLayer = YES;
-    content.layer.maskedCorners = content.isFlipped ? kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner : kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
-    content.layer.cornerRadius = sl && !doc && !remote ? 5 : 0;
-    content.layer.masksToBounds = sl && !doc && !remote;
+    content.layer.cornerRadius = 0;
+    content.clipsToBounds = sl;
     [w invalidateShadow];
 }
 
+static BOOL ql_av_local(void) {
+    return ![NSUserDefaults.standardUserDefaults boolForKey:@"TPSQuickLookRemoteAV"] && [TPSCarousel pixelArt:@"ql-play"] != nil;
+}
+static BOOL ql_av_prepare(void) {
+    static BOOL ok; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dlopen("/System/Library/Frameworks/AVKit.framework/AVKit", RTLD_LAZY);
+        Class gs = objc_getClass("AVKitGlobalSettings");
+        Method m = gs ? class_getInstanceMethod(gs, NSSelectorFromString(@"isQuickLook")) : NULL;
+        if (m && !strcmp(method_getTypeEncoding(m), "B16@0:8")) { method_setImplementation(m, imp_implementationWithBlock(^BOOL(id me) { return YES; })); ok = YES; }
+        ql_log([NSString stringWithFormat:@"movies in-process: AVKit isQuickLook %@", ok ? @"answered here" : @"NOT hooked (movies stay remote)"]);
+    });
+    return ok;
+}
 @interface TPS_QLPreviewView : NSView @end
 @implementation TPS_QLPreviewView
 - (void)layout {
     ZKOrig(void);
+    NSView *mc = ql_av_container(self);
+    if (mc) ql_audio(mc);
+    if (ql_fullscreen(self.window)) {
+        NSScrollView *t = (NSScrollView *)ql_find(self, "QLTextScrollView");
+        if (t) { ql_text_hook(); ql_text(t); }
+        return;
+    }
     if (!ql_panel(self.window)) return;
     NSView *bg = self.window.contentView.superview.subviews.firstObject;
     if (ql_is(bg, "QLPreviewBackgroundView")) dispatch_async(dispatch_get_main_queue(), ^{ ql_style(bg); });
 }
 - (CGSize)optimalSizeFromCurrentSize:(CGSize)cur minSize:(CGSize)mn maxSize:(CGSize)mx defaultSize:(CGSize)df maxArea:(CGFloat)area screen:(NSScreen *)scr {
     CGSize s = ZKOrig(CGSize, cur, mn, mx, df, area, scr);
-    if (!ql_panel(self.window) || !ql_remote(self) || s.width <= 0 || s.height <= 0) return s;
+    SEL sb = NSSelectorFromString(@"sizingDisplayBundle");
+    id sbun = [self respondsToSelector:sb] ? ((id (*)(id, SEL))objc_msgSend)(self, sb) : nil;
+    if (ql_panel(self.window) && ql_is(sbun, "QLMusicDisplayBundle") && [TPSCarousel pixelArt:@"ql-play"])
+        return CGSizeMake(MIN(642 - 10, mx.width > 0 ? mx.width : 1e4), MIN(404 - 43, mx.height > 0 ? mx.height : 1e4));
+    if (!ql_panel(self.window) || !ql_framed(self) || s.width <= 0 || s.height <= 0) return s;
+    if (ql_is(sbun, "QLMovieDisplayBundle") && ql_av_local()) {
+        const CGFloat dw = 2 - 10, dh = kTitle + kQLBand + 16 - 43;
+        CGFloat k = MIN(1, MIN(mx.width > 0 ? (mx.width - dw) / s.width : 1, mx.height > 0 ? (mx.height - dh) / s.height : 1));
+        return CGSizeMake(round(s.width * k) + dw, round(s.height * k) + dh);
+    }
     SEL cs = NSSelectorFromString(@"currentPreviewItem"), us = NSSelectorFromString(@"previewItemURL");
     id item = [self.window respondsToSelector:cs] ? ((id (*)(id, SEL))objc_msgSend)(self.window, cs) : nil;
     NSURL *u = [item respondsToSelector:us] ? ((id (*)(id, SEL))objc_msgSend)(item, us) : nil;
@@ -4212,6 +4363,13 @@ static void ql_style(NSView *bg) {
     CGFloat k = MIN(1, MIN(mx.width > 0 ? (mx.width - dw) / s.width : 1, mx.height > 0 ? (mx.height - dh) / s.height : 1));
     return CGSizeMake(round(s.width * k) + dw, round(s.height * k) + dh);
 }
+- (BOOL)shouldRemoteDisplayBundleID:(id)bid {
+    if (ql_is(self, "QLPanelPreviewView") && [bid isKindOfClass:NSString.class] && ql_av_local()) {
+        if ([bid isEqualToString:@"com.apple.qldisplay.Music"]) return NO;
+        if ([bid isEqualToString:@"com.apple.qldisplay.Movie"] && ql_av_prepare()) return NO;
+    }
+    return ZKOrig(BOOL, bid);
+}
 @end
 
 @interface TPS_QLPreviewBackgroundView : NSVisualEffectView @end
@@ -4220,53 +4378,90 @@ static void ql_style(NSView *bg) {
 @end
 
 @implementation TPS_QLTextScrollView
-- (void)layout { ZKOrig(void); if (ql_panel(self.window)) ql_text(self); }
+- (void)layout { ZKOrig(void); if (ql_panel(self.window) || ql_fullscreen(self.window)) ql_text(self); }
 - (void)tile {
     ZKOrig(void);
-    if (!ql_panel(self.window)) return;
+    if (!ql_panel(self.window) && !ql_fullscreen(self.window)) return;
     ql_text(self);
     NSView *bg = self.window.contentView.superview.subviews.firstObject;
     if (ql_is(bg, "QLPreviewBackgroundView")) dispatch_async(dispatch_get_main_queue(), ^{ ql_style(bg); });
 }
 @end
 
-@interface TPSQLFullscreenControls : NSView @property (weak) NSButton *exit, *close; @property NSString *hover; @end
+@interface TPSQLFullscreenControls : NSView <TPSQLHover>
+@property (weak) NSButton *exit, *close;
+@property (weak) NSButton *exitArt, *closeArt, *playArt; @property (weak) TPSQLTimeSlider *slider;
+@property (weak) NSView *hover; @property (copy) NSString *hoverLabel;
+- (void)fit; - (void)audioTick;
+@end
 @implementation TPSQLFullscreenControls
 - (BOOL)isFlipped { return YES; }
-- (void)updateTrackingAreas {
-    for (NSTrackingArea *t in self.trackingAreas) [self removeTrackingArea:t];
-    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:self.bounds options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways owner:self userInfo:nil]];
+- (NSRect)box { BOOL a = gAudioFS != nil; CGFloat bw = a ? 360 : 153, bh = a ? 89 : 73;
+    return NSMakeRect(round((NSWidth(self.bounds) - bw) / 2), NSHeight(self.bounds) - bh, bw, bh); }
+- (NSArray<NSView *> *)hoverTargets {
+    NSMutableArray *a = [NSMutableArray array];
+    if (self.playArt && !self.playArt.hidden) [a addObject:self.playArt];
+    if (self.exitArt) [a addObject:self.exitArt];
+    if (self.closeArt) [a addObject:self.closeArt];
+    return a;
 }
-- (void)mouseMoved:(NSEvent *)e {
-    NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
-    NSString *h = NSPointInRect(p, [self.subviews.firstObject frame]) ? @"Exit Full Screen" : NSPointInRect(p, [self.subviews.lastObject frame]) ? @"Close" : nil;
-    if (h != self.hover && ![h isEqual:self.hover]) { self.hover = h; self.needsDisplay = YES; }
+- (NSString *)labelFor:(NSView *)b {
+    if (b == self.playArt) return ql_bool(gAudioFS.bundle, @"playing") ? @"Pause" : @"Play";
+    id q = b == self.exitArt ? self.exit : self.close;
+    NSString *t = [q respondsToSelector:@selector(title)] ? [q title] : nil;
+    if (!t.length && [q respondsToSelector:@selector(toolTip)]) t = [q toolTip];
+    return t.length ? t : b == self.exitArt ? @"Exit Full Screen" : @"Close";
 }
-- (void)mouseExited:(NSEvent *)e { self.hover = nil; self.needsDisplay = YES; }
 - (void)place {
-    CGFloat bx = floor((NSWidth(self.bounds) - 153) / 2), top = NSHeight(self.bounds) - 73, cx[2] = {41.5, 111};
-    for (int i = 0; i < 2; i++) { NSButton *b = self.subviews[i]; NSSize z = b.image.size;
-        NSRect f = NSMakeRect(round(bx + cx[i] - z.width / 2), round(top + 36 - z.height / 2), z.width, z.height);
+    TPSQLAudioView *a = gAudioFS; NSRect box = [self box];
+    NSButton *bs[3] = {self.playArt, self.exitArt, self.closeArt}; CGFloat cx[3] = {103, a ? 188 : 41.5, a ? 257 : 111};
+    for (int i = 0; i < 3; i++) { NSButton *b = bs[i]; if (!b) continue; NSSize z = b.image.size;
+        NSRect f = NSMakeRect(round(NSMinX(box) + cx[i] - z.width / 2), round(NSMinY(box) + 37 - z.height / 2), z.width, z.height);
         if (!NSEqualRects(b.frame, f)) b.frame = f; }
+    self.playArt.hidden = self.slider.hidden = !a;
+    self.slider.bundle = a.bundle;
+    NSRect sf = NSMakeRect(NSMinX(box) + 1, NSMinY(box) + 72, 358, 16);
+    if (self.slider && !NSEqualRects(self.slider.frame, sf)) self.slider.frame = sf;
+    self.slider.clip = [NSBezierPath bezierPathWithRoundedRect:NSOffsetRect(NSInsetRect(box, 0.5, 0.5), -NSMinX(sf), -NSMinY(sf)) xRadius:10 yRadius:10];
 }
-- (void)fit { if (!NSEqualRects(self.frame, self.superview.bounds)) self.frame = self.superview.bounds; [self place]; }
-- (void)viewDidMoveToSuperview {
+- (void)fit { if (!NSEqualRects(self.frame, self.superview.bounds)) self.frame = self.superview.bounds; [self place]; self.needsDisplay = YES; ql_hover_watch(self); }
+- (void)audioTick {
+    NSImage *i = [TPSCarousel pixelArt:ql_bool(gAudioFS.bundle, @"playing") ? @"qlfs-pause" : @"qlfs-play"];
+    if (i && self.playArt.image != i) self.playArt.image = i;
+    [self.slider tick];
+}
+- (void)viewDidMoveToWindow {
     [NSNotificationCenter.defaultCenter removeObserver:self];
-    if (!self.superview) return;
+    if (!self.window) return;
     self.superview.postsFrameChangedNotifications = YES;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(fit) name:NSViewFrameDidChangeNotification object:self.superview];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(fit) name:NSWindowDidChangeOcclusionStateNotification object:self.window];
 }
 - (void)drawRect:(NSRect)r {
-    NSRect box = NSMakeRect(floor((NSWidth(self.bounds) - 153) / 2), NSHeight(self.bounds) - 73, 153, 73);
-    NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box, 0.5, 0.5) xRadius:8 yRadius:8];
+    NSRect box = [self box];
+    NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box, 0.5, 0.5) xRadius:10 yRadius:10];
     [[NSColor colorWithWhite:0 alpha:0.59] setFill]; [p fill];
-    [[NSColor colorWithWhite:108 / 255.0 alpha:0.5] setStroke]; [p stroke];
-    if (!self.hover) return;
-    NSFont *f = [NSFont fontWithName:@"LucidaGrande-Bold" size:14];
-    NSDictionary *a = @{NSFontAttributeName: f, NSForegroundColorAttributeName: NSColor.whiteColor};
-    NSView *b = [self.hover isEqualToString:@"Close"] ? self.subviews.lastObject : self.subviews.firstObject;
-    CGFloat w = ceil([self.hover sizeWithAttributes:a].width);
-    [self.hover drawAtPoint:NSMakePoint(round(NSMidX(b.frame) - w / 2), NSMinY(box) - 16 - f.ascender) withAttributes:a];
+    [[NSColor colorWithWhite:0.3 alpha:0.7] setStroke]; [p stroke];
+    if (gAudioFS) {
+        [[NSColor colorWithWhite:1 alpha:0.9] setFill];
+        NSRectFillUsingOperation(NSMakeRect(NSMinX(box) + 145, NSMinY(box) + 9, 1, 55), NSCompositingOperationSourceOver);
+    }
+    if (self.hover && self.hoverLabel.length) ql_label(self, self.hoverLabel, NSMidX(self.hover.frame), NSMinY(box) - 13);
+}
+@end
+static TPSQLFullscreenControls *ql_fs_ours(NSWindow *w) {
+    if (!ql_is(w, "QLFullscreenControlsPanel")) return nil;
+    for (NSView *v in w.contentView.superview.subviews) if ([v isKindOfClass:TPSQLFullscreenControls.class]) return (TPSQLFullscreenControls *)v;
+    return nil;
+}
+@interface TPS_QLControlCommon : NSObject @end
+@implementation TPS_QLControlCommon
+- (void)_showTooltipWithText:(id)t {
+    SEL qs = NSSelectorFromString(@"qlcontrol"), cs = NSSelectorFromString(@"control");
+    id q = [self respondsToSelector:qs] ? ((id (*)(id, SEL))objc_msgSend)(self, qs) : nil;
+    id v = [q respondsToSelector:cs] ? ((id (*)(id, SEL))objc_msgSend)(q, cs) : nil;
+    if ([v isKindOfClass:NSView.class] && ql_fs_ours(((NSView *)v).window)) return;
+    ZKOrig(void, t);
 }
 @end
 static void ql_fs_controls(NSView *container) {
@@ -4282,21 +4477,28 @@ static void ql_fs_controls(NSView *container) {
     for (NSView *v in host.subviews) if ([v isKindOfClass:TPSQLFullscreenControls.class]) c = (TPSQLFullscreenControls *)v;
     if (!c) {
         c = [[TPSQLFullscreenControls alloc] initWithFrame:NSZeroRect];
-        for (NSImage *img in @[ex, cl]) {
+        NSButton *(^mk)(NSImage *) = ^NSButton *(NSImage *img) {
             NSButton *b = [NSButton buttonWithImage:img target:nil action:@selector(performClick:)];
             b.bordered = NO; b.imageScaling = NSImageScaleNone; [b setButtonType:NSButtonTypeMomentaryChange];
-            [c addSubview:b];
-        }
+            [c addSubview:b]; return b;
+        };
+        c.exitArt = mk(ex); c.closeArt = mk(cl);
+        NSImage *pi = [TPSCarousel pixelArt:@"qlfs-play"];
+        if (pi) { NSButton *pb = mk(pi); pb.target = TPSQLAudioView.class; pb.action = @selector(fsPlay:); pb.hidden = YES; c.playArt = pb; }
+        TPSQLTimeSlider *ts = [[TPSQLTimeSlider alloc] initWithFrame:NSZeroRect];
+        ts.hidden = YES; [c addSubview:ts]; c.slider = ts;
         [host addSubview:c positioned:NSWindowAbove relativeTo:nil];
     }
+    gFSControls = c;
     c.exit = bs[bs.count - 2]; c.close = bs.lastObject;
-    [c.subviews.firstObject setTarget:c.exit]; [c.subviews.lastObject setTarget:c.close];
+    c.exitArt.target = c.exit; c.closeArt.target = c.close;
     for (NSButton *b in bs) {
         if (b == c.exit || b == c.close) { if (b.alphaValue > 0) b.alphaValue = 0; } else if (!b.hidden) b.hidden = YES;
     }
     q = [NSMutableArray arrayWithObject:content];
     while (q.count) { NSView *v = q.firstObject; [q removeObjectAtIndex:0]; [q addObjectsFromArray:v.subviews];
         if (ql_is(v, "QLPreviewControlSeparator") && !v.hidden) v.hidden = YES;
+        if (ql_is(v, "QLTimeSlider") && !v.hidden) v.hidden = YES;
         if (ql_is(v, "QLModernAquaHUDBackgroudView") && v.alphaValue > 0) v.alphaValue = 0; }
     [c fit];
 }
@@ -4307,6 +4509,7 @@ static void ql_fs_controls(NSView *container) {
 static NSRect ql_fs_panel_frame(NSWindow *w, NSRect f) {
     if (![TPSCarousel pixelArt:@"qlfs-exit"] || ![TPSCarousel pixelArt:@"qlfs-close"]) return f;
     NSScreen *s = w.screen ?: NSScreen.mainScreen;
+    if (gAudioFS) return NSMakeRect(round(NSMidX(s.frame) - 180), NSMinY(s.frame) + 57, 360, 89 + 34);
     return NSMakeRect(round(NSMidX(s.frame) - 160), NSMinY(s.frame) + 73, 320, 73 + 34);
 }
 @interface TPS_QLFullscreenControlsPanel : NSWindow @end
@@ -4335,7 +4538,6 @@ static NSWindow *ql_layer_window(CALayer *l) {
     return nil;
 }
 static CALayer *ql_ivar(id o, const char *name) { Ivar iv = class_getInstanceVariable(object_getClass(o), name); return iv ? object_getIvar(o, iv) : nil; }
-static BOOL ql_fullscreen(NSWindow *w) { return ql_is(w, "QLFullscreenWindow"); }
 static BOOL ql_layer_sl(CALayer *l) {
     NSWindow *w = ql_layer_window(l);
     return [objc_getAssociatedObject(l, &kSLKey) boolValue] && (!w || ql_panel(w) || ql_fullscreen(w));
@@ -4343,7 +4545,7 @@ static BOOL ql_layer_sl(CALayer *l) {
 static BOOL ql_bundle_sl(id bundle) {
     id owner = [bundle respondsToSelector:@selector(owner)] ? ((id (*)(id, SEL))objc_msgSend)(bundle, @selector(owner)) : nil;
     NSView *view = [owner respondsToSelector:@selector(previewView)] ? ((id (*)(id, SEL))objc_msgSend)(owner, @selector(previewView)) : nil;
-    BOOL sl = ql_is(view, "QLPanelPreviewView") && (!view.window || ql_panel(view.window) || ql_fullscreen(view.window));
+    BOOL sl = !ql_is(bundle, "QLMusicDisplayBundle") && ql_is(view, "QLPanelPreviewView") && (!view.window || ql_panel(view.window) || ql_fullscreen(view.window));
     CALayer *l = ql_ivar(bundle, "_imageAndTextLayer");
     if (l) objc_setAssociatedObject(l, &kSLKey, @(sl), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return sl;
@@ -4351,8 +4553,9 @@ static BOOL ql_bundle_sl(id bundle) {
 static void ql_generic_layout(CALayer *l) {
     CALayer *box = ql_ivar(l, "_imageLayerContainer"), *text = ql_ivar(l, "_textLayer");
     CGFloat W = NSWidth(l.bounds), H = NSHeight(l.bounds);
+    CGFloat s = MIN(256, MAX(32, H - 23 - 20));
     CGRect b = ql_fullscreen(ql_layer_window(l)) ? CGRectMake(round(W / 4 - 128), round(H / 2 - 128), 256, 256)
-                                                 : CGRectMake(36, H - 23 - 256, 256, 256);
+                                                 : CGRectMake(36, H - 23 - s, s, s);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     box.frame = b;
@@ -4415,10 +4618,6 @@ static NSAttributedString *ql_sl_spacing(NSAttributedString *a) {
 - (void)imageAndTextViewFrameChanged:(id)n { ZKOrig(void, n); if (ql_bundle_sl(self)) ql_generic_layout(ql_ivar(self, "_imageAndTextLayer")); }
 @end
 
-@interface TPS_QLDisplayBundle : NSObject @end
-@implementation TPS_QLDisplayBundle
-- (void)set_QLBundleAppearance:(NSAppearance *)a { ZKOrig(void, tl_is(self, "QLImageAndTextDisplayBundle") ? a : [NSAppearance appearanceNamed:NSAppearanceNameAqua]); }
-@end
 @interface TPS_QLRemoteDisplayBundle : NSObject @end
 @implementation TPS_QLRemoteDisplayBundle
 - (void)set_QLBundleAppearance:(NSAppearance *)a { ZKOrig(void, [NSAppearance appearanceNamed:NSAppearanceNameAqua]); }
@@ -4430,8 +4629,234 @@ static NSAttributedString *ql_sl_spacing(NSAttributedString *a) {
 - (CGSize)optimalSize { return ql_layer_sl(self) && !ql_fullscreen(ql_layer_window(self)) ? CGSizeMake(627 - 10, 364 - 43) : ZKOrig(CGSize); }
 @end
 
+static NSString *ql_time(double t, BOOL lng) {
+    if (!(t >= 0)) return lng ? @"00:00:00" : @"0:00";
+    int h = (int)(t / 3600), m = (int)((t - h * 3600) / 60), sec = (int)(t - h * 3600 - m * 60);
+    return lng ? [NSString stringWithFormat:@"%02d:%02d:%02d", h, m, sec] : h ? [NSString stringWithFormat:@"%d:%02d:%02d", h, m, sec] : [NSString stringWithFormat:@"%d:%02d", m, sec];
+}
+static id ql_get(id o, NSString *s) { SEL c = NSSelectorFromString(s); return [o respondsToSelector:c] ? ((id (*)(id, SEL))objc_msgSend)(o, c) : nil; }
+static BOOL ql_audio_own_art(id b) {
+    static char kOwnKey;
+    NSNumber *n = objc_getAssociatedObject(b, &kOwnKey);
+    if (n) return n.boolValue;
+    id asset = ql_get(ql_get(ql_get(b, @"player"), @"currentItem"), @"asset");
+    if (!asset) return NO;
+    BOOL own = NO;
+    @try { for (id it in ql_get(asset, @"commonMetadata")) if ([ql_get(it, @"commonKey") isEqual:@"artwork"]) own = YES; } @catch (__unused NSException *e) {}
+    objc_setAssociatedObject(b, &kOwnKey, @(own), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return own;
+}
+static id ql_audio_art(id b) {
+    if (!ql_audio_own_art(b)) return nil;
+    CALayer *l = ql_ivar(b, "_imageAndTextLayer"); SEL sel = NSSelectorFromString(@"image");
+    id i = [l respondsToSelector:sel] ? ((id (*)(id, SEL))objc_msgSend)(l, sel) : nil;
+    return i && CFGetTypeID((__bridge CFTypeRef)i) == CGImageGetTypeID() ? i : nil;
+}
+static NSAttributedString *ql_audio_text(id b) {
+    id md = (id)ql_ivar(b, "_metaData");
+    NSString *(^get)(NSString *) = ^NSString *(NSString *k) { SEL sel = NSSelectorFromString(k);
+        id v = [md respondsToSelector:sel] ? ((id (*)(id, SEL))objc_msgSend)(md, sel) : nil; return [v isKindOfClass:NSString.class] && [v length] ? v : nil; };
+    double d = ql_dbl(md, @"duration"); if (d <= 0) d = ql_dbl(b, @"duration");
+    NSColor *ink = [NSColor colorWithWhite:1 alpha:0.9];
+    NSFont *f = [NSFont fontWithName:@"LucidaGrande" size:20], *bf = [NSFont fontWithName:@"LucidaGrande-Bold" size:24];
+    NSMutableAttributedString *m = [NSMutableAttributedString new];
+    if (get(@"displayName") && bf) [m appendAttributedString:[[NSAttributedString alloc] initWithString:[get(@"displayName") stringByAppendingString:@"\n\n"] attributes:@{NSFontAttributeName: bf, NSForegroundColorAttributeName: ink}]];
+    for (NSArray *r in @[@[@"Artist:", get(@"artist") ?: @""], @[@"Album:", get(@"album") ?: @""], @[@"Time:", d > 0 ? ql_time(d, NO) : @""]])
+        if ([r[1] length] && f) [m appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"%@ %@\n\n", r[0], r[1]] attributes:@{NSFontAttributeName: f, NSForegroundColorAttributeName: ink}]];
+    return m;
+}
+
+@implementation TPSQLTimeSlider { NSString *_drawn; }
+- (BOOL)isFlipped { return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
+- (void)tick {
+    id b = self.bundle;
+    NSString *k = [NSString stringWithFormat:@"%.2f %.2f %d %d", ql_dbl(b, @"currentTime"), ql_dbl(b, @"duration"), ql_bool(b, @"muted"), self.remaining];
+    if (![k isEqualToString:_drawn]) { _drawn = k; self.needsDisplay = YES; }
+}
+- (void)drawRect:(NSRect)r {
+    id b = self.bundle; CGFloat W = NSWidth(self.bounds);
+    double d = ql_dbl(b, @"duration"), t = ql_dbl(b, @"currentTime");
+    [NSGraphicsContext saveGraphicsState];
+    [self.clip addClip];
+    NSRect track = NSMakeRect(30, 2, W - 94, 12), inner = NSInsetRect(track, 6, 0);
+    NSBezierPath *p = [NSBezierPath bezierPathWithRect:NSMakeRect(0, 0, W, 16)];
+    [p appendBezierPath:[NSBezierPath bezierPathWithRoundedRect:track xRadius:6 yRadius:6]];
+    p.windingRule = NSWindingRuleEvenOdd;
+    [[NSColor colorWithWhite:1 alpha:0.75] setFill]; [p fill];
+    [NSColor.whiteColor setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(NSMinX(inner) - 5 + (d > 0 ? MIN(1, MAX(0, t / d)) : 0) * NSWidth(inner), 3, 10, 10)] fill];
+    [[TPSCarousel pixelArt:ql_bool(b, @"muted") ? @"ql-soundoff" : @"ql-soundon"] drawInRect:NSMakeRect(8, 1, 14, 14) fromRect:NSZeroRect
+        operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:@{NSImageHintInterpolation: @(NSImageInterpolationNone)}];
+    NSString *str = self.remaining ? [@"-" stringByAppendingString:ql_time(d - t, YES)] : ql_time(t, YES);
+    NSDictionary *a = @{NSFontAttributeName: [NSFont fontWithName:@"Verdana" size:10] ?: [NSFont systemFontOfSize:10], NSForegroundColorAttributeName: [NSColor colorWithWhite:0 alpha:0.9]};
+    CGFloat w = ceil([str sizeWithAttributes:a].width);
+    [str drawWithRect:NSMakeRect(W - 8 - w, 12, w, 12) options:0 attributes:a];
+    [NSGraphicsContext restoreGraphicsState];
+}
+- (void)mouseDown:(NSEvent *)e {
+    id b = self.bundle; CGFloat W = NSWidth(self.bounds), x = [self convertPoint:e.locationInWindow fromView:nil].x;
+    if (x < 30) { ql_send(b, @"setMuted:", !ql_bool(b, @"muted")); self.needsDisplay = YES; return; }
+    if (x >= W - 64) { self.remaining = !self.remaining; self.needsDisplay = YES; return; }
+    double d = ql_dbl(b, @"duration"); if (d <= 0) return;
+    BOOL was = ql_bool(b, @"playing"); if (was) ql_send(b, @"setPlaying:", NO);
+    NSRect inner = NSMakeRect(36, 2, W - 106, 12);
+    CGFloat knob = NSMinX(inner) + MIN(1, ql_dbl(b, @"currentTime") / d) * NSWidth(inner), grab = fabs(x - knob) <= 5 ? x - knob : 0;
+    for (NSEvent *ev = e; ev && ev.type != NSEventTypeLeftMouseUp; ev = [self.window nextEventMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp]) {
+        CGFloat px = [self convertPoint:ev.locationInWindow fromView:nil].x - grab;
+        ql_send(b, @"setCurrentTime:", MIN(1, MAX(0, (px - NSMinX(inner)) / NSWidth(inner))) * d);
+        [self display];
+    }
+    if (was) ql_send(b, @"setPlaying:", YES);
+}
+@end
+
+static void ql_fs_audio_changed(void) {
+    for (NSWindow *w in NSApp.windows) if (ql_is(w, "QLFullscreenControlsPanel")) [w setFrame:w.frame display:YES];
+    [gFSControls fit];
+}
+static void ql_audio_toggle(TPSQLAudioView *v) {
+    id b = v.bundle; BOOL p = ql_bool(b, @"playing"); double d = ql_dbl(b, @"duration");
+    if (!p && d > 0 && ql_dbl(b, @"currentTime") >= d - 0.05) ql_send(b, @"setCurrentTime:", 0);
+    ql_send(b, @"setPlaying:", !p);
+    [v tick];
+}
+@implementation TPSQLAudioView { NSTimer *_clock; id _art, _meta; BOOL _dur, _started; NSHashTable *_hid; }
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)p { NSView *v = [super hitTest:p]; return v == self ? nil : v; }
+- (void)viewDidMoveToWindow {
+    [_clock invalidate]; _clock = nil;
+    if (ql_fullscreen(self.window)) gAudioFS = self; else if (gAudioFS == self) gAudioFS = nil;
+    ql_fs_audio_changed();
+    if (!self.movie) self.slider.hidden = !ql_panel(self.window);
+    if (!self.window) return;
+    __weak TPSQLAudioView *w = self;
+    _clock = [NSTimer timerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *t) { [w tick]; }];
+    [NSRunLoop.mainRunLoop addTimer:_clock forMode:NSRunLoopCommonModes];
+    [self tick];
+}
+- (void)tick {
+    BOOL on = ql_panel(self.window) || ql_fullscreen(self.window);
+    if (!_hid) _hid = [NSHashTable weakObjectsHashTable];
+    if (on && self.movie) {
+        NSView *pv = ql_get(self.superview, @"playerView");
+        SEL cs = NSSelectorFromString(@"controlsStyle"), scs = NSSelectorFromString(@"setControlsStyle:");
+        if ([pv respondsToSelector:cs] && [pv respondsToSelector:scs] && ((NSInteger (*)(id, SEL))objc_msgSend)(pv, cs) != 0) ((void (*)(id, SEL, NSInteger))objc_msgSend)(pv, scs, 0);
+        if (self.superview.layer.cornerRadius != 0) self.superview.layer.cornerRadius = 0;
+        for (NSView *bv = ql_find(self.superview, "QLOverlayBorderView"); bv && bv.alphaValue > 0; bv = nil) bv.alphaValue = 0;
+    } else if (on) { for (NSView *v in self.superview.subviews) if (v != self && !v.hidden) { v.hidden = YES; [_hid addObject:v]; } }
+    else { for (NSView *v in _hid) v.hidden = NO; [_hid removeAllObjects]; }
+    self.hidden = !on;
+    if (!on) return;
+    if (!_started && ql_panel(self.window) && ql_dbl(self.bundle, @"duration") > 0 && !self.hiddenOrHasHiddenAncestor) {
+        _started = YES;
+        [self performSelector:@selector(autoplay) withObject:nil afterDelay:0.05 inModes:@[NSDefaultRunLoopMode]];
+    }
+    id art = ql_audio_art(self.bundle), meta = (id)ql_ivar(self.bundle, "_metaData"); BOOL dur = ql_dbl(self.bundle, @"duration") > 0;
+    if (art != _art || meta != _meta || dur != _dur) { _art = art; _meta = meta; _dur = dur; self.needsDisplay = YES; }
+    [self.slider tick];
+    if (gAudioFS == self) { [gFSControls audioTick]; return; }
+    NSButton *pl = objc_getAssociatedObject(self.window.contentView.superview.subviews.firstObject, &kPlayKey);
+    NSImage *i = [TPSCarousel pixelArt:ql_bool(self.bundle, @"playing") ? @"ql-pause" : @"ql-play"];
+    if (i && pl.image != i) pl.image = i;
+}
+- (void)autoplay {
+    static char kPlayedKey;
+    id b = self.bundle;
+    if (!b || objc_getAssociatedObject(b, &kPlayedKey) || !ql_panel(self.window)) return;
+    if (ql_av_container(self.window.contentView.superview) != self.superview) { _started = NO; return; }
+    objc_setAssociatedObject(b, &kPlayedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!ql_bool(b, @"playing")) ql_send(b, @"setPlaying:", YES);
+}
+- (void)drawRect:(NSRect)r {
+    if (self.movie) return;
+    CGFloat W = NSWidth(self.bounds), H = NSHeight(self.bounds) - (self.slider.hidden ? 0 : 16), half = floor(W / 2);
+    CGFloat s = MAX(0, MIN(half - 41, H - 44));
+    NSRect art = NSMakeRect(half - 20 - s, floor((H - s) / 2), s, s);
+    NSImage *i = _art ? [[NSImage alloc] initWithCGImage:(__bridge CGImageRef)_art size:NSZeroSize] : [TPSCarousel art:@"ql-generic-artwork-512"];
+    NSSize z = i.size; CGFloat k = z.width > 0 && z.height > 0 ? MIN(s / z.width, s / z.height) : 0;
+    [i drawInRect:NSMakeRect(NSMidX(art) - round(z.width * k / 2), NSMidY(art) - round(z.height * k / 2), round(z.width * k), round(z.height * k))
+         fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:@{NSImageHintInterpolation: @(NSImageInterpolationHigh)}];
+    [ql_audio_text(self.bundle) drawWithRect:NSMakeRect(half, NSMinY(art), MAX(0, W - half - 20), MAX(0, H - NSMinY(art))) options:NSStringDrawingUsesLineFragmentOrigin];
+}
++ (void)bandPlay:(NSButton *)b { ql_audio_toggle(objc_getAssociatedObject(ql_av_container(b.window.contentView.superview), &kAudioKey)); }
++ (void)fsPlay:(NSButton *)b { ql_audio_toggle(gAudioFS); }
+@end
+
+static void ql_av_collect(NSView *v, NSMutableArray *into) {
+    if (ql_is(v, "QLMusicContainerView") || ql_is(v, "QLMovieContainerView")) { [into addObject:v]; return; }
+    for (NSView *s in v.subviews) ql_av_collect(s, into);
+}
+static NSView *ql_av_container(NSView *root) {
+    NSMutableArray<NSView *> *all = [NSMutableArray array];
+    if (root) ql_av_collect(root, all);
+    if (all.count < 2) return all.firstObject;
+    id cur = ql_get(ql_is(root, "QLPreviewView") ? root : ql_find(root, "QLPreviewView"), @"sizingDisplayBundle");
+    for (NSView *c in all) if (cur && ql_get(c, @"displayBundle") == cur) return c;
+    for (NSView *c in all) if (!c.hiddenOrHasHiddenAncestor) return c;
+    return all.firstObject;
+}
+static TPSQLAudioView *ql_audio(NSView *mc) {
+    TPSQLAudioView *v = objc_getAssociatedObject(mc, &kAudioKey);
+    if (v && v.superview != mc) { v.frame = mc.bounds; [mc addSubview:v positioned:NSWindowAbove relativeTo:nil]; }
+    if (v || !(ql_panel(mc.window) || ql_fullscreen(mc.window))) return v;
+    BOOL movie = ql_is(mc, "QLMovieContainerView");
+    id b = ql_get(mc, @"displayBundle");
+    NSDictionary *api = @{@"currentTime": @"d16@0:8", @"duration": @"d16@0:8", @"setCurrentTime:": @"v24@0:8d16", @"playing": @"B16@0:8", @"setPlaying:": @"v20@0:8B16",
+                          @"muted": @"B16@0:8", @"setMuted:": @"v20@0:8B16"};
+    for (NSString *n in api) {
+        Method m = b ? class_getInstanceMethod(object_getClass(b), NSSelectorFromString(n)) : NULL;
+        if (!m || strcmp(method_getTypeEncoding(m), [api[n] UTF8String])) { ql_log([NSString stringWithFormat:@"%@: bundle's %@ is %s", movie ? @"movie" : @"audio", n, m ? method_getTypeEncoding(m) : "missing"]); return nil; }
+    }
+    if (movie && ![ql_get(mc, @"playerView") isKindOfClass:NSView.class]) return nil;
+    for (NSString *n in @[@"ql-play", @"ql-pause", @"qlfs-play", @"qlfs-pause", @"ql-soundon", @"ql-soundoff"])
+        if (![TPSCarousel pixelArt:n]) { ql_log([@"audio: no art " stringByAppendingString:n]); return nil; }
+    v = [[TPSQLAudioView alloc] initWithFrame:mc.bounds];
+    v.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable; v.bundle = b; v.movie = movie;
+    TPSQLTimeSlider *ts = [[TPSQLTimeSlider alloc] initWithFrame:NSMakeRect(1, NSHeight(v.bounds) - 16, NSWidth(v.bounds) - 2, 16)];
+    ts.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin; ts.bundle = b;
+    if (movie) objc_setAssociatedObject(v, &kRowKey, ts, OBJC_ASSOCIATION_RETAIN_NONATOMIC); else [v addSubview:ts];
+    v.slider = ts;
+    objc_setAssociatedObject(mc, &kAudioKey, v, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [mc addSubview:v positioned:NSWindowAbove relativeTo:nil];
+    ql_log([NSString stringWithFormat:@"%@: installed in %s %@", movie ? @"movie" : @"audio", object_getClassName(mc.window), NSStringFromRect(mc.frame)]);
+    return v;
+}
+
+static void ql_av_seen(NSView *mc) {
+    __weak NSView *w = mc;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSView *c = w;
+        if (!c.window) return;
+        ql_audio(c);
+        NSView *bg = c.window.contentView.superview.subviews.firstObject;
+        if (ql_is(bg, "QLPreviewBackgroundView")) ql_style(bg);
+    });
+}
+static void ql_av_hook_classes(void) {
+    static NSMutableSet *done;
+    if (!done) done = [NSMutableSet set];
+    for (NSString *n in @[@"QLMusicContainerView", @"QLMovieContainerView"]) {
+        Class c = objc_getClass(n.UTF8String);
+        SEL sel = @selector(viewDidMoveToWindow);
+        Method m = c && ![done containsObject:n] ? class_getInstanceMethod(c, sel) : NULL;
+        if (!m || strcmp(method_getTypeEncoding(m), "v16@0:8")) continue;
+        [done addObject:n];
+        IMP orig = method_getImplementation(m);
+        IMP mine = imp_implementationWithBlock(^(NSView *me) { ((void (*)(id, SEL))orig)(me, sel); if (me.window) ql_av_seen(me); });
+        if (!class_addMethod(c, sel, mine, "v16@0:8")) method_setImplementation(m, mine);
+        ql_log([NSString stringWithFormat:@"%@ reports in", n]);
+    }
+}
+static void ql_av_image_added(const struct mach_header *mh, intptr_t slide) {
+    Dl_info info;
+    if (!dladdr(mh, &info) || !info.dli_fname || !strstr(info.dli_fname, ".qldisplay/")) return;
+    dispatch_async(dispatch_get_main_queue(), ^{ ql_av_hook_classes(); });
+}
+
 void quicklook_install(void) {
     void *h = dlopen("/System/Library/Frameworks/Quartz.framework/Frameworks/QuickLookUI.framework/QuickLookUI", RTLD_LAZY);
+    _dyld_register_func_for_add_image(ql_av_image_added);
     BOOL bg = objc_getClass("QLPreviewBackgroundView") && ZKSwizzle(TPS_QLPreviewBackgroundView, QLPreviewBackgroundView);
     BOOL panel = objc_getClass("QLPreviewPanel") && ZKSwizzle(TPS_QLPreviewPanel, QLPreviewPanel);
     BOOL layer = objc_getClass("QLImageAndTextLayer") && ZKSwizzle(TPS_QLImageAndTextLayer, QLImageAndTextLayer);
@@ -4439,8 +4864,10 @@ void quicklook_install(void) {
             && objc_getClass("QLControlsContainerView") && ZKSwizzle(TPS_QLControlsContainerView, QLControlsContainerView)
             && objc_getClass("QLFullscreenControlsPanel") && ZKSwizzle(TPS_QLFullscreenControlsPanel, QLFullscreenControlsPanel);
     BOOL sizing = objc_getClass("QLPreviewView") && ZKSwizzle(TPS_QLPreviewView, QLPreviewView);
-    BOOL pages = objc_getClass("QLDisplayBundle") && ZKSwizzle(TPS_QLDisplayBundle, QLDisplayBundle)
-              && (!objc_getClass("QLRemoteDisplayBundle") || ZKSwizzle(TPS_QLRemoteDisplayBundle, QLRemoteDisplayBundle));
+    BOOL pages = !objc_getClass("QLRemoteDisplayBundle") || ZKSwizzle(TPS_QLRemoteDisplayBundle, QLRemoteDisplayBundle);
+    Class cc = objc_getClass("QLControlCommon");
+    BOOL tips = cc && class_getInstanceMethod(cc, NSSelectorFromString(@"_showTooltipWithText:")) && ZKSwizzle(TPS_QLControlCommon, QLControlCommon);
+    ql_log([NSString stringWithFormat:@"install: Sequoia's control labels %@", tips ? @"off where ours draw" : @"STAY (hook missing)"]);
     BOOL bundle = objc_getClass("QLImageAndTextDisplayBundle") && ZKSwizzle(TPS_QLImageAndTextDisplayBundle, QLImageAndTextDisplayBundle)
                && objc_getClass("QLCustomTextLayer") && ZKSwizzle(TPS_QLCustomTextLayer, QLCustomTextLayer);
     ql_log([NSString stringWithFormat:@"install: QuickLookUI %s, background %@ panel %@ titlebar %@ generic %@ bundle %@ sizing %@ pages %@", h ? "loaded" : dlerror(), bg ? @"OK" : @"FAILED",
@@ -4657,7 +5084,10 @@ static NSString *sc_escape(NSString *s) {
 
 @interface TPS_SGTSearchField : NSSearchField @end
 @implementation TPS_SGTSearchField
-- (void)_launchSuggestionsWithInput:(id)input readyBlock:(void (^)(void))block { if (!tb_finder(self.window)) ZKOrig(void, input, block); }
+- (void)_launchSuggestionsWithInput:(id)input readyBlock:(void (^)(void))block {
+    if (!tb_finder(self.window)) { ZKOrig(void, input, block); return; }
+    if (block) dispatch_async(dispatch_get_main_queue(), block);
+}
 @end
 @interface TPS_TBrowserContainerController_search : NSObject @end
 @implementation TPS_TBrowserContainerController_search
@@ -4673,6 +5103,444 @@ void scopebar_install(void) {
     BOOL slice = objc_getClass("TSearchScopeSlice") && ZKSwizzle(TPS_TSearchScopeSlice, TSearchScopeSlice);
     BOOL ctrl = objc_getClass("TSearchSliceController") && ZKSwizzle(TPS_TSearchSliceController, TSearchSliceController);
     sc_log([NSString stringWithFormat:@"install: cell %@ slice %@ controller %@", cell ? @"OK" : @"FAILED", slice ? @"OK" : @"FAILED", ctrl ? @"OK" : @"FAILED"]);
+}
+
+#pragma mark - connecting
+
+static const void *kCTSKey = &kCTSKey;
+static int cts_kind(id wc) {
+    Ivar iv = class_getInstanceVariable(object_getClass(wc), "_kind");
+    return iv && !strcmp(ivar_getTypeEncoding(iv), "i") ? *(int *)((uint8_t *)(__bridge void *)wc + ivar_getOffset(iv)) : -1;
+}
+static id cts_ivar(id o, const char *n) { Ivar iv = class_getInstanceVariable(object_getClass(o), n); return iv ? object_getIvar(o, iv) : nil; }
+static NSImage *cts_globe(void) { return [TPSCarousel icon:@"net-GenericNetworkIcon"]; }
+static NSImage *cts_stop(BOOL pressed) {
+    static NSImage *img[2];
+    if (!img[pressed]) {
+        NSImage *pdf = [TPSCarousel vector:@"glyph-stopprogress"];
+        CGFloat a = pressed ? 0.40 : 0.25;
+        if (pdf) img[pressed] = [NSImage imageWithSize:NSMakeSize(14, 14) flipped:NO drawingHandler:^BOOL(NSRect r) {
+            [pdf drawInRect:r fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:a]; return YES; }];
+    }
+    return img[pressed];
+}
+
+@interface TPSBarberPole : NSView
+@end
+@implementation TPSBarberPole { NSTimer *_tick; NSTimeInterval _t0; NSInteger _phase; }
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)p { return nil; }
+- (void)viewDidMoveToWindow {
+    [_tick invalidate]; _tick = nil;
+    if (!self.window) return;
+    _t0 = NSProcessInfo.processInfo.systemUptime;
+    __weak TPSBarberPole *w = self;
+    _tick = [NSTimer timerWithTimeInterval:1.0 / 30 repeats:YES block:^(NSTimer *t) {
+        TPSBarberPole *s = w;
+        if (!s) { [t invalidate]; return; }
+        NSInteger p = (NSInteger)((NSProcessInfo.processInfo.systemUptime - s->_t0) * 30) % 16;
+        if (p != s->_phase) { s->_phase = p; s.needsDisplay = YES; }
+    }];
+    [NSRunLoop.mainRunLoop addTimer:_tick forMode:NSRunLoopCommonModes];
+}
+- (void)drawRect:(NSRect)r {
+    static const uint8_t side[12] = {5, 16, 21, 21, 21, 21, 21, 21, 21, 21, 16, 5}, cap[2] = {47, 16}, fill[2] = {63, 21};
+    CGFloat W = NSWidth(self.bounds);
+    for (int y = 0; y < 12; y++) {
+        [[NSColor colorWithWhite:0 alpha:side[y] / 255.0] set];
+        NSRectFillUsingOperation(NSMakeRect(0, y, 1, 1), NSCompositingOperationSourceOver);
+        NSRectFillUsingOperation(NSMakeRect(W - 1, y, 1, 1), NSCompositingOperationSourceOver);
+    }
+    for (int k = 0; k < 2; k++) {
+        [[NSColor colorWithWhite:0 alpha:cap[k] / 255.0] set];
+        NSRectFillUsingOperation(NSMakeRect(1, 10 + k, 1, 1), NSCompositingOperationSourceOver);
+        NSRectFillUsingOperation(NSMakeRect(W - 2, 10 + k, 1, 1), NSCompositingOperationSourceOver);
+        [[NSColor colorWithWhite:0 alpha:fill[k] / 255.0] set];
+        NSRectFillUsingOperation(NSMakeRect(2, 10 + k, W - 4, 1), NSCompositingOperationSourceOver);
+    }
+    NSImage *tile = [TPSCarousel pixelArt:@"barberpole-small"];
+    NSRect ind = NSMakeRect(1, 0, W - 2, 10);
+    NSDictionary *nn = @{NSImageHintInterpolation: @(NSImageInterpolationNone)};
+    [NSGraphicsContext saveGraphicsState];
+    NSRectClip(ind);
+    for (CGFloat x = NSMinX(ind) + _phase - 16; x < NSMaxX(ind); x += 16)
+        [tile drawInRect:NSMakeRect(x, 0, 16, 10) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nn];
+    [NSGraphicsContext restoreGraphicsState];
+}
+@end
+
+static NSRect cts_r(NSView *root, CGFloat hide, CGFloat x, CGFloat y, CGFloat w, CGFloat h) {
+    return root.isFlipped ? NSMakeRect(x, y + hide, w, h) : NSMakeRect(x, NSHeight(root.bounds) - y - hide - h, w, h);
+}
+static void cts_put(NSView *v, NSRect f) {
+    v.translatesAutoresizingMaskIntoConstraints = YES;
+    v.autoresizingMask = NSViewMaxXMargin | (v.superview.isFlipped ? NSViewMaxYMargin : NSViewMinYMargin);
+    v.frame = f;
+}
+static const void *kCTSFontKey = &kCTSFontKey;
+@interface TPS_TTextField_cts : NSTextField
+@end
+@implementation TPS_TTextField_cts
+- (void)_setBestFitAttributedString:(NSAttributedString *)s {
+    NSFont *f = objc_getAssociatedObject(self, kCTSFontKey);
+    if (f && s.length) {
+        NSMutableAttributedString *m = [s mutableCopy];
+        [m addAttributes:@{NSFontAttributeName: f, NSForegroundColorAttributeName: NSColor.blackColor} range:NSMakeRange(0, m.length)];
+        s = m;
+    }
+    ZKOrig(void, s);
+}
+@end
+static void cts_skin(id vc) {
+    NSTextField *title = cts_ivar(vc, "_itemsProgressTextField"), *sub = cts_ivar(vc, "_sizeProgressTextField");
+    NSButton *stop = cts_ivar(vc, "_cancelButton");
+    if (!objc_getAssociatedObject(title, kCTSFontKey)) objc_setAssociatedObject(title, kCTSFontKey, iw_lucida(11, NO), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSAttributedString *a = title.attributedStringValue;
+    SEL bf = sel_registerName("_setBestFitAttributedString:");
+    if (a.length && ![[a attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL] isEqual:objc_getAssociatedObject(title, kCTSFontKey)] && [title respondsToSelector:bf])
+        ((void (*)(id, SEL, id))objc_msgSend)(title, bf, a);
+    if (![sub.font.fontName isEqualToString:@"LucidaGrande"] || sub.font.pointSize != 10) sub.font = iw_lucida(10, NO);
+    sub.textColor = NSColor.blackColor;
+    if (stop.image != cts_stop(NO)) {
+        stop.bordered = NO; stop.imagePosition = NSImageOnly; stop.imageScaling = NSImageScaleNone;
+        [stop setButtonType:NSButtonTypeMomentaryChange]; stop.image = cts_stop(NO); stop.alternateImage = cts_stop(YES);
+    }
+}
+static void cts_style(id vc, CGFloat hide) {
+    if (objc_getAssociatedObject(vc, kCTSKey)) { cts_skin(vc); return; }
+    NSView *root = [vc view], *bar = cts_ivar(vc, "_progress");
+    NSImageView *icon = cts_ivar(vc, "_imageView");
+    NSTextField *title = cts_ivar(vc, "_itemsProgressTextField"), *sub = cts_ivar(vc, "_sizeProgressTextField");
+    NSButton *stop = cts_ivar(vc, "_cancelButton");
+    NSImage *globe = cts_globe();
+    if (!root || !icon || !title || !sub || !bar || !stop || !globe || !cts_stop(NO) || ![TPSCarousel pixelArt:@"barberpole-small"]) { tps_log("connecting: row left stock"); return; }
+    objc_setAssociatedObject(vc, kCTSKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSArray *mine = @[icon, title, sub, bar, stop];
+    NSMutableArray *off = [NSMutableArray array];
+    for (NSLayoutConstraint *c in root.constraints) if ([mine containsObject:c.firstItem] || [mine containsObject:c.secondItem]) [off addObject:c];
+    for (NSView *v in mine) [off addObjectsFromArray:v.constraints];
+    [NSLayoutConstraint deactivateConstraints:off];
+    [root.heightAnchor constraintEqualToConstant:68 + hide].active = YES;
+    NSLayoutConstraint *w = [root.widthAnchor constraintEqualToConstant:399]; w.priority = 999; w.active = YES;
+    cts_put(icon, cts_r(root, hide, 11, 14, 32, 32)); icon.imageScaling = NSImageScaleNone;
+    cts_put(title, cts_r(root, hide, 60, 7, 305, 16));
+    cts_put(sub, cts_r(root, hide, 61, 47, 304, 13));
+    cts_put(stop, cts_r(root, hide, 373, 28, 14, 14));
+    bar.hidden = YES;
+    TPSBarberPole *pole = [[TPSBarberPole alloc] initWithFrame:cts_r(root, hide, 59, 30, 307, 12)];
+    pole.autoresizingMask = NSViewMaxXMargin | (root.isFlipped ? NSViewMaxYMargin : NSViewMinYMargin);
+    [root addSubview:pole];
+    cts_skin(vc);
+    ((void (*)(id, SEL, id))objc_msgSend)(vc, @selector(setImage:), globe);
+    if ([vc respondsToSelector:@selector(updateTrackingAreas)]) ((void (*)(id, SEL))objc_msgSend)(vc, @selector(updateTrackingAreas));
+}
+static void cts_style_all(NSView *v, CGFloat hide) {
+    static Class sc;
+    if (!sc) sc = objc_getClass("TProgressStatusViewController");
+    for (NSView *s in v.subviews) { id r = s.nextResponder; if (sc && [r isKindOfClass:sc] && [r view] == s) cts_style(r, hide); else cts_style_all(s, hide); }
+}
+static CGFloat cts_hide(id wc) {
+    SEL s = sel_registerName("calculateStackViewYOffset");
+    double o = [wc respondsToSelector:s] ? ((double (*)(id, SEL))objc_msgSend)(wc, s) : -6;
+    return o < 0 ? -o : 0;
+}
+
+static void cts_dump(NSWindow *w) {
+    if (!w || objc_getAssociatedObject(w, kCTSKey)) return;
+    objc_setAssociatedObject(w, kCTSKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSMutableString *m = [NSMutableString stringWithFormat:@"connecting: window %@ content %@\n", NSStringFromRect(w.frame), NSStringFromRect(w.contentView.frame)];
+    __block void (^find)(NSView *) = nil;
+    void (^f)(NSView *) = ^(NSView *v) {
+        if ([v isKindOfClass:NSTextField.class] && ((NSTextField *)v).attributedStringValue.length)
+            [m appendFormat:@"  field \"%@\" draws in %@\n", ((NSTextField *)v).stringValue, [((NSTextField *)v).attributedStringValue attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL]];
+        if ([v.nextResponder isKindOfClass:objc_getClass("TProgressStatusViewController")]) {
+            for (NSView *x = v; x && x != w.contentView; x = x.superview) {
+                [m appendFormat:@"  %@ %@ ambiguous=%d\n", x.class, NSStringFromRect([x convertRect:x.bounds toView:nil]), x.hasAmbiguousLayout];
+                for (NSLayoutConstraint *k in [x constraintsAffectingLayoutForOrientation:NSLayoutConstraintOrientationVertical]) [m appendFormat:@"    %@\n", k];
+            }
+        }
+        for (NSView *s in v.subviews) find(s);
+    };
+    find = f;
+    find(w.contentView);
+    tps_logf(m);
+    tps_dump_window(w);
+}
+
+@interface TPS_TProgressWindowController : NSWindowController
+@end
+@implementation TPS_TProgressWindowController
+- (void)windowDidLoad {
+    ZKOrig(void);
+    if (cts_kind(self) != 1) return;
+    NSWindow *w = self.window;
+    w.titlebarAppearsTransparent = NO; w.titleVisibility = NSWindowTitleVisible;
+    w.styleMask &= ~(NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView);
+    w.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+    w.backgroundColor = NSColor.whiteColor;
+}
+- (void)addProgressView:(id)pv toEnd:(BOOL)end {
+    ZKOrig(void, pv, end);
+    if (cts_kind(self) != 1) return;
+    NSView *c = self.window.contentView;
+    CGFloat hide = cts_hide(self);
+    cts_style_all(c, hide);
+    __weak NSWindow *ww = self.window;
+    dispatch_async(dispatch_get_main_queue(), ^{ cts_style_all(c, hide); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ cts_style_all(c, hide); cts_dump(ww); });
+}
+@end
+
+@interface TPS_TProgressStatusViewController : NSViewController
+@end
+@implementation TPS_TProgressStatusViewController
+- (void)setImage:(NSImage *)i { ZKOrig(void, objc_getAssociatedObject(self, kCTSKey) ? cts_globe() : i); }
+- (void)configureView { ZKOrig(void); if (objc_getAssociatedObject(self, kCTSKey)) cts_skin(self); }
+- (void)setTitleString:(NSString *)t { ZKOrig(void, t); if (objc_getAssociatedObject(self, kCTSKey)) cts_skin(self); }
+@end
+
+void connecting_install(void) {
+    BOOL w = objc_getClass("TProgressWindowController") && ZKSwizzle(TPS_TProgressWindowController, TProgressWindowController);
+    BOOL s = objc_getClass("TProgressStatusViewController") && ZKSwizzle(TPS_TProgressStatusViewController, TProgressStatusViewController);
+    Method bf = objc_getClass("TTextField") ? class_getInstanceMethod(objc_getClass("TTextField"), sel_registerName("_setBestFitAttributedString:")) : NULL;
+    BOOL t = bf && !strcmp(method_getTypeEncoding(bf), "v24@0:8@16") && ZKSwizzle(TPS_TTextField_cts, TTextField);
+    tps_log(w && s && t ? "install: connecting OK" : "install: connecting FAILED");
+}
+
+#pragma mark - connectto
+
+static const void *kCTOKey = &kCTOKey;
+static BOOL cto_ready;
+static NSString *cto_kind(NSCell *c) { return objc_getAssociatedObject(c, kCTOKey); }
+static void cto_nine(NSString *name, NSRect r, NSView *v, CGFloat l, CGFloat rt, CGFloat t, CGFloat b) {
+    NSImage *img = [TPSCarousel pixelArt:name];
+    CGFloat W = img.size.width, H = img.size.height;
+    CGFloat sx[3] = {0, l, W - rt}, sw[3] = {l, 1, rt}, sy[3] = {H - t, H - t - 1, 0}, sh[3] = {t, 1, b};
+    CGFloat dx[3] = {NSMinX(r), NSMinX(r) + l, NSMaxX(r) - rt}, dw[3] = {l, NSWidth(r) - l - rt, rt};
+    CGFloat dy[3] = {NSMaxY(r) - t, NSMinY(r) + b, NSMinY(r)}, dh[3] = {t, NSHeight(r) - t - b, b};
+    if (v.isFlipped) { dy[0] = NSMinY(r); dy[1] = NSMinY(r) + t; dy[2] = NSMaxY(r) - b; }
+    for (int i = 0; i < 3; i++) for (int k = 0; k < 3; k++)
+        [img drawInRect:NSMakeRect(dx[k], dy[i], dw[k], dh[i]) fromRect:NSMakeRect(sx[k], sy[i], sw[k], sh[i]) operation:NSCompositingOperationSourceOver
+               fraction:1 respectFlipped:YES hints:@{NSImageHintInterpolation: @(NSImageInterpolationNone)}];
+}
+
+static BOOL cto_draw(NSButtonCell *c, NSView *v) {
+    NSString *k = cto_kind(c);
+    if (!k) return NO;
+    BOOL en = c.isEnabled, hi = en && c.isHighlighted, key = iw_active(v.window);
+    CGFloat W = NSWidth(v.bounds);
+    if ([k isEqualToString:@"help"]) { iw_art(hi ? @"connect-help-pressed" : key ? @"connect-help" : @"connect-help-inactive", cts_r(v, 0, 0, 0, 25, 25), 1); return YES; }
+    if ([k isEqualToString:@"push"]) {
+        BOOL def = en && key && [c.keyEquivalent isEqualToString:@"\r"];
+        iw_three(!en ? @"connect-push-disabled" : hi ? (key ? @"connect-push-bluepressed" : @"connect-push-pressed") : def ? @"connect-push-blue" : @"connect-push-clear",
+                 cts_r(v, 0, 0, 0, W, 32), 20, 20);
+        NSFont *f = iw_lucida(13, NO);
+        NSDictionary *a = @{NSFontAttributeName: f, NSForegroundColorAttributeName: en ? NSColor.blackColor : iw_gray(128)};
+        CGFloat w = ceil([c.title sizeWithAttributes:a].width);
+        [c.title drawAtPoint:NSMakePoint(round((W - w) / 2), v.isFlipped ? 18 - f.ascender : NSHeight(v.bounds) - 18 + f.descender) withAttributes:a];
+        return YES;
+    }
+    cto_nine(!en ? @"connect-bevel-disabled" : hi ? @"connect-bevel-pressed" : @"connect-bevel-active", cts_r(v, 0, 0, 1, W, 26), v, 9, 9, 8, 11);
+    if ([k isEqualToString:@"plus"]) iw_art(@"connect-plus", cts_r(v, 0, 7, 5, 16, 16), en ? 1 : 0.5);
+    else {
+        iw_art(@"connect-clock", cts_r(v, 0, 12, 5, 15, 15), 1);
+        iw_art(hi ? @"connect-arrow-pressed" : @"connect-arrow", cts_r(v, 0, 30, 10, 7, 4), 1);
+    }
+    return YES;
+}
+
+@interface TPS_NSButtonCell_cto : NSButtonCell @end
+@implementation TPS_NSButtonCell_cto
+- (BOOL)_wantsSeparatedContentSubviewsInView:(NSView *)v { return cto_kind(self) ? NO : ZKOrig(BOOL, v); }
+- (BOOL)_needRedrawOnWindowChangedKeyState { return cto_kind(self) ? YES : ZKOrig(BOOL); }
+- (void)drawWithFrame:(NSRect)f inView:(NSView *)v { if (!cto_draw(self, v)) ZKOrig(void, f, v); }
+@end
+@interface TPS_NSButton_cto : NSButton @end
+@implementation TPS_NSButton_cto
+- (BOOL)wantsUpdateLayer { return cto_kind(self.cell) ? NO : ZKOrig(BOOL); }
+@end
+
+static void cto_focus(NSCell *c, NSView *v, NSText *t) {
+    if (!cto_kind(c)) return;
+    if ([t isKindOfClass:NSTextView.class]) ((NSTextView *)t).insertionPointColor = NSColor.blackColor;
+    v.needsDisplay = YES;
+}
+@interface TPS_NSComboBoxCell_cto : NSComboBoxCell @end
+@implementation TPS_NSComboBoxCell_cto
+- (NSRect)boundsForTextCell:(NSRect)b {
+    return cto_kind(self) ? NSOffsetRect(NSInsetRect(b, 5, 3), 0, self.controlView.isFlipped ? 1 : -1) : ZKOrig(NSRect, b);
+}
+- (BOOL)_needRedrawOnWindowChangedKeyState { return cto_kind(self) ? YES : ZKOrig(BOOL); }
+- (void)popUp:(id)s {
+    if (!cto_kind(self)) return ZKOrig(void, s);
+    NSText *ed = ((NSControl *)self.controlView).currentEditor;
+    if ([ed isKindOfClass:NSTextView.class]) [(NSTextView *)ed moveToEndOfDocument:nil];
+}
+- (BOOL)shouldEdit:(NSEvent *)e inRect:(NSRect)r ofView:(NSView *)v { return cto_kind(self) ? YES : ZKOrig(BOOL, e, r, v); }
+- (id)_accessibilityButtonUIElement { return cto_kind(self) ? nil : ZKOrig(id); }
+- (id)accessibilityHitTest:(NSPoint)p { id h = ZKOrig(id, p); return h ?: (cto_kind(self) ? self : nil); }
+- (void)drawWithFrame:(NSRect)f inView:(NSView *)v {
+    if (!cto_kind(self)) return ZKOrig(void, f, v);
+    NSText *ed = ((NSControl *)v).currentEditor;
+    if (ed && iw_active(v.window) && v.window.firstResponder == ed) cto_nine(@"connect-field-focus", f, v, 6, 6, 6, 5);
+    else cto_nine(@"infofield", NSInsetRect(f, 3, 3), v, 2, 2, 3, 2);
+    [self drawInteriorWithFrame:[self boundsForTextCell:f] inView:v];
+}
+- (void)editWithFrame:(NSRect)f inView:(NSView *)v editor:(NSText *)t delegate:(id)d event:(NSEvent *)e { ZKOrig(void, f, v, t, d, e); cto_focus(self, v, t); }
+- (void)selectWithFrame:(NSRect)f inView:(NSView *)v editor:(NSText *)t delegate:(id)d start:(NSInteger)s length:(NSInteger)l { ZKOrig(void, f, v, t, d, s, l); cto_focus(self, v, t); }
+- (void)endEditing:(NSText *)t { ZKOrig(void, t); if (cto_kind(self)) self.controlView.needsDisplay = YES; }
+@end
+
+@interface TPSConnectTableBorder : NSView @end
+@implementation TPSConnectTableBorder
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)p { return nil; }
+- (void)drawRect:(NSRect)r {
+    [iw_gray(190) setFill]; NSFrameRect(self.bounds);
+    [iw_gray(142) setFill]; NSRectFill(NSMakeRect(0, 0, NSWidth(self.bounds), 1));
+}
+@end
+
+@interface TPSConnectRecents : NSButton
+@property (weak) id ctl;
+@end
+@implementation TPSConnectRecents
+- (void)mouseDown:(NSEvent *)e { if (self.isEnabled) [self pop:self]; }
+- (void)pop:(id)sender {
+    id c = self.ctl;
+    NSComboBox *cb = cts_ivar(c, "_urlComboBox");
+    if (!cb) return;
+    NSMenu *m = [[NSMenu alloc] initWithTitle:@""];
+    m.autoenablesItems = NO;
+    [m addItemWithTitle:@"Recent Servers" action:NULL keyEquivalent:@""].enabled = NO;
+    NSInteger n = ((NSInteger (*)(id, SEL, id))objc_msgSend)(c, sel_registerName("numberOfItemsInComboBox:"), cb);
+    for (NSInteger i = 0; i < n; i++) {
+        id s = ((id (*)(id, SEL, id, NSInteger))objc_msgSend)(c, sel_registerName("comboBox:objectValueForItemAtIndex:"), cb, i);
+        if ([s isKindOfClass:NSString.class]) [m addItemWithTitle:s action:@selector(pick:) keyEquivalent:@""].target = self;
+    }
+    [m addItem:NSMenuItem.separatorItem];
+    SEL clear = sel_registerName("clearRecentServerWithAreYouSure:");
+    NSMenu *am = cts_ivar(c, "_actionMenu");
+    NSInteger k = am ? [am indexOfItemWithTarget:c andAction:clear] : -1;
+    NSString *t = k >= 0 ? [am itemAtIndex:k].title : nil;
+    NSMenuItem *it = [m addItemWithTitle:t.length ? t : @"Clear Recent Servers…" action:clear keyEquivalent:@""];
+    it.target = c;
+    it.enabled = ((BOOL (*)(id, SEL))objc_msgSend)(c, sel_registerName("enableClearRecentServersMenuItem"));
+    [self highlight:YES]; [self display];
+    [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(4, self.isFlipped ? 24 : NSHeight(self.bounds) - 24) inView:self];
+    [self highlight:NO];
+}
+- (void)pick:(NSMenuItem *)it {
+    id c = self.ctl;
+    NSComboBox *cb = cts_ivar(c, "_urlComboBox");
+    cb.stringValue = it.title;
+    [cb.window makeFirstResponder:cb];
+    ((void (*)(id, SEL, id))objc_msgSend)(c, sel_registerName("updateSelectedURL:"), cb);
+}
+@end
+
+static NSButton *cto_by_action(NSView *root, const char *a) {
+    for (NSView *v in root.subviews) if ([v isKindOfClass:NSButton.class] && ((NSButton *)v).action == sel_registerName(a)) return (NSButton *)v;
+    return nil;
+}
+static void cto_put(NSView *v, NSRect r, NSAutoresizingMaskOptions m) { cts_put(v, r); v.autoresizingMask = m; }
+
+static void cto_style(id wc) {
+    NSWindow *w = [wc window];
+    NSView *root = w.contentView;
+    NSComboBox *cb = cts_ivar(wc, "_urlComboBox");
+    NSSegmentedControl *seg = cts_ivar(wc, "_addRemoveActionButton");
+    NSTableView *tv = cts_ivar(wc, "_favoritesTableView");
+    NSButton *connect = cts_ivar(wc, "_connectToButton"), *help = cto_by_action(root, "helpButtonPressed:"), *browse = cto_by_action(root, "browseServers:");
+    NSView *spin = cts_ivar(wc, "_progressIndicator"), *sv = tv.enclosingScrollView;
+    NSTextField *fav = nil;
+    for (NSView *v in root.subviews) if ([v isKindOfClass:NSTextField.class] && !((NSTextField *)v).isEditable) fav = (NSTextField *)v;
+    BOOL art = YES;
+    for (NSString *n in @[@"connect-push-clear", @"connect-push-blue", @"connect-push-disabled", @"connect-push-pressed", @"connect-push-bluepressed", @"connect-help",
+                          @"connect-help-pressed", @"connect-help-inactive", @"connect-bevel-active", @"connect-bevel-pressed", @"connect-bevel-disabled", @"connect-plus",
+                          @"connect-clock", @"connect-arrow", @"connect-arrow-pressed", @"connect-field-focus", @"infofield"]) art = art && [TPSCarousel pixelArt:n];
+    if (!cto_ready || !root || root.isFlipped || ![cb isKindOfClass:NSComboBox.class] || ![seg isKindOfClass:NSSegmentedControl.class] || seg.segmentCount < 2 || !sv || !connect
+        || !spin || !help || !browse || !fav || !art || objc_getAssociatedObject(wc, kCTOKey)) { tps_log("connectto: left stock"); return; }
+
+    NSMutableArray *off = [root.constraints mutableCopy];
+    for (NSLayoutConstraint *c in sv.constraints) if (c.firstItem == sv && !c.secondItem) [off addObject:c];
+    [NSLayoutConstraint deactivateConstraints:off];
+    seg.hidden = YES;
+    w.backgroundColor = iw_gray(237);
+    if ([root respondsToSelector:@selector(setBackgroundColor:)]) [(id)root setBackgroundColor:iw_gray(237)];
+    w.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+    w.contentMinSize = NSMakeSize(353, 195);
+    if (NSWidth(root.bounds) < 353 || NSHeight(root.bounds) < 195) [w setContentSize:NSMakeSize(MAX(NSWidth(root.bounds), 353), MAX(NSHeight(root.bounds), 195))];
+
+    NSString *ph = cb.placeholderString.length ? cb.placeholderString : @"Server Address";
+    cb.placeholderString = nil;
+    NSTextField *addr = [NSTextField labelWithString:[ph stringByAppendingString:@":"]];
+    NSButton *plus = [NSButton buttonWithTitle:@"" target:wc action:sel_registerName("addBookmark")];
+    NSButton *remove = [NSButton buttonWithTitle:[seg toolTipForSegment:1] ?: @"Remove" target:wc action:sel_registerName("removeSelectedBookmarks")];
+    TPSConnectRecents *recents = [TPSConnectRecents buttonWithTitle:@"" target:nil action:@selector(pop:)];
+    recents.target = recents; recents.ctl = wc;
+    plus.toolTip = [seg toolTipForSegment:0]; plus.accessibilityLabel = plus.toolTip;
+    recents.accessibilityLabel = @"Recent Servers";
+    TPSConnectTableBorder *border = [TPSConnectTableBorder new];
+    for (NSView *v in @[addr, plus, recents, remove]) [root addSubview:v];
+    [cb.cell setAccessibilityTitleUIElement:addr];
+    [root addSubview:border positioned:NSWindowBelow relativeTo:sv];
+
+    addr.font = fav.font = iw_lucida(11, NO);
+    objc_setAssociatedObject(fav, kCTSFontKey, iw_lucida(11, NO), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    addr.textColor = fav.textColor = cb.textColor = NSColor.blackColor;
+    cb.font = iw_lucida(13, NO); cb.focusRingType = NSFocusRingTypeNone;
+    ((NSScrollView *)sv).borderType = NSNoBorder; ((NSScrollView *)sv).autohidesScrollers = YES;
+    if (tv.style != NSTableViewStylePlain) tv.style = NSTableViewStylePlain;
+    tv.columnAutoresizingStyle = NSTableViewLastColumnOnlyAutoresizingStyle;
+
+    CGFloat W = NSWidth(root.bounds), H = NSHeight(root.bounds);
+    NSAutoresizingMaskOptions tl = NSViewMaxXMargin | NSViewMinYMargin, tr = NSViewMinXMargin | NSViewMinYMargin;
+    NSAutoresizingMaskOptions bl = NSViewMaxXMargin | NSViewMaxYMargin, br = NSViewMinXMargin | NSViewMaxYMargin;
+    cto_put(addr, cts_r(root, 0, 17, 7, MAX(88, ceil(addr.fittingSize.width)), 14), tl);
+    cto_put(spin, cts_r(root, 0, W - 48, 6, 16, 16), tr);
+    cto_put(cb, cts_r(root, 0, 17, 26, W - 119, 28), NSViewWidthSizable | NSViewMinYMargin);
+    cto_put(plus, cts_r(root, 0, W - 99, 27, 30, 27), tr);
+    cto_put(recents, cts_r(root, 0, W - 63, 27, 45, 27), tr);
+    cto_put(fav, cts_r(root, 0, 17, 61, MAX(92, ceil(fav.fittingSize.width)), 14), tl);
+    cto_put(border, cts_r(root, 0, 20, 83, W - 40, H - 135), NSViewWidthSizable | NSViewHeightSizable);
+    cto_put(sv, cts_r(root, 0, 21, 84, W - 42, H - 137), NSViewWidthSizable | NSViewHeightSizable);
+    cto_put(help, cts_r(root, 0, 17, H - 41, 25, 25), bl);
+    cto_put(remove, cts_r(root, 0, 45, H - 44, 102, 32), bl);
+    cto_put(browse, cts_r(root, 0, W - 206, H - 44, 96, 32), br);
+    cto_put(connect, cts_r(root, 0, W - 110, H - 44, 96, 32), br);
+    [tv sizeLastColumnToFit];
+
+    objc_setAssociatedObject(cb.cell, kCTOKey, @"field", OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSDictionary<NSString *, NSArray *> *kinds = @{@"push": @[remove, browse, connect], @"help": @[help], @"plus": @[plus], @"recents": @[recents]};
+    for (NSString *k in kinds) for (NSButton *b in kinds[k]) {
+        objc_setAssociatedObject(b.cell, kCTOKey, k, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        b.needsLayout = YES;
+        b.needsDisplay = YES;
+    }
+    cb.needsDisplay = YES;
+
+    cb.nextKeyView = plus; plus.nextKeyView = recents; recents.nextKeyView = tv; tv.nextKeyView = help; help.nextKeyView = remove; remove.nextKeyView = browse;
+    objc_setAssociatedObject(wc, kCTOKey, @[plus, remove], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    ((void (*)(id, SEL))objc_msgSend)(wc, sel_registerName("updatePlusMinusButtons"));
+    growbox_refresh(w);
+}
+
+@interface TPS_TConnectToWindowController : NSWindowController @end
+@implementation TPS_TConnectToWindowController
+- (void)windowDidLoad { ZKOrig(void); cto_style(self); }
+- (void)updatePlusMinusButtons {
+    ZKOrig(void);
+    NSArray<NSButton *> *b = objc_getAssociatedObject(self, kCTOKey);
+    NSSegmentedControl *seg = cts_ivar(self, "_addRemoveActionButton");
+    if (b.count == 2) { b[0].enabled = [seg isEnabledForSegment:0]; b[1].enabled = [seg isEnabledForSegment:1]; }
+}
+@end
+
+void connectto_install(void) {
+    BOOL b = ZKSwizzle(TPS_NSButtonCell_cto, NSButtonCell), n = ZKSwizzle(TPS_NSButton_cto, NSButton), c = ZKSwizzle(TPS_NSComboBoxCell_cto, NSComboBoxCell);
+    cto_ready = b && n && c && objc_getClass("TConnectToWindowController") && ZKSwizzle(TPS_TConnectToWindowController, TConnectToWindowController);
+    tps_log(cto_ready ? "install: connectto OK" : "install: connectto FAILED");
 }
 
 #pragma mark - aboutmac
@@ -5097,12 +5965,95 @@ static id st_scrollbar_art(NSString *name, float scale) {
 - (void)setIsRestricted:(BOOL)b { st_depth++; ZKOrig(void, b); st_depth--; }
 @end
 
+static NSString *st_art_dir(void) { const char *d = getenv("TPS_ART"); return d ? @(d) : @"/private/var/ammonia/core/tweaks/TenPointSix.bundle/Contents/Resources"; }
+static id st_finder_tile(float scale) {
+    if (scale <= 0) return nil;
+    static NSMutableDictionary *cache; if (!cache) cache = [NSMutableDictionary new];
+    NSString *key = [NSString stringWithFormat:@"%.1f", scale];
+    if (cache[key]) return cache[key];
+    NSImage *im = [[NSImage alloc] initWithContentsOfFile:[st_art_dir() stringByAppendingPathComponent:@"app-finder.icns"]];
+    if (!im) return nil;
+    size_t px = (size_t)(128 * scale); NSRect r = NSMakeRect(0, 0, px, px);
+    CGImageRef img = [im CGImageForProposedRect:&r context:nil hints:@{NSImageHintInterpolation: @(NSImageInterpolationHigh), NSImageHintCTM: [NSAffineTransform transform]}];
+    if (!img) return nil;
+    cache[key] = (__bridge id)img;
+    return cache[key];
+}
 @interface TPS_StImages : NSObject @end
 @implementation TPS_StImages
 - (id)imageWithName:(NSString *)n andScaleFactor:(float)s removingOtherScaleFactors:(BOOL)r {
     return st_scrollbar_art(n, s) ?: ZKOrig(id, n, s, r);
 }
 @end
+static BOOL st_trash_replacing;
+static BOOL st_trash_full(id tile) {
+    static Ivar iv; if (!iv) iv = class_getInstanceVariable(objc_getClass("DOCKTrashTile"), "_trashFull");
+    return iv && *((BOOL *)((uint8_t *)(__bridge void *)tile + ivar_getOffset(iv)));
+}
+@interface TPS_StTileImage : NSObject @end
+@implementation TPS_StTileImage
+- (void)setImage:(id)img {
+    if (img && CFGetTypeID((__bridge CFTypeRef)img) == CGImageGetTypeID()) {
+        if ([self isKindOfClass:objc_getClass("DOCKDesktopTile")]) img = st_finder_tile(CGImageGetWidth((__bridge CGImageRef)img) / 128.0f) ?: img;
+        else if (!st_trash_replacing && [self isKindOfClass:objc_getClass("DOCKTrashTile")])
+            img = (__bridge id)st_png(st_trash_full(self) ? @"dock-trashfull" : @"dock-trashempty") ?: img;
+    }
+    ZKOrig(void, img);
+}
+@end
+@interface TPS_StTrash : NSObject @end
+@implementation TPS_StTrash
+- (void)setRepacementImage:(id)img { st_trash_replacing = YES; ZKOrig(void, img); st_trash_replacing = NO; }
+@end
+
+@interface TPSICalTileView : NSView
+@property (weak) NSDockTile *tile;
+@end
+@implementation TPSICalTileView
+- (instancetype)initWithFrame:(NSRect)f {
+    if ((self = [super initWithFrame:f])) [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(dayChanged:) name:NSCalendarDayChangedNotification object:nil];
+    return self;
+}
+- (void)dayChanged:(NSNotification *)n { dispatch_async(dispatch_get_main_queue(), ^{ self.needsDisplay = YES; [self.tile display]; }); }
+- (void)drawRect:(NSRect)r {
+    NSRect b = self.bounds; CGFloat W = NSWidth(b), H = NSHeight(b);
+    static NSImage *page; if (!page) page = [[NSImage alloc] initWithContentsOfFile:[st_art_dir() stringByAppendingPathComponent:@"app-ical-empty.icns"]];
+    [page drawInRect:b fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1];
+    NSDateFormatter *f = [NSDateFormatter new]; f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    f.dateFormat = @"MMM"; NSString *mon = [[f stringFromDate:NSDate.date] uppercaseString];
+    f.dateFormat = @"d"; NSString *day = [f stringFromDate:NSDate.date];
+    NSFont *mf = [NSFont fontWithName:@"HelveticaNeue-Bold" size:W * 62 / 512] ?: [NSFont boldSystemFontOfSize:W * 62 / 512];
+    NSFont *df = [NSFont fontWithName:@"HelveticaNeue-Bold" size:W * 215 / 512] ?: [NSFont boldSystemFontOfSize:W * 215 / 512];
+    NSDictionary *ma = @{NSFontAttributeName: mf, NSForegroundColorAttributeName: NSColor.whiteColor};
+    NSDictionary *da = @{NSFontAttributeName: df, NSForegroundColorAttributeName: [NSColor colorWithWhite:0.2 alpha:1]};
+    [mon drawAtPoint:NSMakePoint(W * 85 / 512, H - H * 192 / 512 + mf.descender) withAttributes:ma];
+    NSSize ds = [day sizeWithAttributes:da];
+    [day drawAtPoint:NSMakePoint((W - ds.width) / 2, H - H * 365 / 512 + df.descender) withAttributes:da];
+}
+@end
+@interface TPS_DockTile : NSObject @end
+@implementation TPS_DockTile
+- (void)setContentView:(NSView *)v {
+    NSString *owner = [NSBundle bundleForClass:v.class].bundleIdentifier ?: @"";
+    if (v && ([owner containsString:@"Calendar"] || [owner containsString:@"iCal"] || [v.className hasPrefix:@"Cal"])) {
+        TPSICalTileView *ours = [[TPSICalTileView alloc] initWithFrame:v.frame.size.width > 0 ? v.frame : NSMakeRect(0, 0, 128, 128)];
+        ours.tile = (NSDockTile *)self;
+        NSLog(@"tpsdocktiles: Calendar's tile view %@ (%@) replaced", v.className, owner);
+        ZKOrig(void, ours); return;
+    }
+    ZKOrig(void, v);
+}
+@end
+void docktiles_install(void) {
+    @try { ZKSwizzle(TPS_DockTile, NSDockTile); }
+    @catch (NSException *e) { NSLog(@"tpsdocktiles: install threw %@: %@", e.name, e.reason); return; }
+    NSLog(@"tpsdocktiles: hooked");
+}
+void docktiles_debug_render(const char *path) {
+    TPSICalTileView *v = [[TPSICalTileView alloc] initWithFrame:NSMakeRect(0, 0, 256, 256)];
+    NSBitmapImageRep *rep = [v bitmapImageRepForCachingDisplayInRect:v.bounds]; [v cacheDisplayInRect:v.bounds toBitmapImageRep:rep];
+    [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(path) atomically:YES];
+}
 
 @interface TPS_StGoBack : NSObject @end
 @implementation TPS_StGoBack
@@ -5124,17 +6075,55 @@ static id st_scrollbar_art(NSString *name, float scale) {
 @implementation TPS_StMSImage
 - (id)image {
     static NSDictionary *map;
-    if (!map) map = @{ @"pileArrow": @"stack-pile-down", @"pileLeftArrow": @"stack-pile-left", @"pileRightArrow": @"stack-pile-right" };
+    if (!map) map = @{ @"pileArrow": @"stack-pile-down", @"pileLeftArrow": @"stack-pile-left", @"pileRightArrow": @"stack-pile-right", @"ejectmedia": @"dock-ejectmedia" };
     NSString *n = map[((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("name")) ?: @""];
     CGImageRef sl = n ? st_png(n) : NULL;
     return sl ? (__bridge id)sl : ZKOrig(id);
 }
 @end
 
+typedef int (*sr_order_fn)(int cid, uint32_t wid, int mode, uint32_t relative);
+static void sr_sync(id r) {
+    static sr_order_fn order;
+    if (!order) order = (sr_order_fn)dlsym(RTLD_DEFAULT, "SLSOrderWindow");
+    uint32_t wid = ((uint32_t (*)(id, SEL))objc_msgSend)(r, sel_registerName("overlayWindow"));
+    if (!order || !wid) return;
+    BOOL paused = ((BOOL (*)(id, SEL))objc_msgSend)(r, sel_registerName("isPaused"));
+    id wa = ((id (*)(id, SEL))objc_msgSend)(r, sel_registerName("waWindow"));
+    uint32_t dock = [wa respondsToSelector:sel_registerName("wid")] ? ((uint32_t (*)(id, SEL))objc_msgSend)(wa, sel_registerName("wid")) : 0;
+    int cid = ((int (*)(id, SEL))objc_msgSend)(r, sel_registerName("connection"));
+    int err = order(cid, wid, paused ? 0 : -1, paused ? 0 : dock);
+    NSLog(@"tpsreflect: overlay %u %s (err %d)", wid, paused ? "ordered out" : "ordered in", err);
+}
+@interface TPS_SOCAWindowReflections : NSObject
+@end
+@implementation TPS_SOCAWindowReflections
+- (void)setPaused:(BOOL)p { ZKOrig(void, p); sr_sync(self); }
+@end
+static BOOL sr_hooked;
+static void sr_try(void) {
+    Class c = sr_hooked ? nil : objc_getClass("SOCAWindowReflections");
+    if (!c) return;
+    sr_hooked = YES;
+    Method m = class_getInstanceMethod(c, sel_registerName("setPaused:"));
+    const char *t = m ? method_getTypeEncoding(m) : NULL;
+    BOOL ok = t && !strcmp(t, "v20@0:8B16");
+    static const char *need[] = { "overlayWindow", "isPaused", "waWindow", "connection" };
+    for (size_t i = 0; i < sizeof need / sizeof *need; i++) ok = ok && [c instancesRespondToSelector:sel_registerName(need[i])];
+    ok = ok && ZKSwizzle(TPS_SOCAWindowReflections, SOCAWindowReflections);
+    NSLog(@"tpsreflect: SaltySweets overlay hook %s (setPaused: %s)", ok ? "OK" : "FAILED", t ?: "missing");
+}
+static void sr_image_added(const struct mach_header *mh, intptr_t slide) { sr_try(); }
+static void sr_install(void) {
+    sr_try();
+    if (!sr_hooked) _dyld_register_func_for_add_image(sr_image_added);
+}
+
 void stacks_install(void) {
+    sr_install();
     const char *need[] = { "DockGlobals", "Environment", "DOCKStack", "DOCKStackGridLayer", "DOCKStackFanLayer",
                            "DOCKStackExpandedItemLayer", "DOCKStackGridItemLayer", "DOCKStackFanItemLayer", "DOCKStackGoBackButtonLayer",
-                           "ECMultiScaleImageCache", "ECMultiScaleImage", "DOCKTileLayer" };
+                           "ECMultiScaleImageCache", "ECMultiScaleImage", "DOCKTileLayer", "Tile" };
     for (size_t i = 0; i < sizeof need / sizeof *need; i++)
         if (!objc_getClass(need[i])) { NSLog(@"tpsstacks: %s missing, not hooking", need[i]); return; }
     @try {
@@ -5148,6 +6137,8 @@ void stacks_install(void) {
     ZKSwizzle(TPS_StFanItem, DOCKStackFanItemLayer);
     ZKSwizzle(TPS_StGoBack, DOCKStackGoBackButtonLayer);
     ZKSwizzle(TPS_StImages, ECMultiScaleImageCache);
+    if ([objc_getClass("Tile") instancesRespondToSelector:@selector(setImage:)]) ZKSwizzle(TPS_StTileImage, Tile);
+    if ([objc_getClass("DOCKTrashTile") instancesRespondToSelector:sel_registerName("setRepacementImage:")]) ZKSwizzle(TPS_StTrash, DOCKTrashTile);
     ZKSwizzle(TPS_StMSImage, ECMultiScaleImage);
     ZKSwizzle(TPS_StTile, DOCKTileLayer);
     } @catch (NSException *e) { NSLog(@"tpsstacks: install threw %@: %@", e.name, e.reason); return; }
