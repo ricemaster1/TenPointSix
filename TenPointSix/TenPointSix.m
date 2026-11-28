@@ -6,8 +6,6 @@
 #import "titlebar.h"
 #import "growbox.h"
 
-void aboutmac_install(void);
-void stacks_install(void);
 void docicons_install(void);
 void spotlight_install(void);
 

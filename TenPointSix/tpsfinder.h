@@ -10,6 +10,8 @@ void toolbar_install(void);
 void listview_install(void);
 void quicklook_install(void);
 void scopebar_install(void);
+void aboutmac_install(void);
+void stacks_install(void);
 
 NSArray<NSURL *> *tps_browser_selected_urls(id browserViewController);
 void tps_dump_window(NSWindow *w);
