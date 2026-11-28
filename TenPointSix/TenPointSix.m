@@ -9,6 +9,7 @@
 void aboutmac_install(void);
 void stacks_install(void);
 void docicons_install(void);
+void spotlight_install(void);
 
 #define TPS_MARK "/tmp/tenpointsix.launch"
 static BOOL tps_crash_guard(void) {
@@ -35,6 +36,7 @@ static void tenpointsix_load(void) {
             if (access("/tmp/tenpointsix.off", F_OK) == 0) return;
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.SystemProfiler"]) { aboutmac_install(); return; }
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock"]) { stacks_install(); docicons_install(); return; }
+            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Spotlight"]) { docicons_install(); spotlight_install(); return; }
             if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.finder"]) {
                 if ([NSBundle.mainBundle.bundlePath hasSuffix:@".app"] && ![NSBundle.mainBundle.infoDictionary[@"LSBackgroundOnly"] boolValue]) { titlebar_install(); growbox_install(); }
                 return;
