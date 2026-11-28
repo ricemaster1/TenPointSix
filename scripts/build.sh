@@ -19,7 +19,7 @@ fi
 M="$OUT/libTenPointSixMenuBar.dylib"                            # the menu bar: its own dylib for now (all apps, not Finder)
 DOBBY="$HOME/sl-dock-tweak/MacOSXArt-master"                    # schm1dt's static Dobby (outside the repo), linked in: still one dylib
 clang -dynamiclib -arch arm64e -mmacosx-version-min=15.0 -fobjc-arc -fmodules -I"$DOBBY" "$SRC/tpsmenubar.m" "$DOBBY/libdobby.a" -lc++ \
-  -framework Cocoa -framework CoreText -framework QuartzCore -install_name libTenPointSixMenuBar.dylib -o "$M"
+  -framework Cocoa -framework CoreText -framework QuartzCore -framework CoreWLAN -framework IOKit -install_name libTenPointSixMenuBar.dylib -o "$M"
 codesign -f -s - "$M"
 clang -arch arm64e "$HERE/scripts/loadtest.c" -o "$OUT/loadtest"
 echo "built $D"
