@@ -7,6 +7,7 @@
 #import "growbox.h"
 
 void docicons_install(void);
+void docthumbs_install(void);
 
 #define TPS_MARK "/tmp/tenpointsix.launch"
 static BOOL tps_crash_guard(void) {
@@ -40,6 +41,7 @@ static void tenpointsix_load(void) {
             }
             if (!tps_crash_guard()) return;
             docicons_install();
+            docthumbs_install();
             imagekit_install();
             columnview_install();
             titlebar_install();
