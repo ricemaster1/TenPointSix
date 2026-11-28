@@ -4,6 +4,9 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <CoreText/CoreText.h>
+#import <CoreWLAN/CoreWLAN.h>
+#import <IOKit/ps/IOPowerSources.h>
+#import <IOKit/ps/IOPSKeys.h>
 #import <QuartzCore/QuartzCore.h>
 #import "dobby.h"
 
@@ -360,13 +363,24 @@ static BOOL mb_menus_install(void) {
     static IMP addHiOrig, rmHiOrig;
     BOOL addHi = mb_hook(NSClassFromString(@"NSCocoaMenuImpl"), NSSelectorFromString(@"_addHighlightForView:"), "B24@0:8@16", ^BOOL(id me, NSView *v) {
         BOOL r = ((BOOL (*)(id, SEL, id))addHiOrig)(me, NSSelectorFromString(@"_addHighlightForView:"), v);
-        if ([v isKindOfClass:NSView.class]) { objc_setAssociatedObject(v, &kForcedLit, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); mb_ink(v, YES); }
+        if (r && [v isKindOfClass:NSView.class]) { objc_setAssociatedObject(v, &kForcedLit, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); mb_ink(v, YES); }
         return r;
     }, &addHiOrig);
     BOOL rmHi = mb_hook(NSClassFromString(@"NSCocoaMenuImpl"), NSSelectorFromString(@"_removeHighlightForView:"), "v24@0:8@16", ^(id me, NSView *v) {
         ((void (*)(id, SEL, id))rmHiOrig)(me, NSSelectorFromString(@"_removeHighlightForView:"), v);
         if ([v isKindOfClass:NSView.class]) { objc_setAssociatedObject(v, &kForcedLit, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); mb_ink(v, [objc_getAssociatedObject(v, &kKeptLit) boolValue] || mb_row_lit(v)); }
     }, &rmHiOrig);
+    static IMP setHiOrig[2]; Class impls[2] = { NSClassFromString(@"NSCocoaMenuImpl"), NSClassFromString(@"NSContextMenuImpl") };
+    BOOL setHi = YES;
+    for (int k = 0; k < 2; k++) {
+        IMP *slot = &setHiOrig[k];
+        setHi &= mb_hook(impls[k], NSSelectorFromString(@"_setHighlighted:menuItemView:"), "v28@0:8B16@20", ^(id me, BOOL on, NSView *v) {
+            ((void (*)(id, SEL, BOOL, id))*slot)(me, NSSelectorFromString(@"_setHighlighted:menuItemView:"), on, v);
+            if (![v isKindOfClass:NSView.class]) return;
+            objc_setAssociatedObject(v, &kForcedLit, on ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            mb_ink(v, on || [objc_getAssociatedObject(v, &kKeptLit) boolValue]);
+        }, slot);
+    }
     static IMP presentOrig;
     BOOL kept = mb_hook(NSClassFromString(@"NSCocoaMenuImpl"), NSSelectorFromString(@"setViewPresentingSubmenu:"), "v24@0:8@16", ^(id me, NSView *v) {
         NSView *old = [me respondsToSelector:@selector(viewPresentingSubmenu)] ? ((id (*)(id, SEL))objc_msgSend)(me, @selector(viewPresentingSubmenu)) : nil;
@@ -384,7 +398,7 @@ static BOOL mb_menus_install(void) {
         if (key) key = lit ? NSColor.whiteColor : it.enabled ? NSColor.blackColor : slDisabled;
         ((void (*)(id, SEL, id, id, BOOL))keyOrig)(me, NSSelectorFromString(@"updateBadgeColor:keyEquivalentColor:highlightingState:"), badge, key, lit);
     }, &keyOrig);
-    return rows && pad && font && inset && target && bg && corners && rowsDrawn && arrowHidden && relit && selWide && keys && kept && lightRows && addHi && rmHi;
+    return rows && pad && font && inset && target && bg && corners && rowsDrawn && arrowHidden && relit && selWide && keys && kept && lightRows && addHi && rmHi && setHi;
 }
 
 #pragma mark - Help menu: SL's search band, category column and rows on Sequoia's search (Shortcut.framework)
@@ -570,6 +584,292 @@ static BOOL mb_help_install(void) {
     return ok;
 }
 
+static NSStatusItem *mb_cc_item(NSInteger priority, NSString *name) {
+    NSStatusItem *it = ((id (*)(id, SEL, id, CGFloat, NSInteger, NSInteger))objc_msgSend)(NSStatusItem.class, NSSelectorFromString(@"_itemInStatusBar:withLength:withPriority:systemInsertOrder:"),
+                                                                                          NSStatusBar.systemStatusBar, NSVariableStatusItemLength, priority, -1);
+    if ([it isKindOfClass:NSStatusItem.class]) it.autosaveName = name;
+    return [it isKindOfClass:NSStatusItem.class] ? it : nil;
+}
+@class TPSMenuExtras;
+static const CGFloat kCkPad = 2, kCkGap = 14, kCkTM = 19, kCkEject = 11, kCkWifi = 22, kCkBatt = 22, kCkGlass = 17, kCkTail = 11;
+typedef NS_ENUM(int, TPSExtra) { TPSExtraNone = -1, TPSExtraTM, TPSExtraEject, TPSExtraWifi, TPSExtraBattery, TPSExtraClock, TPSExtraGlass };
+@interface TPSClockView : NSView
+@property (weak) TPSMenuExtras *owner;
+@property TPSExtra lit;
+@property BOOL glassLit;
+@property NSString *text;
+@property int wifiLevel;
+@property BOOL battPresent, battCharging, battOnAC, battCharged;
+@property double battPercent;
+@property (readonly) CGFloat textWidth;
+- (NSRect)glassRect;
+@end
+@interface TPSMenuExtras : NSObject <NSMenuDelegate>
+@property NSStatusItem *bar;
+@property NSMutableArray<NSStatusItem *> *hidden;
+@property NSMenu *tmMenu, *ejectMenu, *wifiMenu, *batteryMenu, *clockMenu;
+@property TPSClockView *face;
++ (NSImage *)timeMachineGlyph;
+- (void)toggleSpotlight:(id)sender;
+- (void)postAnchor;
+@end
+@implementation TPSClockView
+- (NSDictionary *)attrs { return @{NSFontAttributeName: [NSFont fontWithName:@"LucidaGrande" size:14] ?: [NSFont menuBarFontOfSize:14], NSForegroundColorAttributeName: NSColor.blackColor}; }
+- (CGFloat)textWidth { return ceil([self.text ?: @"" sizeWithAttributes:self.attrs].width); }
+- (CGFloat)xTM { return kCkPad; }
+- (CGFloat)xEject { return self.xTM + kCkTM + kCkGap; }
+- (CGFloat)xWifi { return self.xEject + kCkEject + kCkGap; }
+- (CGFloat)xBatt { return self.xWifi + kCkWifi + kCkGap; }
+- (CGFloat)xText { return self.xBatt + kCkBatt + kCkGap; }
+- (CGFloat)xGlass { return self.xText + self.textWidth + kCkGap; }
+- (CGFloat)length { return self.xGlass + kCkGlass + kCkTail; }
+- (NSRect)tabFor:(TPSExtra)e {
+    CGFloat H = NSHeight(self.bounds);
+    switch (e) {
+        case TPSExtraTM:      return NSMakeRect(self.xTM + kCkTM / 2 - 14, 0, 28, H);
+        case TPSExtraEject:   return NSMakeRect(self.xEject + kCkEject / 2 - 14, 0, 28, H);
+        case TPSExtraWifi:    return NSMakeRect(self.xWifi + kCkWifi / 2 - 14, 0, 28, H);
+        case TPSExtraBattery: return NSMakeRect(self.xBatt + kCkBatt / 2 - 14, 0, 28, H);
+        case TPSExtraClock:   return NSMakeRect(self.xText - 5, 0, self.textWidth + 10, H);
+        case TPSExtraGlass:   return NSMakeRect(self.xGlass + kCkGlass / 2 - 14, 0, 28, H);
+        default: return NSZeroRect;
+    }
+}
+- (NSRect)glassRect { return [self tabFor:TPSExtraGlass]; }
+- (TPSExtra)extraAt:(CGFloat)x {
+    if (x < (self.xTM + kCkTM + self.xEject) / 2) return TPSExtraTM;
+    if (x < (self.xEject + kCkEject + self.xWifi) / 2) return TPSExtraEject;
+    if (x < (self.xWifi + kCkWifi + self.xBatt) / 2) return TPSExtraWifi;
+    if (x < (self.xBatt + kCkBatt + self.xText) / 2) return TPSExtraBattery;
+    if (x < (self.xText + self.textWidth + self.xGlass) / 2) return TPSExtraClock;
+    return TPSExtraGlass;
+}
+- (void)tab:(NSRect)r {
+    for (int i = 0; i < (int)NSHeight(r); i++) {
+        const uint8_t *c = kSLMenuSel[MIN(17, (int)round(i * 17.0 / MAX(1, NSHeight(r) - 1)))];
+        [[NSColor colorWithSRGBRed:c[0] / 255.0 green:c[1] / 255.0 blue:c[2] / 255.0 alpha:1] setFill];
+        NSRectFill(NSMakeRect(NSMinX(r), NSMaxY(r) - 1 - i, NSWidth(r), 1));
+    }
+}
+- (NSImage *)white:(NSImage *)g { NSImage *w = [g copy]; w.template = NO; [w lockFocus]; [NSColor.whiteColor set]; NSRectFillUsingOperation(NSMakeRect(0, 0, w.size.width, w.size.height), NSCompositingOperationSourceAtop); [w unlockFocus]; return w; }
+- (void)glyph:(NSImage *)g at:(NSRect)r lit:(BOOL)lit { if (g) [(lit ? [self white:g] : g) drawInRect:r fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1]; }
+- (void)battery:(NSRect)r lit:(BOOL)lit {
+    if (self.battCharging || (self.battOnAC && self.battCharged)) { [self glyph:mb_art(self.battCharging ? @"menubar-battery-charging" : @"menubar-battery-charged") at:r lit:lit]; return; }
+    CGFloat x = NSMinX(r), y = NSMinY(r);
+    [self glyph:mb_art(@"menubar-battery-head") at:NSMakeRect(x, y, 5, 12) lit:lit];
+    [self glyph:mb_art(@"menubar-battery-stretch") at:NSMakeRect(x + 5, y, 13, 12) lit:lit];
+    [self glyph:mb_art(@"menubar-battery-end") at:NSMakeRect(x + 18, y, 4, 12) lit:lit];
+    int w = (int)MAX(1, round(15 * MIN(1, MAX(0, self.battPercent / 100))));
+    NSString *cap = self.battPercent <= 20 ? @"menubar-battery-capr-" : @"menubar-battery-capb-";
+    [self glyph:mb_art([cap stringByAppendingString:@"l"]) at:NSMakeRect(x + 2, y + 3, 1, 6) lit:lit];
+    if (w > 2) [self glyph:mb_art([cap stringByAppendingString:@"m"]) at:NSMakeRect(x + 3, y + 3, w - 2, 6) lit:lit];
+    if (w > 1) [self glyph:mb_art([cap stringByAppendingString:@"r"]) at:NSMakeRect(x + 1 + w, y + 3, 1, 6) lit:lit];
+}
+- (void)drawRect:(NSRect)dirty {
+    CGFloat H = NSHeight(self.bounds);
+    if (self.lit != TPSExtraNone) [self tab:[self tabFor:self.lit]];
+    if (self.glassLit) [self tab:[self tabFor:TPSExtraGlass]];
+    [self glyph:[TPSMenuExtras timeMachineGlyph] at:NSMakeRect(self.xTM, round((H - kCkTM) / 2), kCkTM, kCkTM) lit:self.lit == TPSExtraTM];
+    [self glyph:mb_art(@"menubar-eject") at:NSMakeRect(self.xEject, round((H - 12) / 2), kCkEject, 12) lit:self.lit == TPSExtraEject];
+    NSString *fan = self.wifiLevel < 0 ? @"menubar-airport-off" : [NSString stringWithFormat:@"menubar-airport%d", MIN(4, self.wifiLevel)];
+    [self glyph:mb_art(fan) at:NSMakeRect(self.xWifi, round((H - 16) / 2), kCkWifi, 16) lit:self.lit == TPSExtraWifi];
+    if (self.battPresent) [self battery:NSMakeRect(self.xBatt, round((H - 12) / 2), kCkBatt, 12) lit:self.lit == TPSExtraBattery];
+    NSMutableDictionary *a = [self.attrs mutableCopy]; if (self.lit == TPSExtraClock) a[NSForegroundColorAttributeName] = NSColor.whiteColor;
+    NSSize sz = [self.text ?: @"" sizeWithAttributes:a];
+    [self.text ?: @"" drawAtPoint:NSMakePoint(self.xText, round((H - sz.height) / 2)) withAttributes:a];
+    [self glyph:mb_art(@"menubar-spotlight") at:NSMakeRect(self.xGlass - 2.5, round((H - 22) / 2), 22, 22) lit:self.glassLit];
+}
+- (void)mouseDown:(NSEvent *)e {
+    TPSExtra x = [self extraAt:[self convertPoint:e.locationInWindow fromView:nil].x];
+    if (x == TPSExtraGlass) { [self.owner toggleSpotlight:self]; return; }
+    NSMenu *m = x == TPSExtraTM ? self.owner.tmMenu : x == TPSExtraEject ? self.owner.ejectMenu : x == TPSExtraWifi ? self.owner.wifiMenu : x == TPSExtraBattery ? self.owner.batteryMenu : self.owner.clockMenu;
+    self.lit = x; self.needsDisplay = YES; [self displayIfNeeded];
+    [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX([self tabFor:x]), -(kSLMenuPad + 1)) inView:self];
+    self.lit = TPSExtraNone; self.needsDisplay = YES;
+}
+- (void)setText:(NSString *)t { if ([t isEqualToString:_text]) return; _text = [t copy]; [self.owner.bar setLength:self.length]; self.needsDisplay = YES; [self.owner postAnchor]; }
+- (void)setGlassLit:(BOOL)on { _glassLit = on; self.needsDisplay = YES; }
+@end
+@implementation TPSMenuExtras
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    [menu removeAllItems];
+    if ([menu.title isEqualToString:@"Clock"]) [self clockMenuNeedsUpdate:menu];
+    else if ([menu.title isEqualToString:@"TimeMachine"]) [self tmMenuNeedsUpdate:menu];
+    else if ([menu.title isEqualToString:@"AirPort"]) [self wifiMenuNeedsUpdate:menu];
+    else if ([menu.title isEqualToString:@"Battery"]) [self batteryMenuNeedsUpdate:menu];
+    else [self ejectMenuNeedsUpdate:menu];
+}
+- (void)ejectMenuNeedsUpdate:(NSMenu *)menu {
+    NSArray *keys = @[NSURLVolumeIsEjectableKey, NSURLVolumeIsRemovableKey, NSURLVolumeLocalizedNameKey];
+    for (NSURL *u in [NSFileManager.defaultManager mountedVolumeURLsIncludingResourceValuesForKeys:keys options:NSVolumeEnumerationSkipHiddenVolumes]) {
+        NSDictionary *v = [u resourceValuesForKeys:keys error:NULL];
+        if (![v[NSURLVolumeIsEjectableKey] boolValue] && ![v[NSURLVolumeIsRemovableKey] boolValue]) continue;
+        NSMenuItem *mi = [menu addItemWithTitle:[NSString stringWithFormat:@"Eject “%@”", v[NSURLVolumeLocalizedNameKey] ?: u.lastPathComponent] action:@selector(ejectVolume:) keyEquivalent:@""];
+        mi.target = self; mi.representedObject = u;
+    }
+    if (!menu.numberOfItems) [menu addItemWithTitle:@"No Drives" action:NULL keyEquivalent:@""].enabled = NO;
+}
+- (void)ejectVolume:(NSMenuItem *)mi { NSError *e; if (![NSWorkspace.sharedWorkspace unmountAndEjectDeviceAtURL:mi.representedObject error:&e]) mb_log([NSString stringWithFormat:@"eject %@: %@", mi.representedObject, e]); }
+- (NSDictionary *)anchor {
+    NSRect r = [self.face.window convertRectToScreen:[self.face convertRect:self.face.glassRect toView:nil]];
+    return @{@"x": @(NSMinX(r)), @"y": @(NSMinY(r)), @"w": @(NSWidth(r)), @"h": @(NSHeight(r))};
+}
+- (void)postAnchor { if (self.face.window) [NSDistributedNotificationCenter.defaultCenter postNotificationName:@"com.tenpointsix.spotlight.anchor" object:nil userInfo:self.anchor deliverImmediately:YES]; }
+- (void)toggleSpotlight:(id)sender { [NSDistributedNotificationCenter.defaultCenter postNotificationName:@"com.tenpointsix.spotlight.toggle" object:nil userInfo:self.anchor deliverImmediately:YES]; }
+- (void)spotlightState:(NSNotification *)n { self.face.glassLit = [n.userInfo[@"shown"] boolValue]; }
+- (void)tick {
+    static NSDateFormatter *f; if (!f) { f = [NSDateFormatter new]; f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"]; f.dateFormat = @"EEE h:mm a"; }
+    self.face.text = [f stringFromDate:NSDate.date];
+    NSTimeInterval now = NSDate.date.timeIntervalSinceReferenceDate, next = floor(now / 60) * 60 + 60.2;
+    [self performSelector:@selector(tick) withObject:nil afterDelay:next - now];
+}
+- (NSDictionary *)power {
+    CFTypeRef info = IOPSCopyPowerSourcesInfo(); NSArray *list = CFBridgingRelease(IOPSCopyPowerSourcesList(info)); NSDictionary *found = nil;
+    for (id ps in list) { NSDictionary *d = (__bridge NSDictionary *)IOPSGetPowerSourceDescription(info, (__bridge CFTypeRef)ps); if ([d[@kIOPSTypeKey] isEqual:@kIOPSInternalBatteryType]) { found = [d copy]; break; } }
+    if (info) CFRelease(info);
+    return found;
+}
+- (void)poll {
+    CWInterface *i = CWWiFiClient.sharedWiFiClient.interface;
+    int level = -1;
+    if (i.powerOn) { NSInteger rssi = i.rssiValue; level = !i.wlanChannel ? 0 : rssi == 0 ? 4 : rssi >= -55 ? 4 : rssi >= -65 ? 3 : rssi >= -75 ? 2 : 1; }
+    NSDictionary *b = self.power;
+    double pct = b ? [b[@kIOPSCurrentCapacityKey] doubleValue] * 100 / MAX(1, [b[@kIOPSMaxCapacityKey] doubleValue]) : 0;
+    BOOL changed = level != self.face.wifiLevel || (b != nil) != self.face.battPresent || fabs(pct - self.face.battPercent) >= 1 ||
+                   [b[@kIOPSIsChargingKey] boolValue] != self.face.battCharging || [b[@kIOPSPowerSourceStateKey] isEqual:@kIOPSACPowerValue] != self.face.battOnAC || [b[@kIOPSIsChargedKey] boolValue] != self.face.battCharged;
+    self.face.wifiLevel = level; self.face.battPresent = b != nil; self.face.battPercent = pct; self.face.battCharging = [b[@kIOPSIsChargingKey] boolValue];
+    self.face.battOnAC = [b[@kIOPSPowerSourceStateKey] isEqual:@kIOPSACPowerValue]; self.face.battCharged = [b[@kIOPSIsChargedKey] boolValue];
+    if (changed) self.face.needsDisplay = YES;
+    [self performSelector:@selector(poll) withObject:nil afterDelay:10];
+}
+- (void)wifiMenuNeedsUpdate:(NSMenu *)menu {
+    CWInterface *i = CWWiFiClient.sharedWiFiClient.interface; BOOL on = i.powerOn;
+    [menu addItemWithTitle:on ? @"AirPort: On" : @"AirPort: Off" action:NULL keyEquivalent:@""].enabled = NO;
+    [menu addItemWithTitle:on ? @"Turn AirPort Off" : @"Turn AirPort On" action:@selector(toggleWifi:) keyEquivalent:@""].target = self;
+    [menu addItem:NSMenuItem.separatorItem];
+    if (on) {
+        NSMutableDictionary<NSString *, CWNetwork *> *nets = [NSMutableDictionary dictionary];
+        for (CWNetwork *n in i.cachedScanResults) if (n.ssid.length && (!nets[n.ssid] || n.rssiValue > nets[n.ssid].rssiValue)) nets[n.ssid] = n;
+        for (NSString *name in [nets.allKeys sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)]) {
+            NSMenuItem *mi = [menu addItemWithTitle:name action:@selector(joinNetwork:) keyEquivalent:@""]; mi.target = self; mi.representedObject = nets[name];
+            mi.state = [name isEqualToString:i.ssid]; mi.image = mb_art([NSString stringWithFormat:@"menubar-airport%d", MIN(4, MAX(1, (int)((nets[name].rssiValue + 95) / 10)))]);
+        }
+        if (!nets.count) [menu addItemWithTitle:i.ssid ? i.ssid : @"No network selected" action:NULL keyEquivalent:@""].enabled = NO;
+        [menu addItem:NSMenuItem.separatorItem];
+    }
+    [menu addItemWithTitle:@"Join Other Network…" action:@selector(openNetwork:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"Open Network Preferences…" action:@selector(openNetwork:) keyEquivalent:@""].target = self;
+}
+- (void)toggleWifi:(id)sender { CWInterface *i = CWWiFiClient.sharedWiFiClient.interface; NSError *e; if (![i setPower:!i.powerOn error:&e]) mb_log([NSString stringWithFormat:@"airport power: %@", e]); [self poll]; }
+- (void)joinNetwork:(NSMenuItem *)mi { NSError *e; if (![CWWiFiClient.sharedWiFiClient.interface associateToNetwork:mi.representedObject password:nil error:&e]) [self openNetwork:nil]; }
+- (void)openNetwork:(id)sender { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.wifi-settings-extension"]]; }
+- (void)batteryMenuNeedsUpdate:(NSMenu *)menu {
+    NSDictionary *b = self.power; NSString *line = nil;
+    NSInteger toEmpty = [b[@kIOPSTimeToEmptyKey] integerValue], toFull = [b[@kIOPSTimeToFullChargeKey] integerValue];
+    if (!b) line = @"No Battery Available";
+    else if ([b[@kIOPSIsChargedKey] boolValue]) line = @"Battery Is Charged";
+    else if ([b[@kIOPSIsChargingKey] boolValue]) line = toFull > 0 ? [NSString stringWithFormat:@"(%ld:%02ld) Until Full", (long)toFull / 60, (long)toFull % 60] : @"Calculating Time Until Full…";
+    else line = toEmpty > 0 ? [NSString stringWithFormat:@"(%ld:%02ld) Remaining", (long)toEmpty / 60, (long)toEmpty % 60] : [NSString stringWithFormat:@"%.0f%% Remaining", self.face.battPercent];
+    [menu addItemWithTitle:line action:NULL keyEquivalent:@""].enabled = NO;
+    [menu addItemWithTitle:[@"Power Source: " stringByAppendingString:[b[@kIOPSPowerSourceStateKey] isEqual:@kIOPSACPowerValue] ? @"Power Adapter" : @"Battery"] action:NULL keyEquivalent:@""].enabled = NO;
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItemWithTitle:@"Open Energy Saver Preferences…" action:@selector(openEnergy:) keyEquivalent:@""].target = self;
+}
+- (void)openEnergy:(id)sender { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.Battery-Settings.extension"]]; }
++ (NSImage *)timeMachineGlyph {
+    static NSImage *g; if (g) return g;
+    NSImage *ring = mb_art(@"menubar-timemachine-ring");
+    g = [NSImage imageWithSize:NSMakeSize(19, 19) flipped:NO drawingHandler:^BOOL(NSRect r) {
+        [ring drawInRect:r fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1];
+        NSBezierPath *h = [NSBezierPath bezierPath]; h.lineWidth = 1.5; h.lineCapStyle = NSLineCapStyleRound;
+        [h moveToPoint:NSMakePoint(9.5, 9.5)]; [h lineToPoint:NSMakePoint(9.5, 14)];
+        [h moveToPoint:NSMakePoint(9.5, 9.5)]; [h lineToPoint:NSMakePoint(13, 9.5)];
+        [NSColor.blackColor set]; [h stroke];
+        return YES;
+    }];
+    g.template = YES;
+    return g;
+}
+- (NSString *)tm:(NSArray<NSString *> *)args {
+    NSTask *t = [NSTask new]; t.executableURL = [NSURL fileURLWithPath:@"/usr/bin/tmutil"]; t.arguments = args;
+    NSPipe *o = [NSPipe pipe]; t.standardOutput = o; t.standardError = o;
+    NSError *e; if (![t launchAndReturnError:&e]) { mb_log([NSString stringWithFormat:@"tmutil %@: %@", args, e]); return nil; }
+    NSData *d = [o.fileHandleForReading readDataToEndOfFile]; [t waitUntilExit];
+    return t.terminationStatus == 0 ? [[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : nil;
+}
+- (void)tmMenuNeedsUpdate:(NSMenu *)menu {
+    NSString *latest = [[self tm:@[@"latestbackup"]] lastPathComponent], *status = @"Latest Backup: None";
+    NSDateFormatter *in = [NSDateFormatter new]; in.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"]; in.dateFormat = @"yyyy-MM-dd-HHmmss";
+    NSDate *when = latest ? [in dateFromString:[latest stringByReplacingOccurrencesOfString:@".backup" withString:@""]] : nil;
+    if (when) { NSDateFormatter *out = [NSDateFormatter new]; out.dateStyle = NSDateFormatterMediumStyle; out.timeStyle = NSDateFormatterShortStyle; out.doesRelativeDateFormatting = YES; status = [@"Latest Backup: " stringByAppendingString:[out stringFromDate:when]]; }
+    [menu addItemWithTitle:status action:NULL keyEquivalent:@""].enabled = NO;
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItemWithTitle:@"Back Up Now" action:@selector(backUpNow:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"Enter Time Machine" action:@selector(enterTimeMachine:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"Open Time Machine Preferences…" action:@selector(openTimeMachine:) keyEquivalent:@""].target = self;
+}
+- (void)backUpNow:(id)sender { [self tm:@[@"startbackup"]]; }
+- (void)enterTimeMachine:(id)sender { [NSWorkspace.sharedWorkspace openApplicationAtURL:[NSURL fileURLWithPath:@"/System/Applications/Time Machine.app"] configuration:NSWorkspaceOpenConfiguration.configuration completionHandler:nil]; }
+- (void)openTimeMachine:(id)sender { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.Time-Machine-Settings.extension"]]; }
+- (void)clockMenuNeedsUpdate:(NSMenu *)menu {
+    NSDateFormatter *f = [NSDateFormatter new]; f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"]; f.dateFormat = @"EEEE, MMMM d, yyyy";
+    [menu addItemWithTitle:[f stringFromDate:NSDate.date] action:NULL keyEquivalent:@""].enabled = NO;
+    [menu addItem:NSMenuItem.separatorItem];
+    BOOL analog = [[NSUserDefaults.standardUserDefaults persistentDomainForName:@"com.apple.menuextra.clock"][@"IsAnalog"] boolValue];
+    NSMenuItem *a = [menu addItemWithTitle:@"View as Analog" action:@selector(viewAsAnalog:) keyEquivalent:@""]; a.target = self; a.state = analog;
+    NSMenuItem *d = [menu addItemWithTitle:@"View as Digital" action:@selector(viewAsDigital:) keyEquivalent:@""]; d.target = self; d.state = !analog;
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItemWithTitle:@"Date & Time Preferences…" action:@selector(openDateTime:) keyEquivalent:@""].target = self;
+}
+- (void)setAnalog:(BOOL)on { CFPreferencesSetAppValue(CFSTR("IsAnalog"), on ? kCFBooleanTrue : kCFBooleanFalse, CFSTR("com.apple.menuextra.clock")); CFPreferencesAppSynchronize(CFSTR("com.apple.menuextra.clock")); }
+- (void)viewAsAnalog:(id)sender { [self setAnalog:YES]; }
+- (void)viewAsDigital:(id)sender { [self setAnalog:NO]; }
+- (void)openDateTime:(id)sender { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.Date-Time-Settings.extension"]]; }
+@end
+static char kCcHidden;
+static BOOL mb_cc_install(void) {
+    static IMP tmplOrig, fmtOrig;
+    void (^slAmPm)(NSDateFormatter *f) = ^(NSDateFormatter *f) {
+        if ([f.dateFormat rangeOfString:@"a"].location == NSNotFound) return;
+        if (![f.AMSymbol isEqualToString:@"AM"]) f.AMSymbol = @"AM";
+        if (![f.PMSymbol isEqualToString:@"PM"]) f.PMSymbol = @"PM";
+        NSString *spaced = [f.dateFormat stringByReplacingOccurrencesOfString:@" " withString:@" "];
+        if (![spaced isEqualToString:f.dateFormat]) ((void (*)(id, SEL, id))fmtOrig)(f, @selector(setDateFormat:), spaced);
+    };
+    BOOL t = mb_hook(NSDateFormatter.class, @selector(setLocalizedDateFormatFromTemplate:), "v24@0:8@16", ^(NSDateFormatter *me, NSString *tpl) {
+        ((void (*)(id, SEL, id))tmplOrig)(me, @selector(setLocalizedDateFormatFromTemplate:), tpl); slAmPm(me); }, &tmplOrig);
+    BOOL d = mb_hook(NSDateFormatter.class, @selector(setDateFormat:), "v24@0:8@16", ^(NSDateFormatter *me, NSString *fmt) {
+        ((void (*)(id, SEL, id))fmtOrig)(me, @selector(setDateFormat:), fmt); slAmPm(me); }, &fmtOrig);
+    static IMP visOrig, lenOrig;
+    BOOL hv = mb_hook(NSStatusItem.class, @selector(setVisible:), "v20@0:8B16", ^(NSStatusItem *me, BOOL on) {
+        ((void (*)(id, SEL, BOOL))visOrig)(me, @selector(setVisible:), objc_getAssociatedObject(me, &kCcHidden) ? NO : on); }, &visOrig);
+    BOOL hl = mb_hook(NSStatusItem.class, @selector(setLength:), "v24@0:8d16", ^(NSStatusItem *me, CGFloat len) {
+        ((void (*)(id, SEL, CGFloat))lenOrig)(me, @selector(setLength:), objc_getAssociatedObject(me, &kCcHidden) ? 0 : len); }, &lenOrig);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        static TPSMenuExtras *x; x = [TPSMenuExtras new];
+        SEL items = NSSelectorFromString(@"_statusItems"); x.hidden = [NSMutableArray array];
+        for (NSStatusItem *it in [NSStatusBar.systemStatusBar respondsToSelector:items] ? ((id (*)(id, SEL))objc_msgSend)(NSStatusBar.systemStatusBar, items) : @[])
+            if ([it.className hasSuffix:@"ClockStatusItem"] || [it.autosaveName isEqualToString:@"WiFi"] || [it.autosaveName isEqualToString:@"Battery"]) {
+                [x.hidden addObject:it]; objc_setAssociatedObject(it, &kCcHidden, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); it.length = 0; it.visible = NO; }
+        x.bar = mb_cc_item(INT_MAX - 5, @"tps-extras");
+        x.face = [[TPSClockView alloc] initWithFrame:NSMakeRect(0, 0, 260, 24)]; x.face.owner = x; x.face.lit = TPSExtraNone;
+        x.bar.view = x.face;
+        x.clockMenu = [[NSMenu alloc] initWithTitle:@"Clock"]; x.clockMenu.delegate = x;
+        x.tmMenu = [[NSMenu alloc] initWithTitle:@"TimeMachine"]; x.tmMenu.delegate = x;
+        x.ejectMenu = [[NSMenu alloc] initWithTitle:@"Eject"]; x.ejectMenu.delegate = x;
+        x.wifiMenu = [[NSMenu alloc] initWithTitle:@"AirPort"]; x.wifiMenu.delegate = x;
+        x.batteryMenu = [[NSMenu alloc] initWithTitle:@"Battery"]; x.batteryMenu.delegate = x;
+        [x poll]; [x tick];
+        [NSDistributedNotificationCenter.defaultCenter addObserver:x selector:@selector(spotlightState:) name:@"com.tenpointsix.spotlight.state" object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:x selector:@selector(postAnchor) name:NSApplicationDidChangeScreenParametersNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:x selector:@selector(tick) name:NSSystemClockDidChangeNotification object:nil];
+        [NSWorkspace.sharedWorkspace.notificationCenter addObserver:x selector:@selector(tick) name:NSWorkspaceDidWakeNotification object:nil];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [x postAnchor];
+            mb_log([NSString stringWithFormat:@"cc placed ours %@ (cc items hidden %lu) wifi %d battery %.0f%%", NSStringFromRect(x.face.window.frame), (unsigned long)x.hidden.count, x.face.wifiLevel, x.face.battPercent]); });
+    });
+    return t && d && hv && hl;
+}
+
 __attribute__((constructor)) static void tpsmenubar_load(void) {
     if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 15) return;
     Dl_info self_info = {0}; dladdr((void *)tpsmenubar_load, &self_info);
@@ -577,6 +877,7 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
     if ((deployed && access("/tmp/tenpointsix.off", F_OK) == 0) || ![NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) return;
     BOOL font = DobbyHook(DobbySymbolResolver(NULL, "CTFontCreateWithFontDescriptor"), (void *)mb_ct, (void **)&ctOrig) == 0;
     dispatch_async(dispatch_get_main_queue(), ^{
+        if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.controlcenter"]) mb_log([NSString stringWithFormat:@"cc install %d", mb_cc_install()]);
         static IMP rootOrig;
         BOOL root = mb_hook(NSClassFromString(@"NSMenuBarRepresentation"), NSSelectorFromString(@"_rootBackingView"), "@16@0:8", ^id(id me) {
             id r = ((id (*)(id, SEL))rootOrig)(me, NSSelectorFromString(@"_rootBackingView"));
