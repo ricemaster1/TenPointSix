@@ -16,7 +16,10 @@ static const CGFloat kSpW = 339, kSpBand = 31, kSpLabelRight = 119, kSpFieldX = 
                      kSpIconX = 130, kSpTextX = 150, kSpBottom = 4, kSpCorner = 5, kSpPerGroup = 5, kSpColumn = 123;
 static const CGFloat kSpTextIn = 13;
 static NSRect sp_capsule(void) { return NSMakeRect(kSpFieldX, 5, kSpW - kSpFieldX - kSpFieldGap, 22); }
-static const CFIndex kSpMost = 200;                                                      // of the store's best, per pass
+static const CFIndex kSpMost = 200;
+static NSRect sp_cc_anchor;                                                               // where Control Center's magnifier is, as it tells us
+static NSRunningApplication *sp_prevApp;
+static NSRect sp_anchor(void);                                                      // of the store's best, per pass
 static const uint8_t kSpBandRows[31][3] = {{100,131,248},{100,131,248},{99,130,248},{98,129,248},{96,128,248},{94,127,248},{92,125,248},{90,124,248},{88,122,247},{86,121,247},
     {84,119,247},{81,117,247},{79,115,247},{76,113,247},{73,111,247},{71,109,247},{68,108,246},{65,106,246},{63,104,246},{59,102,246},{57,100,246},{54,98,246},
     {52,96,246},{49,94,246},{46,92,245},{44,91,245},{41,89,245},{40,88,245},{37,87,245},{36,86,245},{15,70,235}};
@@ -198,6 +201,8 @@ static NSString *sp_category(NSString *type) {                                  
     [_panel setFrame:NSMakeRect(NSMaxX(a) - kSpW, NSMinY(a) - h, kSpW, h) display:NO];
     [self layoutForRows];
     if (_debug) { [_panel orderFront:nil]; return; }
+    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;        // whom the keyboard goes back to (a click on CC's magnifier never made CC front)
+    if (front && front.processIdentifier != getpid() && ![front.bundleIdentifier isEqualToString:@"com.apple.controlcenter"]) sp_prevApp = front;
     [_panel makeKeyAndOrderFront:nil];
     SEL steal = NSSelectorFromString(@"_stealKeyFocusWithOptions:");                     // Spotlight's own way to key focus without activating
     if ([NSApp respondsToSelector:steal]) ((int (*)(id, SEL, unsigned))objc_msgSend)(NSApp, steal, 0);
@@ -213,13 +218,13 @@ static NSString *sp_category(NSString *type) {                                  
     [self statusItem:NO];
     SEL back = NSSelectorFromString(@"_releaseKeyFocus");                                 // Spotlight.app's own way to hand the keyboard back to the app that had it
     if ([NSApp respondsToSelector:back]) ((void (*)(id, SEL))objc_msgSend)(NSApp, back);
+    if (sp_prevApp && !sp_prevApp.terminated) {                                          // and make sure it is that app, not the process the magnifier's click went to
+        if ([NSApp respondsToSelector:@selector(yieldActivationToApplication:)]) [NSApp yieldActivationToApplication:sp_prevApp];
+        [sp_prevApp activateWithOptions:0];
+    }
 }
-- (void)statusItem:(BOOL)lit {                                                           // the magnifier lit while the menu is down
-    @try {
-        id del = NSApp.delegate, mi = [del respondsToSelector:@selector(menuItem)] ? ((id (*)(id, SEL))objc_msgSend)(del, @selector(menuItem)) : nil;
-        NSStatusItem *si = [mi respondsToSelector:@selector(statusItem)] ? ((id (*)(id, SEL))objc_msgSend)(mi, @selector(statusItem)) : nil;
-        if ([si isKindOfClass:NSStatusItem.class]) si.button.highlighted = lit;
-    } @catch (__unused NSException *e) {}
+- (void)statusItem:(BOOL)lit {                                                           // CC's magnifier lit while the menu is down
+    [NSDistributedNotificationCenter.defaultCenter postNotificationName:@"com.tenpointsix.spotlight.state" object:nil userInfo:@{@"shown": @(lit)} deliverImmediately:YES];
 }
 - (void)windowDidResignKey:(NSNotification *)n { if (!_debug) [self hide]; }
 
@@ -343,7 +348,8 @@ static BOOL sp_hidden(NSString *path) {                                         
 
 #pragma mark - Spotlight.app: its menu is ours
 
-static NSRect sp_anchor(void) {                                                          // the magnifier's slot in the menu bar, else the bar's right end
+static NSRect sp_anchor(void) {                                                          // CC's magnifier, else Spotlight's own, else the bar's right end
+    if (NSWidth(sp_cc_anchor) > 0) return sp_cc_anchor;
     @try {
         id del = NSApp.delegate, mi = [del respondsToSelector:@selector(menuItem)] ? ((id (*)(id, SEL))objc_msgSend)(del, @selector(menuItem)) : nil;
         NSStatusItem *si = [mi respondsToSelector:@selector(statusItem)] ? ((id (*)(id, SEL))objc_msgSend)(mi, @selector(statusItem)) : nil;
@@ -368,10 +374,34 @@ static NSRect sp_anchor(void) {                                                 
 - (BOOL)isWindowShowing { return TPSSpotlight.shared.visible; }
 @end
 
+#pragma mark - the bar: SL's magnifier is Control Center's (right of the clock); Spotlight's own item stays out of the bar
+
+static NSRect sp_anchor(void);                                                               // where CC's magnifier is, as it tells us
+static char kSpOwn;                                                                      // Spotlight's own magnifier: kept out of the bar for good
+@interface TPS_SpStatusItemClass : NSObject @end
+@implementation TPS_SpStatusItemClass
++ (id)_itemInStatusBar:(id)bar withLength:(CGFloat)len withPriority:(NSInteger)pri systemInsertOrder:(NSInteger)order {
+    NSStatusItem *it = ZKOrig(id, bar, len, pri, order);
+    if ([it isKindOfClass:NSStatusItem.class]) { objc_setAssociatedObject(it, &kSpOwn, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); it.visible = NO; it.length = 0; }
+    return it;
+}
+- (void)setVisible:(BOOL)on { ZKOrig(void, objc_getAssociatedObject(self, &kSpOwn) ? NO : on); }
+- (void)setLength:(CGFloat)len { ZKOrig(void, objc_getAssociatedObject(self, &kSpOwn) ? 0 : len); }
+@end
+@interface TPSSpBridge : NSObject @end
+@implementation TPSSpBridge
+- (NSRect)rect:(NSDictionary *)u { return NSMakeRect([u[@"x"] doubleValue], [u[@"y"] doubleValue], [u[@"w"] doubleValue], [u[@"h"] doubleValue]); }
+- (void)anchor:(NSNotification *)n { sp_cc_anchor = [self rect:n.userInfo]; }
+- (void)toggle:(NSNotification *)n { sp_cc_anchor = [self rect:n.userInfo]; [TPSSpotlight.shared toggleAnchoredTo:sp_anchor()]; }
+@end
+
 void spotlight_install(void) {
     if (!objc_getClass("SPAppDelegate") || !objc_getClass("SPSpotlightMenuItem")) { NSLog(@"tpsspotlight: Spotlight's classes missing, not hooking"); return; }
-    @try { ZKSwizzle(TPS_SpDelegate, SPAppDelegate); ZKSwizzle(TPS_SpMenuItem, SPSpotlightMenuItem); }
+    @try { ZKSwizzle(TPS_SpDelegate, SPAppDelegate); ZKSwizzle(TPS_SpMenuItem, SPSpotlightMenuItem); ZKSwizzle(TPS_SpStatusItemClass, NSStatusItem); }
     @catch (NSException *e) { NSLog(@"tpsspotlight: install threw %@: %@", e.name, e.reason); return; }
+    static TPSSpBridge *bridge; bridge = [TPSSpBridge new];
+    [NSDistributedNotificationCenter.defaultCenter addObserver:bridge selector:@selector(anchor:) name:@"com.tenpointsix.spotlight.anchor" object:nil];
+    [NSDistributedNotificationCenter.defaultCenter addObserver:bridge selector:@selector(toggle:) name:@"com.tenpointsix.spotlight.toggle" object:nil];
     NSLog(@"tpsspotlight: hooked (SL's menu for Spotlight)");
 }
 
