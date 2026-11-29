@@ -610,6 +610,10 @@ static void cv_log(NSString *s) {
 
 static const CGFloat kColRow = 18, kColBand = 17;
 static const CGFloat kFinderWidth = 245, kWidth = 205;
+static const CGFloat kPanelWidth = 186;
+static BOOL cv_service;
+static BOOL sp_fwin(NSView *v);
+#define CV_OFF(v) (cv_service && !sp_fwin(v))
 static NSColor *cv_rgb(unsigned c) { return [NSColor colorWithSRGBRed:(c >> 16) / 255.0 green:((c >> 8) & 255) / 255.0 blue:(c & 255) / 255.0 alpha:1]; }
 
 static NSFont *cv_font(void) {
@@ -618,33 +622,55 @@ static NSFont *cv_font(void) {
     return f;
 }
 
+@interface TPSCVBand : NSView @end
+@implementation TPSCVBand
+- (NSView *)hitTest:(NSPoint)p { return nil; }
+- (void)drawRect:(NSRect)r { [cv_rgb(((NSTableRowView *)self.superview).emphasized ? 0x3875d7 : 0xd4d4d4) setFill]; NSRectFill(self.bounds); }
+@end
+static void cv_band(NSTableRowView *row) {
+    TPSCVBand *b = nil;
+    for (NSView *v in row.subviews) if ([v isKindOfClass:TPSCVBand.class]) b = (TPSCVBand *)v;
+    if (!row.selected) { b.hidden = YES; return; }
+    static int seen;
+    if (seen < (row.emphasized ? 2 : 1)) { seen = row.emphasized ? 2 : 1; cv_log([NSString stringWithFormat:@"savepanel: browser selection emph %d key %d", row.emphasized, row.window.isKeyWindow]); }
+    if (!b) { b = [TPSCVBand new]; [row addSubview:b positioned:NSWindowBelow relativeTo:nil]; }
+    b.frame = NSMakeRect(0, row.isFlipped ? 0 : NSHeight(row.bounds) - kColBand, NSWidth(row.bounds), kColBand);
+    b.hidden = NO;
+    b.needsDisplay = YES;
+}
 static void cv_style_row(NSTableRowView *row) {
-    CGFloat w = row.bounds.size.width;
+    CGFloat w = row.bounds.size.width, in = cv_service ? 4 : 6, rr = cv_service ? 9 : 13, ar = cv_service ? 2 : 4, ay = 5;
     BOOL flip = row.isFlipped;
     for (NSView *v in row.subviews) {
         if ([v isKindOfClass:NSTableCellView.class]) {
-            v.frame = NSMakeRect(6, 0, MAX(0, w - 6 - 13), kColRow);
+            v.frame = NSMakeRect(in, 0, MAX(0, w - in - rr), kColRow);
         } else if ([v isKindOfClass:NSImageView.class]) {
             NSString *art = !row.selected ? @"column-arrow" : row.emphasized ? @"column-arrow-selected" : @"column-arrow-selected-gray";
             NSImageView *iv = (NSImageView *)v;
             iv.image = [TPSCarousel pixelArt:art];
             iv.imageScaling = NSImageScaleNone;
-            iv.frame = NSMakeRect(w - 4 - 7, flip ? 5 : kColRow - 5 - 7, 7, 7);
+            iv.frame = NSMakeRect(w - ar - 7, flip ? ay : kColRow - ay - 7, 7, 7);
         } else if (v.class == NSView.class) {
             v.hidden = YES;
         }
     }
+    if (cv_service) cv_band(row);
 }
 
 @interface TPS_TColumnView : NSBrowser @end
 @implementation TPS_TColumnView
 - (void)setRowHeight:(CGFloat)h {
+    if (CV_OFF(self)) return ZKOrig(void, h);
     @try { ZKOrig(void, kColRow); } @catch (__unused NSException *e) { ZKOrig(void, h); }
 }
 - (void)viewDidMoveToWindow {
     ZKOrig(void);
-    if (!self.window) return;
-    @try { if (self.rowHeight != kColRow) [self setRowHeight:kColRow]; } @catch (__unused NSException *e) {}
+    if (!self.window || CV_OFF(self)) return;
+    @try {
+        if (self.rowHeight != kColRow) [self setRowHeight:kColRow];
+        if (cv_service)
+            for (NSInteger c = 0; c <= self.lastColumn; c++) if ([self widthOfColumn:c] == kFinderWidth) [self setWidth:kPanelWidth ofColumn:c];
+    } @catch (__unused NSException *e) {}
     for (NSView *v in self.subviews)
         if ([v isKindOfClass:NSScrollView.class]) [TPSCarousel adoptLegacyScrollers:(NSScrollView *)v];
 }
@@ -658,30 +684,39 @@ static void lv_apply_all(NSView *root);
 @interface TPS_TColumnViewController : NSObject @end
 @implementation TPS_TColumnViewController
 static double cv_finderRow;
-- (double)rowHeightForVariableIconAndText { cv_finderRow = ZKOrig(double); return kColRow; }
+- (double)rowHeightForVariableIconAndText { cv_finderRow = ZKOrig(double); return CV_OFF([(NSViewController *)self viewIfLoaded]) ? cv_finderRow : kColRow; }
 - (double)browser:(NSBrowser *)b heightOfRow:(long long)row inColumn:(long long)col {
     double h = ZKOrig(double, b, row, col);
-    return h == cv_finderRow || h == kColRow ? kColRow : h;
+    return !CV_OFF(b) && (h == cv_finderRow || h == kColRow) ? kColRow : h;
 }
-- (double)preferredColumnWidth { double w = ZKOrig(double); return w == kFinderWidth ? kWidth : w; }
+- (double)preferredColumnWidth {
+    double w = ZKOrig(double);
+    return w == kFinderWidth && !CV_OFF([(NSViewController *)self viewIfLoaded]) ? (cv_service ? kPanelWidth : kWidth) : w;
+}
 - (double)browser:(NSBrowser *)b shouldSizeColumn:(long long)c forUserResize:(BOOL)user toWidth:(double)w {
     double r = ZKOrig(double, b, c, user, w);
-    return !user && r == kFinderWidth ? kWidth : r;
+    return !user && r == kFinderWidth && !CV_OFF(b) ? (cv_service ? kPanelWidth : kWidth) : r;
 }
 - (void)updateColumnCellView:(id)cell browserTableView:(id)tv masterLayoutGuide:(id)guide node:(const struct TFENode *)node row:(long long)row {
     ZKOrig(void, cell, tv, guide, node, row);
+    if (cv_service) return;
     static int n; if (n++ < 4) lv_log(@"openfolder: column updateCell hook fired");
     lv_mark(cell, node);
     lv_apply(cell);
 }
 @end
 
+static BOOL cv_ours(NSScrollView *s);
 @interface TPS_TBrowserTableView : NSTableView @end
 @implementation TPS_TBrowserTableView
-- (void)setStyle:(NSTableViewStyle)s { ZKOrig(void, NSTableViewStylePlain); }
+- (void)setStyle:(NSTableViewStyle)s { ZKOrig(void, CV_OFF(self) ? s : NSTableViewStylePlain); }
 - (void)viewDidMoveToWindow {
     ZKOrig(void);
     if (!self.window) return;
+    if (CV_OFF(self)) {
+        static int n; if (cv_ours(self.enclosingScrollView) && n++ < 4) cv_log(@"savepanel: our browser column in another panel");
+        return;
+    }
     if (self.style != NSTableViewStylePlain) self.style = NSTableViewStylePlain;
     if (self.enclosingScrollView) [TPSCarousel adoptBrowserColumnScroller:self.enclosingScrollView];
 }
@@ -770,15 +805,18 @@ static CGFloat tps_badge_room(NSView *cell, NSView *title, CGFloat x) {
 @implementation TPS_TColumnCellView
 - (void)layout {
     ZKOrig(void);
+    if (CV_OFF(self)) return;
     BOOL flip = self.isFlipped;
-    CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
+    CGFloat w = self.bounds.size.width, h = self.bounds.size.height, tx = cv_service ? 20 : 21, ty = cv_service ? 0 : 1;
+    static Class fki;
+    if (!fki && cv_service) fki = objc_getClass("FI_TBasicImageView");
     NSView *icon = self.imageView ?: nil;
-    for (NSView *v in self.subviews) if (!icon && [v isKindOfClass:NSImageView.class] && NSMinX(v.frame) < 20) icon = v;
+    for (NSView *v in self.subviews) if (!icon && ([v isKindOfClass:NSImageView.class] || (fki && [v isKindOfClass:fki])) && NSMinX(v.frame) < 20) icon = v;
     if (icon) icon.frame = NSMakeRect(0, flip ? 0 : h - 16, 16, 16);
     for (NSView *v in self.subviews) if ([v isKindOfClass:NSTextField.class]) {
         NSTextField *t = (NSTextField *)v;
         if (t.font != cv_font()) t.font = cv_font();
-        t.frame = NSMakeRect(21, flip ? 1 : h - 1 - 16, MAX(0, w - 21 - tps_badge_room(self, t, 21)), 16);
+        t.frame = NSMakeRect(tx, flip ? ty : h - ty - 16, MAX(0, w - tx - tps_badge_room(self, t, tx)), 16);
     }
     lv_apply(self);
 }
@@ -2088,6 +2126,7 @@ static NSFont *bb_font(void) { return [NSFont fontWithName:@"LucidaGrande" size:
 
 @interface TPSBarBackground : NSView
 @property (copy) NSString *art;
+@property BOOL arranged;
 @end
 @implementation TPSBarBackground
 - (BOOL)isFlipped { return YES; }
@@ -2115,6 +2154,9 @@ static NSFont *bb_font(void) { return [NSFont fontWithName:@"LucidaGrande" size:
     [img drawInRect:NSMakeRect(0, 0, W, h) fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1 respectFlipped:YES hints:hints];
     if (NSHeight(self.bounds) > h)
         [img drawInRect:NSMakeRect(0, h, W, NSHeight(self.bounds) - h) fromRect:NSMakeRect(0, 0, 1, 1) operation:NSCompositingOperationCopy fraction:1 respectFlipped:YES hints:hints];
+    if (self.arranged)
+        [[TPSCarousel pixelArt:@"statusbar-keeparranged"] drawInRect:NSMakeRect(6, floor((h - 16) / 2), 16, 16) fromRect:NSZeroRect
+                                                          operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:hints];
     NSView *c = self.window.contentView;
     NSRect f = [self convertRect:self.bounds toView:nil], cb = [c convertRect:c.bounds toView:nil];
     if (c && NSMaxX(f) >= NSMaxX(cb) - 1 && NSMinY(f) <= NSMinY(cb) + 1)
@@ -2138,6 +2180,18 @@ static TPSBarBackground *bb_background(NSView *host, NSString *art) {
 
 static const CGFloat kStatusBarHeight = 24, kStatusBarTopHeight = 20, kPathBarHeight = 23;
 static char kDumpedKey;
+
+static BOOL bb_arranged(id c) {
+    int a = [bb_kv(bb_kv(bb_kv(c, @"delegate"), @"viewSettings"), @"iconViewArrangeBy") intValue];
+    return [bb_kv(c, @"viewStyle") intValue] == 0x69636E76 && a != 0 && a != 2;
+}
+static NSHashTable *bb_bars;
+static void bb_badge(NSViewController *c) {
+    NSView *host = bb_kv(c, @"visualEffectView") ?: (c.isViewLoaded ? c.view : nil);
+    BOOL on = bb_arranged(c);
+    for (TPSBarBackground *bg in host.subviews)
+        if ([bg isKindOfClass:TPSBarBackground.class] && bg.arranged != on) { bg.arranged = on; bg.needsDisplay = YES; }
+}
 
 static void bb_status_text(NSTextField *t) {
     if (!t) return;
@@ -2250,6 +2304,8 @@ BOOL tl_pill_active(NSWindow *w);
     BOOL top = w.toolbar && !w.toolbar.isVisible;
     TPSBarBackground *bg = bb_background(fx ?: self.view, top ? @"statusbartop" : @"statusbar");
     if (![bg.art isEqualToString:top ? @"statusbartop" : @"statusbar"]) { bg.art = top ? @"statusbartop" : @"statusbar"; bg.needsDisplay = YES; }
+    [bb_bars addObject:self];
+    bb_badge(self);
     NSTextField *text = bb_kv(bb_kv(self, @"statusTextFldController"), @"view");
     if ([text isKindOfClass:NSTextField.class]) {
         bb_status_text(text);
@@ -2271,6 +2327,7 @@ BOOL tl_pill_active(NSWindow *w);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (ww) tps_dump_window(ww); });
     }
 }
+- (void)updateImageViews { ZKOrig(void); bb_badge(self); }
 @end
 
 @interface TPS_TPathBarController : NSViewController @end
@@ -2437,6 +2494,20 @@ static BOOL bb_status_logic(void) {
     return YES;
 }
 
+static BOOL bb_arrange_hook(void) {
+    Class k = objc_getClass("TNodeViewSettings");
+    SEL s = sel_registerName("setIconViewArrangeBy:");
+    Method m = k ? class_getInstanceMethod(k, s) : NULL;
+    if (!m || strcmp(method_getTypeEncoding(m), "v20@0:8i16")) return NO;
+    IMP o = method_getImplementation(m);
+    bb_bars = [NSHashTable weakObjectsHashTable];
+    method_setImplementation(m, imp_implementationWithBlock(^(id me, int a) {
+        ((void (*)(id, SEL, int))o)(me, s, a);
+        dispatch_async(dispatch_get_main_queue(), ^{ for (NSViewController *c in bb_bars.allObjects) bb_badge(c); });
+    }));
+    return YES;
+}
+
 void bottombar_install(void) {
     BOOL s = objc_getClass("TStatusBarController") && ZKSwizzle(TPS_TStatusBarController, TStatusBarController);
     BOOL p = objc_getClass("TPathBarController") && ZKSwizzle(TPS_TPathBarController, TPathBarController);
@@ -2445,29 +2516,35 @@ void bottombar_install(void) {
     BOOL i = objc_getClass("TSidebarScrollView") && ZKSwizzle(TPS_TSidebarScrollView_bars, TSidebarScrollView);
     BOOL b = objc_getClass("NSBannerView") && ZKSwizzle(TPS_NSBannerView, NSBannerView);
     BOOL t = bb_status_logic();
+    BOOL r = bb_arrange_hook();
     FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
-    if (log) { fprintf(log, "%ld install: bottombar TStatusBarController %s TPathBarController %s NSPathCell %s statusbar-leading %s sidebar-inset %s banner %s statusbar-with-toolbar %s\n", (long)time(NULL), s ? "OK" : "FAILED", p ? "OK" : "FAILED", c ? "OK" : "FAILED",
-                       l ? "OK" : "FAILED", i ? "OK" : "FAILED", b ? "OK" : "FAILED", t ? "OK" : "FAILED"); fclose(log); }
+    if (log) { fprintf(log, "%ld install: bottombar TStatusBarController %s TPathBarController %s NSPathCell %s statusbar-leading %s sidebar-inset %s banner %s statusbar-with-toolbar %s arranged-badge %s\n", (long)time(NULL), s ? "OK" : "FAILED", p ? "OK" : "FAILED", c ? "OK" : "FAILED",
+                       l ? "OK" : "FAILED", i ? "OK" : "FAILED", b ? "OK" : "FAILED", t ? "OK" : "FAILED", r ? "OK" : "FAILED"); fclose(log); }
 }
 
 #pragma mark - sidebar
 
 static const CGFloat kRow = 20, kGroupGap = 5, kIconX = 23, kTextX = 41, kHeaderTextX = 18, kLabelTop = 1.5;
 
-static BOOL sb_window(NSWindow *w) { return [tb_kind(w) isEqualToString:@"unified"]; }
+static BOOL sb_in_service;
+static BOOL sp_fin(id p, const char *how);
+static BOOL sb_window(NSWindow *w) { return sb_in_service ? [w respondsToSelector:@selector(isExpanded)] && sp_fin(w, "window") : [tb_kind(w) isEqualToString:@"unified"]; }
 static BOOL sb_is(id o, const char *cls) { Class c = objc_getClass(cls); return c && [o isKindOfClass:c]; }
+static BOOL sb_outline_view(id v) { return sb_is(v, "TSidebarView") || sb_is(v, "FI_TSidebarView"); }
+static BOOL sb_item_cell(id v) { return sb_is(v, "TSidebarItemCell") || sb_is(v, "FI_TSidebarItemCell"); }
 static NSColor *sb_rgb(int r, int g, int b) { return [NSColor colorWithSRGBRed:r / 255.0 green:g / 255.0 blue:b / 255.0 alpha:1]; }
 static NSString *sb_state(NSWindow *w) {
+    if (sb_in_service) return !w.isKeyWindow ? @"inactive" : sb_is(w.firstResponder, "FI_TSidebarView") ? @"active" : @"mainnokey";
     if (!NSApp.isActive || !w.isMainWindow) return @"inactive";
     return w.isKeyWindow ? @"active" : @"mainnokey";
 }
 static NSOutlineView *sb_outline(NSView *v) {
-    for (; v; v = v.superview) if (sb_is(v, "TSidebarView")) return (NSOutlineView *)v;
+    for (; v; v = v.superview) if (sb_outline_view(v)) return (NSOutlineView *)v;
     return nil;
 }
 static NSShadow *sb_shadow(CGFloat white, CGFloat alpha) {
     NSShadow *s = [NSShadow new];
-    s.shadowOffset = NSMakeSize(0, -1); s.shadowBlurRadius = 0; s.shadowColor = [NSColor colorWithWhite:white alpha:alpha];
+    s.shadowOffset = NSMakeSize(0, sb_in_service ? 1 : -1); s.shadowBlurRadius = 0; s.shadowColor = [NSColor colorWithWhite:white alpha:alpha];
     return s;
 }
 static void sb_text(NSTextField *t, NSString *font, NSColor *color, NSShadow *shadow) {
@@ -2498,7 +2575,7 @@ static void sb_build(void) {
         if (r[NSURLVolumeLocalizedNameKey]) d[r[NSURLVolumeLocalizedNameKey]] = [r[NSURLVolumeIsInternalKey] boolValue] ? @"Internal" : [r[NSURLVolumeIsEjectableKey] boolValue] ? @"Removable" : @"External";
     }
     d[@"Network"] = @"GenericNetworkIcon";
-    if (NSHost.currentHost.localizedName) d[NSHost.currentHost.localizedName] = @"com.apple.macbookpro-15-unibody";
+    if (!sb_in_service && NSHost.currentHost.localizedName) d[NSHost.currentHost.localizedName] = @"com.apple.macbookpro-15-unibody";
     sb_places = p; sb_devices = d;
 }
 static NSString *sb_symbol(NSImage *img) {
@@ -2554,10 +2631,10 @@ static void sb_apply_icon(NSTableCellView *cell) {
 @implementation TPS_TImageView_sidebar
 - (void)setImage:(NSImage *)img {
     NSTableCellView *cell = (NSTableCellView *)self.superview;
-    if (img && !sb_ours(img) && sb_is(cell, "TSidebarItemCell") && cell.imageView == self) {
+    if (img && !sb_ours(img) && sb_item_cell(cell) && cell.imageView == self) {
         NSString *sym = sb_symbol(img);
         objc_setAssociatedObject(cell, &kSymbolKey, sym, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        NSString *name = !self.window || sb_window(self.window) ? sb_icon_name(cell.textField.stringValue, sym) : nil;
+        NSString *name = (self.window ? sb_window(self.window) : !sb_in_service) ? sb_icon_name(cell.textField.stringValue, sym) : nil;
         NSImage *sl = name ? sb_icon(name) : nil;
         if (sl) { ZKOrig(void, sl); self.contentTintColor = nil; return; }
     }
@@ -2702,11 +2779,12 @@ static void sb_style_row(NSTableRowView *rv) {
         }
         if (tri.hidden) tri.hidden = NO;
         if (toggle && toggle.alphaValue > 0) toggle.alphaValue = 0;
+        if (sb_in_service && toggle && !toggle.hidden) toggle.hidden = YES;
         if (!tri) {
             tri = [[TPSSidebarTriangle alloc] initWithFrame:NSZeroRect];
             tri.bordered = NO; tri.title = @""; tri.target = tri; tri.action = @selector(toggle:);
             [rv addSubview:tri];
-        }
+        } else if (sb_in_service && rv.subviews.lastObject != tri) [rv addSubview:tri positioned:NSWindowAbove relativeTo:nil];
         NSRect trf = NSMakeRect(6, rv.isFlipped ? off + 5 : H - off - 5 - 13, 13, 13);
         if (!NSEqualRects(tri.frame, trf)) tri.frame = trf;
         tri.needsDisplay = YES;
@@ -2747,9 +2825,11 @@ static void sb_style_row(NSTableRowView *rv) {
         CGFloat x = [rv convertPoint:NSZeroPoint fromView:ov].x, hh = kGroupGap + kRow;
         NSRect hf = NSMakeRect(x, rv.isFlipped ? 0 : H - hh, NSWidth(ov.bounds), hh);
         if (!NSEqualRects(sh.frame, hf)) sh.frame = hf;
-        sb_text(sh.label, @"LucidaGrande-Bold", main ? sb_rgb(0x73, 0x81, 0x92) : sb_rgb(97, 97, 97), sb_shadow(1, main ? 0.39 : 0.33));
+        NSShadow *es = sb_shadow(1, main ? 0.39 : 0.33);
+        es.shadowOffset = NSMakeSize(0, -1);
+        sb_text(sh.label, @"LucidaGrande-Bold", main ? sb_rgb(0x73, 0x81, 0x92) : sb_rgb(97, 97, 97), es);
         NSFont *f = sh.label.font;
-        CGFloat lh = ceil(f.ascender - f.descender) + 1, ly = kGroupGap + 8 + f.capHeight - f.ascender - kLabelTop;
+        CGFloat lh = ceil(f.ascender - f.descender) + 1, ly = kGroupGap + 8 + f.capHeight - f.ascender - kLabelTop + (sb_in_service ? 1 : 0);
         NSRect lf = NSMakeRect(kHeaderTextX - x, ly, NSWidth(hf) - kHeaderTextX - 4, lh);
         if (!NSEqualRects(sh.label.frame, lf)) sh.label.frame = lf;
         sh.needsDisplay = YES;
@@ -2766,16 +2846,16 @@ static void sb_style_row(NSTableRowView *rv) {
     if (![cell isKindOfClass:NSTableCellView.class]) return;
     if (cell.hidden != shut) cell.hidden = shut;
     sb_text(cell.textField, sel ? @"LucidaGrande-Bold" : @"LucidaGrande", sel ? NSColor.whiteColor : NSColor.blackColor, sel ? sb_shadow(0, 0.35) : nil);
-    if (sb_is(cell, "TSidebarItemCell")) sb_cell_geometry(cell);
+    if (sb_item_cell(cell)) sb_cell_geometry(cell);
 }
 
 @interface TPS_NSTableRowView_sidebar : NSTableRowView @end
 @implementation TPS_NSTableRowView_sidebar
-- (void)layout { ZKOrig(void); if (sb_is(self.superview, "TSidebarView")) sb_style_row(self); }
-- (void)setSelected:(BOOL)s { ZKOrig(void, s); if (sb_is(self.superview, "TSidebarView")) sb_style_row(self); }
+- (void)layout { ZKOrig(void); if (sb_outline_view(self.superview)) sb_style_row(self); }
+- (void)setSelected:(BOOL)s { ZKOrig(void, s); if (sb_outline_view(self.superview)) sb_style_row(self); }
 - (void)didAddSubview:(NSView *)v {
     ZKOrig(void, v);
-    if (sb_is(self.superview, "TSidebarView") && ![v isKindOfClass:TPSSidebarBand.class] && ![v isKindOfClass:TPSSidebarTriangle.class]) sb_style_row(self);
+    if (sb_outline_view(self.superview) && ![v isKindOfClass:TPSSidebarBand.class] && ![v isKindOfClass:TPSSidebarTriangle.class]) sb_style_row(self);
 }
 @end
 
@@ -2786,7 +2866,7 @@ static BOOL sb_cell_rects(NSView *cell, NSRect *icon, NSRect *text) {
     CGFloat pad = H >= sb_head_h() - 0.5 ? H - kRow : floor((H - kRow) / 2);
     *icon = NSMakeRect(kIconX - x0, cell.isFlipped ? pad + 2 : H - pad - 2 - 16, 16, 16);
     NSFont *f = [NSFont fontWithName:@"LucidaGrande" size:11];
-    CGFloat h = ceil(f.ascender - f.descender) + 1, y = pad + 6 + f.capHeight - f.ascender - kLabelTop;
+    CGFloat h = ceil(f.ascender - f.descender) + 1, y = pad + 6 + f.capHeight - f.ascender - kLabelTop + (sb_in_service ? 1 : 0);
     *text = NSMakeRect(kTextX - x0, cell.isFlipped ? y : H - y - h, NSWidth(cell.bounds) - (kTextX - x0), h);
     return YES;
 }
@@ -2801,13 +2881,13 @@ static void sb_cell_geometry(NSTableCellView *cell) {
 @implementation TPS_TSidebarItemCell
 - (void)updateNameAndIcon {
     ZKOrig(void); sb_apply_icon(self);
-    if ([self.superview isKindOfClass:NSTableRowView.class] && sb_is(self.superview.superview, "TSidebarView")) sb_style_row((NSTableRowView *)self.superview);
+    if ([self.superview isKindOfClass:NSTableRowView.class] && sb_outline_view(self.superview.superview)) sb_style_row((NSTableRowView *)self.superview);
 }
 - (void)layout { ZKOrig(void); sb_cell_geometry(self); }
 - (void)viewDidMoveToWindow { ZKOrig(void); sb_cell_geometry(self); }
 - (void)viewWillDraw {
     ZKOrig(void);
-    if ([self.superview isKindOfClass:NSTableRowView.class] && sb_is(self.superview.superview, "TSidebarView")) sb_style_row((NSTableRowView *)self.superview);
+    if ([self.superview isKindOfClass:NSTableRowView.class] && sb_outline_view(self.superview.superview)) sb_style_row((NSTableRowView *)self.superview);
     else sb_cell_geometry(self);
 }
 - (NSRect)_imageViewFrame { NSRect i, t; return sb_cell_rects(self, &i, &t) ? i : ZKOrig(NSRect); }
@@ -2824,6 +2904,11 @@ static void sb_outline_style(NSOutlineView *ov) {
     if (![ov.backgroundColor isEqual:bg]) ov.backgroundColor = bg;
     NSScrollView *sv = ov.enclosingScrollView;
     if (!sv.drawsBackground || ![sv.backgroundColor isEqual:bg]) { sv.drawsBackground = YES; sv.backgroundColor = bg; }
+    if (sb_in_service) {
+        if (ov.style != NSTableViewStylePlain) ov.style = NSTableViewStylePlain;
+        if (!NSEqualSizes(ov.intercellSpacing, NSMakeSize(3, 0))) ov.intercellSpacing = NSMakeSize(3, 0);
+        if (sv) [TPSCarousel adoptLegacyScrollers:sv];
+    }
     [ov enumerateAvailableRowViewsUsingBlock:^(NSTableRowView *rv, NSInteger row) { sb_style_row(rv); }];
 }
 
@@ -2857,9 +2942,9 @@ static void sb_snap_floor(NSView *ov) {
 - (void)tps_restyle { sb_outline_style(self); }
 - (void)layout {
     ZKOrig(void);
-    if (sb_window(self.window)) sb_snap_floor(self);
-    [self enumerateAvailableRowViewsUsingBlock:^(NSTableRowView *rv, NSInteger row) { sb_style_row(rv); }];
     if (!sb_window(self.window)) return;
+    if (sb_in_service) sb_outline_style(self);
+    else { sb_snap_floor(self); [self enumerateAvailableRowViewsUsingBlock:^(NSTableRowView *rv, NSInteger row) { sb_style_row(rv); }]; }
     __weak NSOutlineView *ov = self;
     dispatch_async(dispatch_get_main_queue(), ^{ if (ov) sb_apply_shut(ov, NO); });
 }
@@ -2919,6 +3004,28 @@ static CGFloat sb_height(id self, SEL _cmd, NSOutlineView *ov, id item) {
     return group && [ov childIndexForItem:item] > 0 ? kRow + kGroupGap : kRow;
 }
 
+static BOOL sb_hide_zones(Class vc, BOOL gated) {
+    SEL ns = @selector(outlineView:numberOfChildrenOfItem:), cs = @selector(outlineView:child:ofItem:);
+    Method nm = vc ? class_getInstanceMethod(vc, ns) : NULL, cm = vc ? class_getInstanceMethod(vc, cs) : NULL;
+    if (!nm || !cm) return NO;
+    NSInteger (*on)(id, SEL, id, id) = (void *)method_getImplementation(nm);
+    id (*oc)(id, SEL, id, NSInteger, id) = (void *)method_getImplementation(cm);
+    BOOL (^hidden)(id) = ^BOOL(id item) { return [item isKindOfClass:NSNumber.class] && ([item intValue] == 3 || [item intValue] == 4); };
+    method_setImplementation(nm, imp_implementationWithBlock(^NSInteger(id me, NSOutlineView *ov, id item) {
+        NSInteger n = on(me, ns, ov, item), k = 0;
+        if (item || (gated && !sb_window(ov.window))) return n;
+        for (NSInteger i = 0; i < n; i++) if (!hidden(oc(me, cs, ov, i, nil))) k++;
+        return k;
+    }));
+    method_setImplementation(cm, imp_implementationWithBlock(^id(id me, NSOutlineView *ov, NSInteger idx, id item) {
+        if (item || (gated && !sb_window(ov.window))) return oc(me, cs, ov, idx, item);
+        NSInteger n = on(me, ns, ov, nil), left = idx;
+        for (NSInteger i = 0; i < n; i++) { id c = oc(me, cs, ov, i, nil); if (hidden(c)) continue; if (left-- == 0) return c; }
+        return oc(me, cs, ov, idx, nil);
+    }));
+    return YES;
+}
+
 static void sb_zones(void) {
     Class ud = objc_getClass("TUserDefaults");
     Method m = ud ? class_getClassMethod(ud, NSSelectorFromString(@"arrayForRegID:")) : NULL;
@@ -2929,27 +3036,7 @@ static void sb_zones(void) {
             return ((id (*)(id, SEL, int))o)(me, NSSelectorFromString(@"arrayForRegID:"), rid);
         }));
     }
-    Class vc = objc_getClass("TSidebarViewController");
-    SEL ns = @selector(outlineView:numberOfChildrenOfItem:), cs = @selector(outlineView:child:ofItem:);
-    Method nm = vc ? class_getInstanceMethod(vc, ns) : NULL, cm = vc ? class_getInstanceMethod(vc, cs) : NULL;
-    BOOL z = nm && cm;
-    if (z) {
-        NSInteger (*on)(id, SEL, id, id) = (void *)method_getImplementation(nm);
-        id (*oc)(id, SEL, id, NSInteger, id) = (void *)method_getImplementation(cm);
-        BOOL (^hidden)(id) = ^BOOL(id item) { return [item isKindOfClass:NSNumber.class] && ([item intValue] == 3 || [item intValue] == 4); };
-        method_setImplementation(nm, imp_implementationWithBlock(^NSInteger(id me, NSOutlineView *ov, id item) {
-            NSInteger n = on(me, ns, ov, item), k = 0;
-            if (item) return n;
-            for (NSInteger i = 0; i < n; i++) if (!hidden(oc(me, cs, ov, i, nil))) k++;
-            return k;
-        }));
-        method_setImplementation(cm, imp_implementationWithBlock(^id(id me, NSOutlineView *ov, NSInteger idx, id item) {
-            if (item) return oc(me, cs, ov, idx, item);
-            NSInteger n = on(me, ns, ov, nil), left = idx;
-            for (NSInteger i = 0; i < n; i++) { id c = oc(me, cs, ov, i, nil); if (hidden(c)) continue; if (left-- == 0) return c; }
-            return oc(me, cs, ov, idx, nil);
-        }));
-    }
+    BOOL z = sb_hide_zones(objc_getClass("TSidebarViewController"), NO);
     FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
     if (log) { fprintf(log, "%ld install: sidebar zone order %s, tags/icloud hidden %s\n", (long)time(NULL), m ? "OK" : "FAILED", z ? "OK" : "FAILED"); fclose(log); }
 }
@@ -3168,18 +3255,7 @@ static NSImage *go_icon(SEL a, BOOL *mapped) {
 }
 @end
 
-void sidebar_install(void) {
-    sb_zones();
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ sb_seed_searches(); sb_show_startup_disk(); });
-    BOOL v = objc_getClass("TSidebarView") && ZKSwizzle(TPS_TSidebarView, TSidebarView);
-    BOOL prefs = objc_getClass("TSidebarPaneController") && ZKSwizzle(TPS_TSidebarPaneController, TSidebarPaneController);
-    BOOL c = objc_getClass("TSidebarItemCell") && ZKSwizzle(TPS_TSidebarItemCell, TSidebarItemCell);
-    BOOL i = objc_getClass("TImageView") && ZKSwizzle(TPS_TImageView_sidebar, TImageView);
-    BOOL r = ZKSwizzle(TPS_NSTableRowView_sidebar, NSTableRowView);
-    BOOL go = ZKSwizzle(TPS_NSMenuItem_go, NSMenuItem);
-    Class vc = objc_getClass("TSidebarViewController");
-    SEL hs = @selector(outlineView:heightOfRowByItem:);
-    BOOL h = vc && !class_getInstanceMethod(vc, hs) && class_addMethod(vc, hs, (IMP)sb_height, "d32@0:8@16@24");
+static BOOL sb_vc_hooks(Class vc) {
     SEL as = @selector(outlineView:didAddRowView:forRow:);
     Method am = vc ? class_getInstanceMethod(vc, as) : NULL;
     BOOL a = NO;
@@ -3196,10 +3272,26 @@ void sidebar_install(void) {
     if (sm) {
         IMP o = method_getImplementation(sm);
         method_setImplementation(sm, imp_implementationWithBlock(^BOOL(id me, NSOutlineView *ov, id item) {
-            return !(sb_search_shut && [sb_heads containsObject:item]) && ((BOOL (*)(id, SEL, id, id))o)(me, ss, ov, item); }));
+            return !(sb_search_shut && [sb_heads containsObject:item] && sb_window(ov.window)) && ((BOOL (*)(id, SEL, id, id))o)(me, ss, ov, item); }));
     }
     for (NSString *n in @[NSWorkspaceDidMountNotification, NSWorkspaceDidUnmountNotification, NSWorkspaceDidRenameVolumeNotification])
         [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:n object:nil queue:nil usingBlock:^(NSNotification *x) { sb_places = nil; sb_devices = nil; }];
+    return a;
+}
+
+void sidebar_install(void) {
+    sb_zones();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ sb_seed_searches(); sb_show_startup_disk(); });
+    BOOL v = objc_getClass("TSidebarView") && ZKSwizzle(TPS_TSidebarView, TSidebarView);
+    BOOL prefs = objc_getClass("TSidebarPaneController") && ZKSwizzle(TPS_TSidebarPaneController, TSidebarPaneController);
+    BOOL c = objc_getClass("TSidebarItemCell") && ZKSwizzle(TPS_TSidebarItemCell, TSidebarItemCell);
+    BOOL i = objc_getClass("TImageView") && ZKSwizzle(TPS_TImageView_sidebar, TImageView);
+    BOOL r = ZKSwizzle(TPS_NSTableRowView_sidebar, NSTableRowView);
+    BOOL go = ZKSwizzle(TPS_NSMenuItem_go, NSMenuItem);
+    Class vc = objc_getClass("TSidebarViewController");
+    SEL hs = @selector(outlineView:heightOfRowByItem:);
+    BOOL h = vc && !class_getInstanceMethod(vc, hs) && class_addMethod(vc, hs, (IMP)sb_height, "d32@0:8@16@24");
+    BOOL a = sb_vc_hooks(vc);
     FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
     if (log) { fprintf(log, "%ld install: sidebar TSidebarView %s TSidebarItemCell %s TImageView %s NSTableRowView %s heights %s rows-added %s settings %s go-menu %s\n", (long)time(NULL),
                        v ? "OK" : "FAILED", c ? "OK" : "FAILED", i ? "OK" : "FAILED", r ? "OK" : "FAILED", h ? "OK" : "FAILED", a ? "OK" : "FAILED", prefs ? "OK" : "FAILED", go ? "OK" : "FAILED"); fclose(log); }
@@ -3367,8 +3459,11 @@ static BOOL tl_seg_ours(NSView *bezel) {
 
 #pragma mark - searchfield
 
+static BOOL sp_service;
+static BOOL sp_search(NSView *v);
 static BOOL tl_search_ours(NSView *v) {
     if (![v isKindOfClass:NSSearchField.class]) return NO;
+    if (sp_service) return sp_search(v);
     return ip_related(v.window) || iw_criteria_sheet(v.window) || ([tb_kind(v.window) isEqualToString:@"unified"] && tl_toolbar_view(v));
 }
 static BOOL tl_editing(NSControl *c) { id fr = c.window.firstResponder; return [fr isKindOfClass:NSText.class] && [(NSText *)fr delegate] == (id)c; }
@@ -3379,24 +3474,29 @@ static void tl_search_observe(NSSearchField *f) {
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     NSArray *ns = @[NSWindowDidBecomeMainNotification, NSWindowDidResignMainNotification, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification,
                     NSWindowWillBeginSheetNotification, NSWindowDidEndSheetNotification];
-    for (NSString *n in [ns arrayByAddingObjectsFromArray:@[NSWindowDidUpdateNotification, NSViewFrameDidChangeNotification]]) [nc removeObserver:f name:n object:nil];
+    for (NSString *n in [ns arrayByAddingObjectsFromArray:@[NSWindowDidUpdateNotification, NSViewFrameDidChangeNotification, NSViewBoundsDidChangeNotification]]) [nc removeObserver:f name:n object:nil];
     if (!f.window || !tl_search_ours(f)) return;
     SEL s = NSSelectorFromString(@"tps_refresh");
     for (NSString *n in ns) [nc addObserver:f selector:s name:n object:f.window];
     f.postsFrameChangedNotifications = YES;
-    [nc addObserver:f selector:s name:NSViewFrameDidChangeNotification object:f];
+    for (NSView *v = f; v; v = v.superview) {
+        [nc addObserver:f selector:s name:NSViewFrameDidChangeNotification object:v];
+        [nc addObserver:f selector:s name:NSViewBoundsDidChangeNotification object:v];
+    }
 }
-static void tl_search_setup(NSSearchField *f) {
-    if (objc_getAssociatedObject(f, &kSearchStyledKey) || !tl_search_ours(f)) return;
-    objc_setAssociatedObject(f, &kSearchStyledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    NSSearchFieldCell *c = f.cell;
-    f.focusRingType = NSFocusRingTypeNone;
-    f.placeholderString = @"";
+static void tl_search_buttons(NSSearchFieldCell *c) {
     c.searchButtonCell.image = [[NSImage alloc] initWithSize:NSMakeSize(16, 16)];
     c.searchButtonCell.alternateImage = c.searchButtonCell.image;
     c.cancelButtonCell.image = tl_px(@"searchfield-cancel");
     c.cancelButtonCell.alternateImage = tl_px(@"searchfield-cancel-pressed");
     c.cancelButtonCell.imageScaling = NSImageScaleNone;
+}
+static void tl_search_setup(NSSearchField *f) {
+    if (objc_getAssociatedObject(f, &kSearchStyledKey) || !tl_search_ours(f)) return;
+    objc_setAssociatedObject(f, &kSearchStyledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    f.focusRingType = NSFocusRingTypeNone;
+    f.placeholderString = @"";
+    tl_search_buttons(f.cell);
     f.font = [NSFont fontWithName:@"LucidaGrande" size:13];
     f.textColor = NSColor.blackColor;
     tl_search_observe(f);
@@ -3469,11 +3569,11 @@ static void tl_search_ring_sync(NSSearchField *f) {
     TPSSearchRing *r = objc_getAssociatedObject(f, &kSearchRingKey);
     NSWindow *w = f.window;
     if (!w) { [r removeFromSuperview]; return; }
-    if (!tl_search_ours(f) || !tl_editing(f) || !iw_active(w) || w.attachedSheet || f.isHiddenOrHasHiddenAncestor) { if (r && !r.hidden) r.hidden = YES; return; }
+    if (!tl_search_ours(f) || !tl_editing(f) || !(sp_service ? w.isKeyWindow : iw_active(w)) || w.attachedSheet || f.isHiddenOrHasHiddenAncestor) { if (r && !r.hidden) r.hidden = YES; return; }
     NSRect rr = NSInsetRect(tl_search_cap(f.bounds), -3, -3);
     NSView *host = f.superview;
     while (host && !NSContainsRect(host.bounds, [f convertRect:rr toView:host])) host = host.superview;
-    if (!host) return;
+    if (!host) { r.hidden = YES; return; }
     if (!r) { r = [[TPSSearchRing alloc] initWithFrame:NSZeroRect]; objc_setAssociatedObject(f, &kSearchRingKey, r, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     if (host.subviews.lastObject != r) [host addSubview:r positioned:NSWindowAbove relativeTo:nil];
     NSRect fr = [f convertRect:rr toView:host];
@@ -3529,6 +3629,7 @@ static void tl_search_soon(NSSearchField *f) {
     if (!tl_search_ours(v)) return ZKOrig(void, f, v);
     tl_search_setup((NSSearchField *)v);
     if (self.placeholderString.length || self.placeholderAttributedString.length) { self.placeholderString = @""; self.placeholderAttributedString = nil; }
+    if (sp_service && self.searchButtonCell.image.representations.count) tl_search_buttons(self);
     NSRect cap = tl_search_cap(f);
     iw_three(!self.isEnabled || v.window.attachedSheet ? @"searchfield-disabled" : @"searchfield", cap, 12, 12);
     iw_art(@"searchfield-find", NSMakeRect(NSMinX(cap), NSMinY(cap), 25, 22), 1);
@@ -4620,8 +4721,13 @@ static NSSize lv_icon_width(NSView *doc, NSSize s) {
 - (BOOL)showBubble;
 - (BOOL)_isActive;
 - (BOOL)isDimmed;
+- (BOOL)isDragItem;
 - (NSRect)bubbleFrame;
 - (NSAttributedString *)attrString;
+@end
+@protocol TPSIconView
+- (NSView *)titleBubbleView;
+- (BOOL)isTitleOnBottom;
 @end
 
 @interface TPS_TIconSelectionView : NSView @end
@@ -4630,11 +4736,50 @@ static NSSize lv_icon_width(NSView *doc, NSSize s) {
 @end
 
 static BOOL gv_no_bubble;
+static const char kGvCap;
+
+static BOOL gv_win(NSView *v) { static Class k; if (!k) k = objc_getClass("TIconView"); return v && [v class] == k; }
+static NSColor *gv_fill(id<TPSBubble> b) {
+    BOOL on = [b _isActive] || [b isDragItem];
+    return lv_rgb([b isDimmed] ? (on ? 0x7ca4e5 : 0xdddddd) : (on ? 0x3875d7 : 0xcccccc));
+}
+static void gv_cap_sync(NSView *iv) {
+    if (!gv_win(iv)) return;
+    NSView *b = [(id<TPSIconView>)iv titleBubbleView];
+    id<TPSBubble> me = (id)b;
+    CALayer *cap = objc_getAssociatedObject(iv, &kGvCap);
+    if (!(iv.layer && b.superview == iv && !b.hidden && [me showBubble] && [(id<TPSIconView>)iv isTitleOnBottom] && !NSIsEmptyRect(b.frame))) { cap.hidden = YES; return; }
+    if (!cap) {
+        cap = [CALayer layer];
+        cap.zPosition = -1;
+        cap.actions = @{@"position": NSNull.null, @"bounds": NSNull.null, @"hidden": NSNull.null, @"backgroundColor": NSNull.null, @"cornerRadius": NSNull.null};
+        objc_setAssociatedObject(iv, &kGvCap, cap, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (cap.superlayer != iv.layer) [iv.layer insertSublayer:cap atIndex:0];
+    NSRect bf = [iv convertRect:b.bounds fromView:b];
+    BOOL one = NSHeight(bf) <= 20;
+    CGFloat W = NSWidth(iv.bounds), w = NSWidth(bf) + 10;
+    id a = [me attrString];
+    if (one && [a isKindOfClass:NSAttributedString.class]) w = MIN(w, ceil([(NSAttributedString *)a size].width) + 16);
+    w = MIN(MAX(w, NSWidth(bf)), W);
+    CGFloat x = MAX(0, MIN(NSMinX(bf) + round((NSWidth(bf) - w) / 2), W - w));
+    NSRect c = NSMakeRect(x, NSMinY(bf) + 1, w, NSHeight(bf) - 2);
+    cap.frame = [iv convertRectToLayer:c];
+    cap.cornerRadius = one ? NSHeight(c) / 2 : MIN(8, NSHeight(c) / 2);
+    cap.backgroundColor = gv_fill(me).CGColor;
+    cap.hidden = NO;
+    static int n; if (n < 8) { n++; lv_log([NSString stringWithFormat:@"grid cap: bubble %@ cell %.0f -> %@ active %d dimmed %d", NSStringFromRect(bf), W, NSStringFromRect(c), [me _isActive], [me isDimmed]]); }
+}
+
+@interface TPS_TIconView : NSView @end
+@implementation TPS_TIconView
+- (void)layoutTitleBubbleView:(const NSRect *)r { ZKOrig(void, r); gv_cap_sync(self); }
+@end
 
 @interface TPS_TTitleBubbleView : NSView @end
 @implementation TPS_TTitleBubbleView
 - (NSRect)bubbleFrame { return gv_no_bubble ? NSZeroRect : ZKOrig(NSRect); }
-- (NSColor *)selectionColor:(BOOL)active { return active ? lv_rgb(0x3875d7) : lv_rgb(0xd4d4d4); }
+- (NSColor *)selectionColor:(BOOL)active { return lv_rgb(active ? 0x3875d7 : 0xcccccc); }
 - (void)drawRect:(NSRect)r {
     id<TPSBubble> me = (id)self;
     if ([me showBubble]) [self tps_pill];
@@ -4642,17 +4787,24 @@ static BOOL gv_no_bubble;
     ZKOrig(void, r);
     gv_no_bubble = NO;
 }
+- (void)setSelected:(BOOL)v { ZKOrig(void, v); gv_cap_sync(self.superview); }
+- (void)setHidden:(BOOL)v { ZKOrig(void, v); gv_cap_sync(self.superview); }
+- (void)setDimmed:(BOOL)v { ZKOrig(void, v); gv_cap_sync(self.superview); }
+- (void)setDragItem:(BOOL)v { ZKOrig(void, v); gv_cap_sync(self.superview); }
+- (void)setUseActiveAppearance:(BOOL)v { ZKOrig(void, v); gv_cap_sync(self.superview); }
+- (void)_windowChangedKeyState { ZKOrig(void); gv_cap_sync(self.superview); }
 - (void)tps_pill {
     id<TPSBubble> me = (id)self;
     NSRect bd = self.bounds;
     id a = [me attrString];
     CGFloat adv = [a isKindOfClass:NSAttributedString.class] ? ceil([(NSAttributedString *)a size].width) + 16 : 0;
     CGFloat w = adv > 0 ? MIN(adv, NSWidth(bd)) : NSWidth(bd);
-    NSRect b = NSHeight(bd) <= 20 ? NSMakeRect(round((NSWidth(bd) - w) / 2), round((NSHeight(bd) - 15) / 2), w, 15)
+    NSRect b = NSHeight(bd) <= 20 ? NSMakeRect(round((NSWidth(bd) - w) / 2), 1, w, NSHeight(bd) - 2)
                                   : NSInsetRect(bd, round((NSWidth(bd) - w) / 2), 1);
     if (NSIsEmptyRect(b)) return;
-    NSColor *fill = [me _isActive] ? lv_rgb(0x3875d7) : lv_rgb(0xd4d4d4);
-    if ([me isDimmed]) fill = [fill colorWithAlphaComponent:0.66];
+    BOOL win = gv_win(self.superview);
+    NSColor *fill = win ? gv_fill(me) : [me _isActive] ? lv_rgb(0x3875d7) : lv_rgb(0xd4d4d4);
+    if (!win && [me isDimmed]) fill = [fill colorWithAlphaComponent:0.66];
     [fill setFill];
     CGFloat rad = NSHeight(b) / 2;
     [[NSBezierPath bezierPathWithRoundedRect:b xRadius:rad yRadius:rad] fill];
@@ -4708,6 +4860,7 @@ void listview_install(void) {
         {"TScrollView", objc_getClass("TScrollView") && ZKSwizzle(TPS_TScrollView_list, TScrollView)},
         {"TIconCollectionView", objc_getClass("TIconCollectionView") && ZKSwizzle(TPS_TIconCollectionView, TIconCollectionView)},
         {"TIconSelectionView", objc_getClass("TIconSelectionView") && ZKSwizzle(TPS_TIconSelectionView, TIconSelectionView)},
+        {"TIconView", objc_getClass("TIconView") && ZKSwizzle(TPS_TIconView, TIconView)},
         {"TTitleBubbleView", objc_getClass("TTitleBubbleView") && ZKSwizzle(TPS_TTitleBubbleView, TTitleBubbleView)}};
     lv_watch_columns();
     NSMutableString *m = [NSMutableString stringWithString:@"install: list view"];
@@ -7013,7 +7166,7 @@ void connectto_install(void) {
 
 #pragma mark - savepanel
 
-static char kSPPanelKey, kSPFinderKey, kSPSavedKey, kSPTouchedKey, kSPOursKey, kSPDumpKey;
+static char kSPPanelKey, kSPFinderKey, kSPSavedKey, kSPTouchedKey, kSPOursKey, kSPDumpKey, kSPExpKey, kSPConsKey, kSPSizedKey;
 
 static NSView *sp_content(NSView *v) {
     static Class c;
@@ -7047,23 +7200,30 @@ static BOOL sp_finder_client(id p) {
     int pid = sp_pid(p);
     return pid > 0 && proc_pidpath(pid, path, sizeof path) > 0 && !strcmp(path, "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder");
 }
+static BOOL sp_fin(id p, const char *how) {
+    if (!p || iw_is(p, "NSRemoteOpenPanel") || iw_is(p, "NSLocalOpenPanel") || ![p respondsToSelector:@selector(isExpanded)]) return NO;
+    NSNumber *ok = objc_getAssociatedObject(p, &kSPFinderKey);
+    if (ok) return ok.boolValue;
+    if (sp_pid(p) <= 0 && !(getenv("TPS_SAVEPANEL_HARNESS") && iw_is(p, "NSLocalSavePanel"))) return NO;
+    ok = @(sp_finder_client(p));
+    objc_setAssociatedObject(p, &kSPFinderKey, ok, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (ok.boolValue) tps_logf([NSString stringWithFormat:@"savepanel: Finder's panel %@ via %s", [p class], how]);
+    return ok.boolValue;
+}
 static id sp_panel(NSView *v) {
     NSView *cv = sp_content(v);
     const char *how;
     id p = cv ? sp_find_panel(cv, &how) : nil;
-    if (!p || iw_is(p, "NSRemoteOpenPanel") || iw_is(p, "NSLocalOpenPanel") || ![p respondsToSelector:@selector(isExpanded)]) return nil;
-    if (((BOOL (*)(id, SEL))objc_msgSend)(p, @selector(isExpanded))) return nil;
-    NSNumber *ok = objc_getAssociatedObject(p, &kSPFinderKey);
-    if (!ok) {
-        ok = @(sp_finder_client(p));
-        objc_setAssociatedObject(p, &kSPFinderKey, ok, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (ok.boolValue) tps_logf([NSString stringWithFormat:@"savepanel: Finder's panel %@ via %s", [p class], how]);
-    }
-    return ok.boolValue ? p : nil;
+    return sp_fin(p, how) ? p : nil;
+}
+static BOOL sp_fwin(NSView *v) {
+    NSWindow *w = v.window;
+    if (!w) return NO;
+    return [w respondsToSelector:@selector(isExpanded)] ? sp_fin(w, "window") : sp_panel(v) != nil;
 }
 static int sp_kind(NSView *v) {
     NSString *i = v.identifier;
-    int k = [i isEqualToString:@"CancelButton"] || [i isEqualToString:@"OKButton"] ? 1 : [i isEqualToString:@"WherePopUp"] ? 2 : [i isEqualToString:@"saveAsNameTextField"] ? 3 : 0;
+    int k = [i isEqualToString:@"CancelButton"] || [i isEqualToString:@"OKButton"] || [i isEqualToString:@"NewFolderButton"] ? 1 : [i isEqualToString:@"WherePopUp"] ? 2 : [i isEqualToString:@"saveAsNameTextField"] ? 3 : 0;
     return k && sp_panel(v) ? k : 0;
 }
 static BOOL sp_key(NSView *v) { return v.window.isKeyWindow; }
@@ -7072,6 +7232,114 @@ static void sp_cols(NSString *name, CGFloat sx, CGFloat sw, NSRect dst) {
     [img drawInRect:dst fromRect:NSMakeRect(sx, 0, sw, img.size.height) operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES
               hints:@{NSImageHintInterpolation: @(NSImageInterpolationNone)}];
 }
+static BOOL sp_search(NSView *v) { return [v.superview.identifier isEqualToString:@"TopBar"] && sp_panel(v); }
+
+static char kSPVSKey;
+@interface TPSSPViewSwitcher : NSSegmentedControl
+@property (weak) id container;
+@property (strong, nonatomic) id model;
+@end
+@implementation TPSSPViewSwitcher
+- (NSEdgeInsets)alignmentRectInsets { return NSEdgeInsetsMake(0, 2, 0, 2); }
+- (void)tps_pick:(id)s {
+    SEL a[3] = {sel_registerName("cmdViewAsIcons:"), sel_registerName("cmdViewAsList:"), sel_registerName("cmdViewAsColumns:")};
+    NSInteger i = self.selectedSegment;
+    if (i >= 0 && i < 3 && self.container) [NSApp sendAction:a[i] to:self.container from:self];
+}
+- (void)tps_sync {
+    int vs = self.model ? ((int (*)(id, SEL))objc_msgSend)(self.model, sel_registerName("viewStyle")) : 0;
+    NSInteger want = vs == 0x69636E76 ? 0 : vs == 0x4E6C7376 ? 1 : vs == 0x636C6D76 ? 2 : -1;
+    if (self.selectedSegment != want) self.selectedSegment = want;
+}
+- (void)setModel:(id)m {
+    if (m == _model) return;
+    [_model removeObserver:self forKeyPath:@"viewStyle" context:&kSPVSKey];
+    _model = m;
+    [m addObserver:self forKeyPath:@"viewStyle" options:0 context:&kSPVSKey];
+}
+- (void)observeValueForKeyPath:(NSString *)k ofObject:(id)o change:(NSDictionary *)c context:(void *)ctx {
+    if (ctx != &kSPVSKey) return [super observeValueForKeyPath:k ofObject:o change:c context:ctx];
+    __weak TPSSPViewSwitcher *ws = self;
+    dispatch_async(dispatch_get_main_queue(), ^{ [ws tps_sync]; });
+}
+- (void)dealloc { [_model removeObserver:self forKeyPath:@"viewStyle" context:&kSPVSKey]; }
+@end
+static BOOL sp_seg_ours(NSView *ctl) {
+    static Class fk;
+    if (!fk) fk = objc_getClass("FI_TSegmentedControl");
+    BOOL k = [ctl isKindOfClass:TPSSPViewSwitcher.class] || (fk && [ctl isKindOfClass:fk] && [ctl.superview.superview.identifier isEqualToString:@"TopBar"]);
+    return k && sp_panel(ctl);
+}
+static int sp_seg_rank(NSString *s) { return !s ? 0 : [s hasSuffix:@"pressed"] ? 3 : [s isEqualToString:@"-blue"] ? 2 : 1; }
+static void sp_seg_draw(NSSegmentedControl *ctl, NSView *in) {
+    NSArray<NSView *> *it = tl_segments(ctl);
+    NSInteger n = it.count;
+    if (n < 2 || n > 3) return;
+    CGFloat W = 26 * n + 5;
+    BOOL fl = ctl.isFlipped;
+    NSRect a = NSMakeRect(floor((NSWidth(ctl.bounds) - W) / 2), floor((NSHeight(ctl.bounds) - 24) / 2), W, 24);
+    NSRect (^R)(CGFloat, CGFloat, CGFloat, CGFloat) = ^NSRect(CGFloat x, CGFloat y, CGFloat w, CGFloat h) {
+        return [ctl convertRect:NSMakeRect(NSMinX(a) + x, fl ? NSMinY(a) + y : NSMaxY(a) - y - h, w, h) toView:in];
+    };
+    NSString *st[3] = {nil, nil, nil};
+    for (NSInteger k = 0; k < n; k++) {
+        BOOL hi = tl_bool(it[k], @"highlighted"), sel = [ctl isSelectedForSegment:k];
+        st[k] = hi ? (sel ? @"-blue-pressed" : @"-pressed") : sel ? (sp_key(ctl) ? @"-blue" : @"-on") : nil;
+    }
+    iw_three(@"savepanel-seg", R(0, 0, W, 24), 14, 14);
+    for (NSInteger k = 0; k < n; k++) if (st[k]) {
+        CGFloat x0 = k ? 2 + 26 * k : 0, x1 = k < n - 1 ? 2 + 26 * (k + 1) : W;
+        [NSGraphicsContext saveGraphicsState];
+        NSRectClip(R(x0, 0, x1 - x0, 21));
+        iw_three([@"savepanel-seg" stringByAppendingString:st[k]], R(0, 0, W, 24), 14, 14);
+        [NSGraphicsContext restoreGraphicsState];
+    }
+    for (NSInteger k = 1; k < n; k++) {
+        NSString *s = sp_seg_rank(st[k]) >= sp_seg_rank(st[k - 1]) ? st[k] : st[k - 1];
+        [NSGraphicsContext saveGraphicsState];
+        NSRectClip(R(2 + 26 * k, 0, 1, 21));
+        sp_cols([@"savepanel-seg-sep" stringByAppendingString:s ?: @""], [s isEqualToString:@"-pressed"] ? 12 : 11, 1, R(2 + 26 * k, 0, 1, 24));
+        [NSGraphicsContext restoreGraphicsState];
+    }
+    NSArray<NSString *> *names = n == 2 ? @[@"back", @"forward"] : @[@"icon", @"list", @"column"];
+    for (NSInteger k = 0; k < n; k++) {
+        NSImage *g = tl_glyph_image(names[k]);
+        if (!g) continue;
+        NSImage *t = tl_tinted(g, ^(NSRect q) { [iw_gray(81) set]; NSRectFillUsingOperation(q, NSCompositingOperationSourceIn); });
+        BOOL en = ctl.isEnabled && [ctl isEnabledForSegment:k];
+        [t drawInRect:R(3 + 26 * k + (n == 2 ? 8 : 7), n == 2 ? 7 : 6, g.size.width, g.size.height) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+             fraction:en ? 1 : 0.6 respectFlipped:YES hints:nil];
+    }
+}
+@interface TPS_NSSegmentItemBezelView_sp : NSView @end
+@implementation TPS_NSSegmentItemBezelView_sp
+- (BOOL)wantsUpdateLayer { return sp_seg_ours(self.superview.superview) ? NO : ZKOrig(BOOL); }
+- (void)_windowChangedKeyState { ZKOrig(void); if (sp_seg_ours(self.superview.superview)) self.needsDisplay = YES; }
+- (void)drawRect:(NSRect)r {
+    NSView *item = self.superview, *ctl = item.superview;
+    if (![ctl isKindOfClass:NSSegmentedControl.class] || !sp_seg_ours(ctl)) return ZKOrig(void, r);
+    for (NSView *v in item.subviews) if (iw_is(v, "NSSegmentItemImageView") && v.alphaValue > 0) v.alphaValue = 0;
+    for (CALayer *l in self.layer.sublayers) if (l.class == CALayer.class && !l.hidden) l.hidden = YES;
+    NSArray<NSView *> *it = tl_segments(ctl);
+    NSRect clip = self.bounds;
+    if (item == it.firstObject) { clip.origin.x -= 2; clip.size.width += 2; }
+    if (item == it.lastObject) clip.size.width += 2;
+    [NSGraphicsContext saveGraphicsState];
+    NSRectClip(clip);
+    sp_seg_draw((NSSegmentedControl *)ctl, self);
+    [NSGraphicsContext restoreGraphicsState];
+}
+@end
+@interface TPS_NSSegmentItemView_sp : NSView @end
+static void sp_seg_dirty(NSView *item) {
+    if (!sp_seg_ours(item.superview)) return;
+    for (NSView *i in item.superview.subviews) for (NSView *b in i.subviews) if (iw_is(b, "NSSegmentItemBezelView")) b.needsDisplay = YES;
+}
+@implementation TPS_NSSegmentItemView_sp
+- (void)setSelected:(BOOL)s { ZKOrig(void, s); sp_seg_dirty(self); }
+- (void)setHighlighted:(BOOL)h { ZKOrig(void, h); sp_seg_dirty(self); }
+- (void)setEnabled:(BOOL)e { ZKOrig(void, e); sp_seg_dirty(self); }
+@end
 
 static void sp_kv(NSView *cv, id o, NSString *k, id val) {
     if (!o) return;
@@ -7093,10 +7361,53 @@ static void sp_undo(NSView *cv) {
     objc_setAssociatedObject(cv, &kSPTouchedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-static void sp_box_draw(NSView *in, NSView *acc, NSView *cv, BOOL fill) {
-    if (!acc || !cv || acc.hidden || acc.window != in.window) return;
-    NSRect a = [acc convertRect:acc.bounds toView:nil], c = [cv convertRect:cv.bounds toView:nil];
-    NSRect art = NSMakeRect(NSMinX(c) + 7, NSMinY(a) - 4, NSWidth(c) - 14, NSHeight(a) + 10);
+static BOOL sp_on(id p, BOOL *exp) {
+    SEL an = sel_registerName("_animatingExpandCollapse");
+    *exp = ((BOOL (*)(id, SEL))objc_msgSend)(p, @selector(isExpanded));
+    return *exp && !([p respondsToSelector:an] && ((BOOL (*)(id, SEL))objc_msgSend)(p, an));
+}
+static void sp_unkv(id o, NSString *k) {
+    id v = [objc_getAssociatedObject(o, &kSPSavedKey) objectForKey:k];
+    if (v && v != NSNull.null && ![[o valueForKey:k] isEqual:v]) [o setValue:v forKey:k];
+}
+static void sp_ekv(NSView *cv, id o, NSString *k, id val) {
+    if (!o) return;
+    NSMutableOrderedSet *s = objc_getAssociatedObject(cv, &kSPExpKey);
+    if (!s) { s = [NSMutableOrderedSet orderedSet]; objc_setAssociatedObject(cv, &kSPExpKey, s, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    [s addObject:@[o, k]];
+    sp_kv(cv, o, k, val);
+}
+static void sp_exp_off(NSView *cv) {
+    NSOrderedSet *s = objc_getAssociatedObject(cv, &kSPExpKey);
+    for (int pass = 0; pass < 2; pass++)
+        for (NSArray *e in s) {
+            BOOL ours = [e[1] isEqualToString:@"active"] && [[objc_getAssociatedObject(e[0], &kSPSavedKey) objectForKey:@"active"] isEqual:@NO];
+            if (ours == !pass) sp_unkv(e[0], e[1]);
+        }
+}
+static NSLayoutConstraint *sp_find(NSView *in, id a, NSLayoutAttribute aa, id b, NSLayoutAttribute ba) {
+    for (NSLayoutConstraint *c in in.constraints)
+        if (c.class == NSLayoutConstraint.class && c.active && c.firstItem == a && c.firstAttribute == aa && c.secondItem == b && (!b || c.secondAttribute == ba)) return c;
+    return nil;
+}
+static NSMutableDictionary *sp_cons(NSView *cv) {
+    NSMutableDictionary *d = objc_getAssociatedObject(cv, &kSPConsKey);
+    if (!d) { d = [NSMutableDictionary dictionary]; objc_setAssociatedObject(cv, &kSPConsKey, d, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    return d;
+}
+static NSLayoutConstraint *sp_con(NSView *cv, NSString *name, id a, id b, NSLayoutConstraint *(^get)(void)) {
+    if (!a) return nil;
+    NSMutableDictionary *d = sp_cons(cv);
+    NSLayoutConstraint *c = d[name];
+    if (c && c.firstItem == a && c.secondItem == b) return c;
+    if (c) objc_setAssociatedObject(c, &kSPSavedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return d[name] = get();
+}
+
+static void sp_box_draw(NSView *in, NSView *acc, BOOL fill, BOOL tall) {
+    if (!acc || acc.hidden || acc.window != in.window) return;
+    NSRect a = [acc convertRect:acc.bounds toView:nil];
+    NSRect art = NSMakeRect(NSMinX(a) + 7, NSMinY(a) - (tall ? 12 : 4), NSWidth(a) - 14, NSHeight(a) + (tall ? 18 : 10));
     NSRect clip = in.bounds;
     if (fill) clip = NSIntersectionRect(clip, [in convertRect:NSMakeRect(NSMinX(art), NSMinY(art), NSWidth(art), NSMaxY(a) - NSMinY(art)) fromView:nil]);
     [NSGraphicsContext saveGraphicsState];
@@ -7104,22 +7415,26 @@ static void sp_box_draw(NSView *in, NSView *acc, NSView *cv, BOOL fill) {
     cto_nine(@"savepanel-groupbox", [in convertRect:art fromView:nil], in, 8, 8, 7, 7);
     [NSGraphicsContext restoreGraphicsState];
 }
-@interface TPSSPFill : NSView @property (weak) NSView *boxAcc, *boxCV; @end
+@interface TPSSPFill : NSView @property (weak) NSView *boxAcc; @property int nav; @end
 @implementation TPSSPFill
 - (NSView *)hitTest:(NSPoint)p { return nil; }
 - (BOOL)isOpaque { return YES; }
 - (void)drawRect:(NSRect)r {
-    [iw_gray(237) setFill]; NSRectFill(NSIntersectionRect(r, self.bounds));
-    sp_box_draw(self, self.boxAcc, self.boxCV, YES);
+    NSRect b = self.bounds;
+    [iw_gray(237) setFill]; NSRectFill(NSIntersectionRect(r, b));
+    if (self.nav == 1) { [iw_gray(138) setFill]; NSRectFill(NSMakeRect(0, 43, NSWidth(b), 1)); }
+    if (self.nav) { [iw_gray(169) setFill]; NSRectFill(NSMakeRect(0, self.nav == 1 ? 0 : NSHeight(b) - 1, NSWidth(b), 1)); }
+    sp_box_draw(self, self.boxAcc, YES, self.nav != 0);
+    if (self.nav == 2) iw_art(@"savepanel-grip", NSMakeRect(NSMaxX(b) - 15, NSMinY(b), 15, 15), 1);
 }
 @end
-@interface TPSSPBox : NSView @property (weak) NSView *boxAcc, *boxCV; @end
+@interface TPSSPBox : NSView @property (weak) NSView *boxAcc; @end
 @implementation TPSSPBox
 - (NSView *)hitTest:(NSPoint)p { return nil; }
-- (void)drawRect:(NSRect)r { sp_box_draw(self, self.boxAcc, self.boxCV, NO); }
+- (void)drawRect:(NSRect)r { sp_box_draw(self, self.boxAcc, NO, NO); }
 @end
 @interface NSView (TPSPrivate) - (void)_windowChangedKeyState; @end
-@interface TPSSPDisclosure : NSButton @property (weak) NSButton *orig; @end
+@interface TPSSPDisclosure : NSButton @property (weak) NSButton *orig; @property BOOL up; @end
 @implementation TPSSPDisclosure
 - (instancetype)init {
     if ((self = [super initWithFrame:NSMakeRect(0, 0, 29, 26)])) {
@@ -7132,22 +7447,178 @@ static void sp_box_draw(NSView *in, NSView *acc, NSView *cv, BOOL fill) {
 - (BOOL)wantsUpdateLayer { return NO; }
 - (void)_windowChangedKeyState { [super _windowChangedKeyState]; self.needsDisplay = YES; }
 - (void)drawRect:(NSRect)r {
-    NSString *a = !self.isEnabled ? @"savepanel-disclosure-disabled" : self.cell.isHighlighted ? @"savepanel-disclosure-pressed" : sp_key(self) ? @"savepanel-disclosure" : @"savepanel-disclosure-inactive";
+    NSString *a = !self.isEnabled ? @"-disabled" : self.cell.isHighlighted ? @"-pressed" : sp_key(self) ? @"" : @"-inactive";
+    a = [NSString stringWithFormat:@"savepanel-disclosure%@%@", self.up ? @"-up" : @"", a];
     iw_art(a, NSMakeRect(NSMinX(self.bounds) + 1, self.isFlipped ? NSMinY(self.bounds) : NSMaxY(self.bounds) - 26, 27, 26), 1);
 }
 - (void)tps_click:(id)s { NSButton *o = self.orig; if (o.action) [NSApp sendAction:o.action to:o.target from:o]; }
 @end
 
+static void sp_exp(NSView *cv, id p, NSDictionary<NSString *, NSView *> *ids, NSDictionary<NSString *, NSView *> *cls, BOOL exp, BOOL on) {
+    NSMutableDictionary *cd = sp_cons(cv);
+    if (!on) {
+        sp_exp_off(cv);
+        if (!exp) {
+            objc_setAssociatedObject(p, &kSPSizedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            for (NSString *k in @[@"ov00", @"ov01", @"ov10", @"ov11"]) objc_setAssociatedObject(cd[k], &kSPSavedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+    NSView *guts = ids[@"FIFinderViewGuts"], *bc = cls[@"bc"], *top = ids[@"Top Browser Overlay Visual Effect View"], *bot = ids[@"Bottom Browser Overlay Visual Effect View"];
+    NSView *mc = ids[@"_messageContainer"], *msg = ids[@"_messageTextField"], *fn = ids[@"fileNameContainer"], *field = ids[@"saveAsNameTextField"];
+    NSView *tb = ids[@"TopBar"], *wb = ids[@"Where Buttons"], *pop = ids[@"WherePopUp"], *bar = ids[@"OSPButtonBar"], *nf = ids[@"NewFolderButton"];
+    NSView *lst = cls[@"FI_TSegmentedControl"].superview, *srch = cls[@"FI_TSuggestionsSearchField"], *left = nf.superview, *right = ids[@"CancelButton"].superview;
+    NSScrollView *sbs = (NSScrollView *)cls[@"FI_TSidebarScrollView"];
+    NSLayoutAttribute L = NSLayoutAttributeLeading, T = NSLayoutAttributeTrailing, TP = NSLayoutAttributeTop, B = NSLayoutAttributeBottom,
+                      W = NSLayoutAttributeWidth, H = NSLayoutAttributeHeight, CX = NSLayoutAttributeCenterX, CY = NSLayoutAttributeCenterY;
+    #define SP_FK(name, in, a, aa, b, ba) sp_con(cv, name, a, b, ^{ return sp_find(in, a, aa, b, ba); })
+    NSView *ovs[] = {top, bot};
+    NSLayoutAttribute hz[] = {L, T};
+    for (int i = 0; i < 2 && guts && bc; i++) for (int j = 0; j < 2; j++) {
+        NSView *ov = ovs[i];
+        NSLayoutAttribute at = hz[j];
+        NSString *k = [NSString stringWithFormat:@"ov%d%d", i, j];
+        NSLayoutConstraint *fk = sp_find(guts, ov, at, bc, at);
+        if (fk) { cd[k] = fk; sp_kv(cv, fk, @"active", @NO); }
+        if (!cd[k]) continue;
+        sp_ekv(cv, sp_con(cv, [@"+" stringByAppendingString:k], ov, guts, ^{ return j ? [ov.trailingAnchor constraintEqualToAnchor:guts.trailingAnchor] : [ov.leadingAnchor constraintEqualToAnchor:guts.leadingAnchor]; }), @"active", @YES);
+    }
+    NSLayoutConstraint *wcx = tb ? SP_FK(@"wcx", tb, wb, CX, tb, CX) : nil;
+    if (wcx) {
+        sp_ekv(cv, wcx, @"active", @NO);
+        sp_ekv(cv, sp_con(cv, @"+wl", wb, tb, ^{ return [wb.leadingAnchor constraintEqualToAnchor:tb.leadingAnchor constant:162]; }), @"active", @YES);
+    }
+    if (top && field) {
+        sp_ekv(cv, SP_FK(@"xpop", top, pop, L, field, L), @"active", @NO);
+        sp_ekv(cv, SP_FK(@"xwb", top, wb, T, field, T), @"active", @NO);
+    }
+    if (nf) sp_ekv(cv, sp_con(cv, @"+nw", nf, nil, ^{ NSLayoutConstraint *c = [nf.widthAnchor constraintEqualToConstant:101]; c.priority = 999; return c; }), @"active", @YES);
+    sp_ekv(cv, SP_FK(@"msg", mc, msg, TP, mc, TP), @"constant", @14);
+    sp_ekv(cv, SP_FK(@"msgb", mc, mc, B, msg, B), @"constant", @(MAX(0, 14 - ceil(msg.intrinsicContentSize.height))));
+    sp_ekv(cv, SP_FK(@"row", fn, field.superview, TP, fn, TP), @"constant", @17);
+    sp_ekv(cv, SP_FK(@"fnh", fn, fn, H, nil, 0), @"constant", @39);
+    sp_ekv(cv, SP_FK(@"fcx", fn, field, CX, fn, CX), @"constant", @(-0.5));
+    sp_ekv(cv, SP_FK(@"tbh", tb, tb, H, nil, 0), @"constant", @57);
+    sp_ekv(cv, SP_FK(@"lcy", tb, lst, CY, tb, CY), @"constant", @8.5);
+    sp_ekv(cv, SP_FK(@"wcy", tb, wb, CY, tb, CY), @"constant", @7.5);
+    sp_ekv(cv, SP_FK(@"scy", tb, srch, CY, tb, CY), @"constant", @8.5);
+    sp_ekv(cv, SP_FK(@"ll", tb, lst, L, tb, L), @"constant", @13);
+    CGFloat avail = MAX(130, NSWidth(cv.bounds) - 407), d = MAX(0, avail - 230);
+    sp_ekv(cv, SP_FK(@"st", tb, tb, T, srch, T), @"constant", @9);
+    sp_ekv(cv, SP_FK(@"sw", srch, srch, W, nil, 0), @"constant", @(avail - d));
+    sp_ekv(cv, SP_FK(@"pw", pop, pop, W, nil, 0), @"constant", @(MIN(233 + d, 280) - 7));
+    sp_ekv(cv, SP_FK(@"bt", bar, left, TP, bar, TP), @"constant", @23);
+    sp_ekv(cv, SP_FK(@"bb", bar, bar, B, left, B), @"constant", @13);
+    sp_ekv(cv, SP_FK(@"bl", bar, left, L, bar, L), @"constant", @22);
+    sp_ekv(cv, SP_FK(@"br", bar, bar, T, right, T), @"constant", @22);
+    NSLayoutGuide *ig = nil;
+    for (NSLayoutConstraint *c in guts.constraints)
+        if (!ig && [c.firstItem isKindOfClass:NSLayoutGuide.class] && c.firstAttribute == TP && c.secondItem == top && c.secondAttribute == B) ig = c.firstItem;
+    sp_ekv(cv, SP_FK(@"ig", guts, ig, TP, top, B), @"constant", @(-1));
+    #undef SP_FK
+    if ([right isKindOfClass:NSStackView.class]) sp_ekv(cv, right, @"spacing", @12);
+    NSStackView *bs = (NSStackView *)ids[@"bottomStackView"];
+    if ([bs isKindOfClass:NSStackView.class]) { NSEdgeInsets e = bs.edgeInsets; e.top = 14; sp_ekv(cv, bs, @"edgeInsets", [NSValue valueWithEdgeInsets:e]); }
+    sp_ekv(cv, cls[@"FIArrangeByPopUp"], @"hidden", @YES);
+    if (sbs && top && bot) {
+        sp_ekv(cv, sbs, @"automaticallyAdjustsContentInsets", @NO);
+        sp_ekv(cv, sbs, @"contentInsets", [NSValue valueWithEdgeInsets:NSEdgeInsetsMake(NSHeight(top.frame), 0, NSHeight(bot.frame), 0)]);
+    }
+    for (NSString *k in @[@"Horizontal Line at top", @"Horizontal Line at bottom"]) sp_kv(cv, ids[k], @"alphaValue", @0);
+    if (!objc_getAssociatedObject(p, &kSPSizedKey) && [p isKindOfClass:NSWindow.class]) {
+        objc_setAssociatedObject(p, &kSPSizedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        __weak NSWindow *wp = p;
+        __weak NSScrollView *ws = sbs;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSWindow *w = wp;
+            BOOL e;
+            if (!w || !sp_on(w, &e)) { if (w) objc_setAssociatedObject(w, &kSPSizedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); return; }
+            @try {
+                [w setContentSize:NSMakeSize(537, 400)];
+                NSView *sv = ws.superview;
+                while (sv && ![sv isKindOfClass:NSSplitView.class]) sv = sv.superview;
+                if (sv.subviews.count > 1) [(NSSplitView *)sv setPosition:159 ofDividerAtIndex:0];
+                [w.contentView layoutSubtreeIfNeeded];
+                iw_walk(w.contentView, ^(NSView *v) {
+                    if (![v isKindOfClass:NSBrowser.class] || ((NSBrowser *)v).lastColumn < 0) return;
+                    NSBrowser *b = (NSBrowser *)v;
+                    for (NSInteger c = 0; c <= b.lastColumn; c++) { NSInteger r = [b selectedRowInColumn:c]; if (r >= 0) [b scrollRowToVisible:r inColumn:c]; }
+                    for (NSView *s in b.subviews) if ([s isKindOfClass:NSScrollView.class]) {
+                        NSClipView *cl = ((NSScrollView *)s).contentView;
+                        NSInteger first = b.lastColumn;
+                        CGFloat room = NSWidth(cl.bounds) - [b widthOfColumn:first];
+                        while (first > 0 && room >= [b widthOfColumn:first - 1]) room -= [b widthOfColumn:--first];
+                        [cl scrollToPoint:NSMakePoint(MAX(0, NSMinX(cl.bounds) + NSMinX([b frameOfColumn:first])), NSMinY(cl.bounds))];
+                        [(NSScrollView *)s reflectScrolledClipView:cl];
+                    }
+                });
+                tps_logf([NSString stringWithFormat:@"savepanel: expanded to %@, sidebar %g", NSStringFromSize([w contentRectForFrameRect:w.frame].size), NSWidth(ws.frame)]);
+            } @catch (NSException *x) { tps_logf([@"savepanel: sizing threw " stringByAppendingString:x.reason ?: @"?"]); }
+        });
+    }
+}
+
+static BOOL sp_segs;
+static void sp_navrow(NSView *cv, NSMutableDictionary<NSString *, NSView *> *ours, NSView *tb, NSView *vo, BOOL on) {
+    TPSSPViewSwitcher *sw = (TPSSPViewSwitcher *)ours[@"viewsw"];
+    static Class vcc;
+    static BOOL enc;
+    if (!vcc && (vcc = objc_getClass("FIViewOptionsPopUpController"))) {
+        Method m1 = class_getInstanceMethod(vcc, sel_registerName("viewStyle")), m2 = class_getInstanceMethod(vcc, sel_registerName("containerController"));
+        enc = m1 && m2 && !strcmp(method_getTypeEncoding(m1), "i16@0:8") && !strcmp(method_getTypeEncoding(m2), "@16@0:8");
+        if (!enc) tps_log("savepanel: FIViewOptionsPopUpController changed, no view switcher");
+    }
+    id vc = vo.nextResponder;
+    if (!on || !tb || !enc || !sp_segs || ![vc isKindOfClass:vcc]) { if (sw && !sw.hidden) sw.hidden = YES; return; }
+    if (!sw || sw.superview != tb) {
+        [sw removeFromSuperview];
+        sw = [TPSSPViewSwitcher new];
+        sw.segmentCount = 3;
+        sw.segmentStyle = NSSegmentStyleSeparated;
+        sw.trackingMode = NSSegmentSwitchTrackingSelectOne;
+        NSArray<NSString *> *gn = @[@"icon", @"list", @"column"], *ax = @[@"Icon", @"List", @"Columns"];
+        for (NSInteger i = 0; i < 3; i++) {
+            [sw setWidth:25 forSegment:i];
+            NSImage *g = [tl_glyph_image(gn[i]) copy];
+            g.accessibilityDescription = ax[i];
+            [sw setImage:g forSegment:i];
+        }
+        sw.target = sw;
+        sw.action = @selector(tps_pick:);
+        sw.translatesAutoresizingMaskIntoConstraints = NO;
+        [tb addSubview:sw];
+        [NSLayoutConstraint activateConstraints:@[[sw.widthAnchor constraintEqualToConstant:79], [sw.heightAnchor constraintEqualToConstant:24],
+                                                 [sw.leadingAnchor constraintEqualToAnchor:tb.leadingAnchor constant:72], [sw.centerYAnchor constraintEqualToAnchor:tb.centerYAnchor constant:8.5]]];
+        ours[@"viewsw"] = sw;
+    }
+    sw.container = ((id (*)(id, SEL))objc_msgSend)(vc, sel_registerName("containerController"));
+    sw.model = vc;
+    [sw tps_sync];
+    if (sw.hidden) sw.hidden = NO;
+    sp_ekv(cv, vo, @"hidden", @YES);
+}
+
 static void sp_style(NSView *cv) {
     NSMutableDictionary<NSString *, NSView *> *ours = objc_getAssociatedObject(cv, &kSPOursKey);
-    if (!sp_panel(cv)) {
+    id p = sp_panel(cv);
+    if (!p) {
+        sp_exp_off(cv);
         sp_undo(cv);
         for (NSView *o in ours.allValues) if (!o.hidden) o.hidden = YES;
         return;
     }
     if (!ours) { ours = [NSMutableDictionary dictionary]; objc_setAssociatedObject(cv, &kSPOursKey, ours, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-    NSMutableDictionary<NSString *, NSView *> *ids = [NSMutableDictionary dictionary];
-    iw_walk(cv, ^(NSView *v) { if (v.identifier.length && !ids[v.identifier]) ids[v.identifier] = v; });
+    BOOL exp, on = sp_on(p, &exp);
+    static Class kc[5], bvc;
+    static NSString *kn[5] = {@"FI_TSidebarScrollView", @"FI_TSuggestionsSearchField", @"FIArrangeByPopUp", @"FI_TSegmentedControl", @"FIViewOptionsPopUp"};
+    if (!bvc) { for (int i = 0; i < 5; i++) kc[i] = objc_getClass(kn[i].UTF8String); bvc = objc_getClass("FI_TBrowserViewContainerController"); }
+    NSMutableDictionary<NSString *, NSView *> *ids = [NSMutableDictionary dictionary], *cls = [NSMutableDictionary dictionary];
+    iw_walk(cv, ^(NSView *v) {
+        if (v.identifier.length && !ids[v.identifier]) ids[v.identifier] = v;
+        if (!on) return;
+        for (int i = 0; i < 5; i++) if (kc[i] && !cls[kn[i]] && [v isKindOfClass:kc[i]]) cls[kn[i]] = v;
+        if (bvc && !cls[@"bc"] && [v.nextResponder isKindOfClass:bvc]) cls[@"bc"] = v;
+    });
     #define SP_ID(cls, name) ([ids[name] isKindOfClass:cls.class] ? (cls *)ids[name] : nil)
 
     for (NSString *k in @[@"Top Browser Overlay Visual Effect View", @"Bottom Browser Overlay Visual Effect View"]) {
@@ -7192,20 +7663,23 @@ static void sp_style(NSView *cv) {
         box.translatesAutoresizingMaskIntoConstraints = NO;
         [cv addSubview:box];
         [NSLayoutConstraint activateConstraints:@[[box.topAnchor constraintEqualToAnchor:acc.topAnchor constant:-6], [box.bottomAnchor constraintEqualToAnchor:acc.topAnchor],
-                                                 [box.leadingAnchor constraintEqualToAnchor:cv.leadingAnchor constant:7], [box.trailingAnchor constraintEqualToAnchor:cv.trailingAnchor constant:-7]]];
+                                                 [box.leadingAnchor constraintEqualToAnchor:acc.leadingAnchor constant:7], [box.trailingAnchor constraintEqualToAnchor:acc.trailingAnchor constant:-7]]];
         ours[@"box"] = box;
     }
-    if (box) { box.boxAcc = acc; box.boxCV = cv; if (box.hidden) box.hidden = NO; box.needsDisplay = YES; }
-    for (NSString *k in @[@"Top Browser Overlay Visual Effect View", @"Bottom Browser Overlay Visual Effect View"]) {
-        TPSSPFill *f = (TPSSPFill *)ours[k];
+    if (box) { box.boxAcc = acc; if (box.hidden) box.hidden = NO; box.needsDisplay = YES; }
+    NSArray<NSString *> *ovk = @[@"Top Browser Overlay Visual Effect View", @"Bottom Browser Overlay Visual Effect View"];
+    for (NSUInteger i = 0; i < ovk.count; i++) {
+        TPSSPFill *f = (TPSSPFill *)ours[ovk[i]];
         BOOL holds = acc && [acc isDescendantOf:f.superview];
-        if (f.boxAcc != (holds ? acc : nil)) { f.boxAcc = holds ? acc : nil; f.boxCV = cv; }
+        int nav = on ? (int)i + 1 : 0;
+        if (f.boxAcc != (holds ? acc : nil)) f.boxAcc = holds ? acc : nil;
+        if (f.nav != nav) { f.nav = nav; f.needsDisplay = YES; }
         if (holds) f.needsDisplay = YES;
     }
 
-    NSButton *orig = SP_ID(NSButton, @"Collapse Button");
-    NSView *row = ids[@"fileNameContainer"];
     TPSSPDisclosure *d = (TPSSPDisclosure *)ours[@"disc"];
+    NSButton *orig = SP_ID(NSButton, @"Collapse Button") ?: d.orig;
+    NSView *row = ids[@"fileNameContainer"];
     if (orig && field && row && (!d || d.superview != row)) {
         [d removeFromSuperview];
         d = [TPSSPDisclosure new];
@@ -7219,9 +7693,12 @@ static void sp_style(NSView *cv) {
         if (d.hidden) d.hidden = NO;
         if (d.enabled != orig.enabled) d.enabled = orig.enabled;
         if (![d.accessibilityLabel isEqualToString:orig.accessibilityLabel]) d.accessibilityLabel = orig.accessibilityLabel;
-        sp_kv(cv, SP_ID(NSStackView, @"Where Buttons"), @"detachesHiddenViews", @NO);
+        if (d.up != exp) { d.up = exp; d.needsDisplay = YES; }
+        sp_kv(cv, SP_ID(NSStackView, @"Where Buttons"), @"detachesHiddenViews", @(exp));
         sp_kv(cv, orig, @"hidden", @YES);
     }
+    sp_exp(cv, p, ids, cls, exp, on);
+    sp_navrow(cv, ours, ids[@"TopBar"], cls[@"FIViewOptionsPopUp"], on);
     #undef SP_ID
 }
 
@@ -7243,6 +7720,13 @@ static void sp_dump(NSView *cv) {
     if (cv.window) tps_dump_window(cv.window);
 }
 
+static void sp_sgt_install(void) {
+    static BOOL done;
+    if (done || !sp_service || !objc_getClass("SGTSearchFieldCell")) return;
+    done = YES;
+    tps_logf([NSString stringWithFormat:@"install: savepanel SGTSearchFieldCell %@", ZKSwizzle(TPS_SGTSearchFieldCell, SGTSearchFieldCell) ? @"OK" : @"FAILED"]);
+}
+
 @interface TPS_NSOpenAndSavePanelContentView_sp : NSView @end
 @implementation TPS_NSOpenAndSavePanelContentView_sp
 - (void)layout {
@@ -7250,24 +7734,43 @@ static void sp_dump(NSView *cv) {
     static BOOL busy;
     if (busy) return;
     busy = YES;
+    @try { sp_sgt_install(); } @catch (NSException *e) { tps_logf([@"install: savepanel SGTSearchFieldCell threw " stringByAppendingString:e.reason ?: @"?"]); }
     static NSUInteger passes;
-    if (++passes == 200 || passes == 2000) tps_logf([NSString stringWithFormat:@"savepanel: %lu layout passes (a relayout loop?)", (unsigned long)passes]);
+    static CFAbsoluteTime last;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - last > 1) passes = 0;
+    last = now;
+    if (++passes == 1000) tps_log("savepanel: 1000 layout passes without a 1-s pause (a relayout loop?)");
     @try { sp_style(self); sp_dump(self); } @catch (NSException *e) { tps_logf([@"savepanel: style threw " stringByAppendingString:e.reason ?: @"?"]); }
     busy = NO;
 }
 @end
 
+static NSView *sp_cv_of(NSWindow *w) {
+    __block NSView *cv = sp_content(w.contentView);
+    if (!cv) iw_walk(w.contentView, ^(NSView *v) { if (!cv && iw_is(v, "NSOpenAndSavePanelContentView")) cv = v; });
+    return cv;
+}
+static void sp_anim_end(NSWindow *w) {
+    if ([objc_getAssociatedObject(w, &kSPFinderKey) boolValue]) sp_cv_of(w).needsLayout = YES;
+}
 @interface TPS_NSRemoteSavePanel_sp : NSPanel @end
 @implementation TPS_NSRemoteSavePanel_sp
 - (void)_configureAll {
     ZKOrig(void);
-    __block NSView *cv = sp_content(self.contentView);
-    if (!cv) iw_walk(self.contentView, ^(NSView *v) { if (!cv && iw_is(v, "NSOpenAndSavePanelContentView")) cv = v; });
+    NSView *cv = sp_cv_of(self);
     if (!cv) return;
     TPSWeakBox *b = [TPSWeakBox new];
     b.obj = self;
     objc_setAssociatedObject(cv, &kSPPanelKey, b, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
+- (void)_markExpandAnimationEnd { ZKOrig(void); sp_anim_end(self); }
+- (void)_writeExpandedFrameSize { if (![objc_getAssociatedObject(self, &kSPFinderKey) boolValue]) ZKOrig(void); }
+@end
+@interface TPS_NSLocalSavePanel_sp : NSPanel @end
+@implementation TPS_NSLocalSavePanel_sp
+- (void)_markExpandAnimationEnd { ZKOrig(void); sp_anim_end(self); }
+- (void)_writeExpandedFrameSize { if (![objc_getAssociatedObject(self, &kSPFinderKey) boolValue]) ZKOrig(void); }
 @end
 
 @interface TPS_NSButtonCell_sp : NSButtonCell @end
@@ -7321,7 +7824,118 @@ static void sp_dump(NSView *cv) {
 - (BOOL)wantsUpdateLayer { return sp_kind(self) == 3 ? NO : ZKOrig(BOOL); }
 @end
 
+@interface TPS_FI_TListNameField_sp : NSTextField @end
+static void sp_dim(NSTextField *t) {
+    static Class cc;
+    if (!cc) cc = objc_getClass("FI_TColumnCellView");
+    SEL d = sel_registerName("isDimmed");
+    if (cc && [t.superview isKindOfClass:cc] && sp_fwin(t) && [t respondsToSelector:d] && ((BOOL (*)(id, SEL))objc_msgSend)(t, d)) t.textColor = iw_gray(128);
+}
+@implementation TPS_FI_TListNameField_sp
+- (void)updateTextColor { ZKOrig(void); sp_dim(self); }
+- (void)viewDidMoveToWindow { ZKOrig(void); sp_dim(self); }
+@end
+
+@interface TPS_FI_TColumnRowView_sp : NSTableRowView @end
+@implementation TPS_FI_TColumnRowView_sp
+- (void)layout { ZKOrig(void); if (sp_fwin(self)) cv_style_row(self); }
+- (void)setSelected:(BOOL)s { ZKOrig(void, s); if (sp_fwin(self)) cv_style_row(self); }
+- (void)setEmphasized:(BOOL)e { ZKOrig(void, e); if (sp_fwin(self)) cv_style_row(self); }
+@end
+
+static void sp_browser_install(void) {
+    if (!objc_getClass("FI_TColumnView")) dlopen("/System/Library/PrivateFrameworks/FinderKit.framework/FinderKit", RTLD_NOW);
+    cv_service = YES;
+    struct { const char *name; BOOL ok; } r[] = {
+        {"FI_TColumnView", objc_getClass("FI_TColumnView") && ZKSwizzle(TPS_TColumnView, FI_TColumnView)},
+        {"FI_TColumnViewController", objc_getClass("FI_TColumnViewController") && ZKSwizzle(TPS_TColumnViewController, FI_TColumnViewController)},
+        {"FI_TBrowserTableView", objc_getClass("FI_TBrowserTableView") && ZKSwizzle(TPS_TBrowserTableView, FI_TBrowserTableView)},
+        {"FI_TBrowserColumnView", objc_getClass("FI_TBrowserColumnView") && ZKSwizzle(TPS__NSBrowserColumnView, FI_TBrowserColumnView)},
+        {"FI_TColumnRowView", objc_getClass("FI_TColumnRowView") && ZKSwizzle(TPS_FI_TColumnRowView_sp, FI_TColumnRowView)},
+        {"FI_TColumnCellView", objc_getClass("FI_TColumnCellView") && ZKSwizzle(TPS_TColumnCellView, FI_TColumnCellView)},
+        {"FI_TListNameField", objc_getClass("FI_TListNameField") && ZKSwizzle(TPS_FI_TListNameField_sp, FI_TListNameField)}};
+    NSMutableString *m = [NSMutableString stringWithString:@"install: savepanel browser"];
+    for (size_t i = 0; i < sizeof r / sizeof r[0]; i++) [m appendFormat:@" %s %@", r[i].name, r[i].ok ? @"OK" : @"FAILED"];
+    tps_logf(m);
+}
+
+static char kSPZoneKey;
+static BOOL sb_fk_devfirst;
+@interface TPS_FI_TSidebarView_sp : NSOutlineView @end
+@implementation TPS_FI_TSidebarView_sp
+- (double)_uncachedRowHeightForRow:(long long)row {
+    double h = ZKOrig(double, row);
+    return h > 0 && sb_window(self.window) ? sb_height(self.delegate, NULL, self, [self itemAtRow:row]) : h;
+}
+- (void)layout {
+    ZKOrig(void);
+    if (objc_getAssociatedObject(self, &kSPZoneKey) || !sb_window(self.window)) return;
+    objc_setAssociatedObject(self, &kSPZoneKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak NSOutlineView *ov = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        SEL rp = sel_registerName("repopulateReadZoneOrderFromPrefs:");
+        id d = ov.delegate;
+        @try { if ([d respondsToSelector:rp]) ((void (*)(id, SEL, BOOL))objc_msgSend)(d, rp, YES); }
+        @catch (NSException *x) { tps_logf([@"savepanel: sidebar repopulate threw " stringByAppendingString:x.reason ?: @"?"]); }
+    });
+}
+@end
+@interface TPS_FI_TSidebarSplitViewController_sp : NSSplitViewController @end
+@implementation TPS_FI_TSidebarSplitViewController_sp
+- (void)saveSidebarColumnWidthToDisk:(double)w didUserResizeSidebar:(BOOL)user {
+    if (sb_window(self.viewIfLoaded.window)) objc_setAssociatedObject(self, &kSPFinderKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (![objc_getAssociatedObject(self, &kSPFinderKey) boolValue]) ZKOrig(void, w, user);
+}
+@end
+static BOOL sp_zone_order(Class vc) {
+    Class ud = objc_getClass("FI_TUserDefaults");
+    SEL as = sel_registerName("arrayForRegID:"), us = sel_registerName("updateZoneListToMatchPrefs:"), sb = sel_registerName("sidebar");
+    Method am = ud ? class_getClassMethod(ud, as) : NULL, um = vc ? class_getInstanceMethod(vc, us) : NULL;
+    if (!am || !um || strcmp(method_getTypeEncoding(am), "@20@0:8i16") || strcmp(method_getTypeEncoding(um), "v20@0:8B16")) return NO;
+    id (*ao)(id, SEL, int) = (void *)method_getImplementation(am);
+    void (*uo)(id, SEL, BOOL) = (void *)method_getImplementation(um);
+    method_setImplementation(am, imp_implementationWithBlock(^id(id me, int rid) {
+        return rid == 0x154 && sb_fk_devfirst ? @[@"devices", @"favorites", @"icloud_drive", @"tags"] : ao(me, as, rid);
+    }));
+    method_setImplementation(um, imp_implementationWithBlock(^(id me, BOOL read) {
+        BOOL prev = sb_fk_devfirst;
+        NSView *ov = [me respondsToSelector:sb] ? ((id (*)(id, SEL))objc_msgSend)(me, sb) : nil;
+        sb_fk_devfirst = [ov isKindOfClass:NSView.class] && sb_window(ov.window);
+        uo(me, us, read);
+        sb_fk_devfirst = prev;
+    }));
+    return YES;
+}
+static void sp_sidebar_install(void) {
+    Class vc = objc_getClass("FI_TSidebarViewController");
+    if (!vc || !objc_getClass("FI_TSidebarView")) { tps_log("install: savepanel sidebar FAILED (no FinderKit sidebar)"); return; }
+    sb_in_service = YES;
+    struct { const char *name; BOOL ok; } r[] = {
+        {"FI_TSidebarView", ZKSwizzle(TPS_TSidebarView, FI_TSidebarView) && ZKSwizzle(TPS_FI_TSidebarView_sp, FI_TSidebarView)},
+        {"FI_TSidebarItemCell", objc_getClass("FI_TSidebarItemCell") && ZKSwizzle(TPS_TSidebarItemCell, FI_TSidebarItemCell)},
+        {"FI_TImageView", objc_getClass("FI_TImageView") && ZKSwizzle(TPS_TImageView_sidebar, FI_TImageView)},
+        {"NSTableRowView", ZKSwizzle(TPS_NSTableRowView_sidebar, NSTableRowView)},
+        {"width", objc_getClass("FI_TSidebarSplitViewController") && ZKSwizzle(TPS_FI_TSidebarSplitViewController_sp, FI_TSidebarSplitViewController)},
+        {"zone-order", sp_zone_order(vc)},
+        {"zones", sb_hide_zones(vc, YES)},
+        {"rows", sb_vc_hooks(vc)}};
+    NSMutableString *m = [NSMutableString stringWithString:@"install: savepanel sidebar"];
+    for (size_t i = 0; i < sizeof r / sizeof r[0]; i++) [m appendFormat:@" %s %@", r[i].name, r[i].ok ? @"OK" : @"FAILED"];
+    tps_logf(m);
+}
+
+static BOOL sp_finder_process(void) {
+    if (getenv("TPS_SAVEPANEL_HARNESS")) return YES;
+    pid_t (*rp)(pid_t) = (pid_t (*)(pid_t))dlsym(RTLD_DEFAULT, "responsibility_get_pid_responsible_for_pid");
+    char path[PROC_PIDPATHINFO_MAXSIZE];
+    pid_t r = rp ? rp(getpid()) : -1;
+    return r > 0 && proc_pidpath(r, path, sizeof path) > 0 && !strcmp(path, "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder");
+}
+
 void savepanel_install(void) {
+    static BOOL done;
+    if (done) return;
+    done = YES;
     const char *need[] = {"NSOpenAndSavePanelContentView", "NSRemoteSavePanel"};
     for (int i = 0; i < 2; i++) if (!objc_getClass(need[i])) { tps_logf([NSString stringWithFormat:@"install: savepanel FAILED (no %s)", need[i]]); return; }
     BOOL ok = ZKSwizzle(TPS_NSOpenAndSavePanelContentView_sp, NSOpenAndSavePanelContentView);
@@ -7331,7 +7945,19 @@ void savepanel_install(void) {
     ok &= ZKSwizzle(TPS_NSTextFieldCell_sp, NSTextFieldCell);
     ok &= ZKSwizzle(TPS_NSButton_sp, NSButton);
     ok &= ZKSwizzle(TPS_NSTextField_sp, NSTextField);
+    if (getenv("TPS_SAVEPANEL_HARNESS") && objc_getClass("NSLocalSavePanel")) ok &= ZKSwizzle(TPS_NSLocalSavePanel_sp, NSLocalSavePanel);
     tps_log(ok ? "install: savepanel OK" : "install: savepanel FAILED (a swizzle)");
+    if (!sp_finder_process()) { tps_log("install: savepanel browser/sidebar/navrow skipped (not Finder's instance)"); return; }
+    @try { sp_browser_install(); } @catch (NSException *e) { tps_logf([@"install: savepanel browser threw " stringByAppendingString:e.reason ?: @"?"]); }
+    @try { sp_sidebar_install(); } @catch (NSException *e) { tps_logf([@"install: savepanel sidebar threw " stringByAppendingString:e.reason ?: @"?"]); }
+    @try {
+        sp_service = YES;
+        BOOL seg = (!objc_getClass("NSSegmentItemBezelView") || ZKSwizzle(TPS_NSSegmentItemBezelView_sp, NSSegmentItemBezelView))
+                && (!objc_getClass("NSSegmentItemView") || ZKSwizzle(TPS_NSSegmentItemView_sp, NSSegmentItemView));
+        sp_segs = seg;
+        BOOL sf = ZKSwizzle(TPS_NSSearchField_tl, NSSearchField) && ZKSwizzle(TPS_NSSearchFieldCell_tl, NSSearchFieldCell);
+        tps_logf([NSString stringWithFormat:@"install: savepanel navrow segments %@ search %@", seg ? @"OK" : @"FAILED", sf ? @"OK" : @"FAILED"]);
+    } @catch (NSException *e) { tps_logf([@"install: savepanel navrow threw " stringByAppendingString:e.reason ?: @"?"]); }
 }
 
 #pragma mark - savesheet

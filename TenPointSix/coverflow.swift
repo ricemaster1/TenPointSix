@@ -986,8 +986,8 @@ final class TPSLegacyScroller: NSScroller {
         return arrow(at: q) == nil ? ([.knob, .decrementPage, .incrementPage].first { rect(for: $0).contains(q) } ?? .noPart) : .noPart
     }
 
-    private func blit(_ name: String, _ a: CGFloat, _ b: CGFloat) {
-        tpsArt(name)?.draw(in: axis(a, b), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    private func blit(_ name: String, _ a: CGFloat, _ b: CGFloat, _ crop: CGRect? = nil) {
+        tpsArt(name, crop)?.draw(in: axis(a, b), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
     private var pressed: CGFloat = 0 { didSet { if pressed != oldValue { needsDisplay = true } } }
     override func draw(_ dirtyRect: NSRect) {
@@ -1001,13 +1001,20 @@ final class TPSLegacyScroller: NSScroller {
             let c = active ? "" : "-clear"
             NSGraphicsContext.saveGraphicsState()
             axis(k0, k1).clip()
-            if k1 - k0 > 26 {
-                NSGraphicsContext.current?.imageInterpolation = .high
-                blit("scroller-\(v)-knob-middle\(c)", k0 + 13, k1 - 13)
-                NSGraphicsContext.current?.imageInterpolation = .none
+            if k1 - k0 > 26, let tile = tpsArt("scroller-\(v)-stripes\(c)") {
+                let n = vertical ? tile.size.height : tile.size.width
+                NSGraphicsContext.saveGraphicsState()
+                axis(k0 + 13, k1 - 13).clip()
+                var p = active ? 2 + 16 * floor((k0 + 3) / 16) : k0 + 13
+                while p < k1 { tile.draw(in: axis(p, p + n), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil); p += n }
+                NSGraphicsContext.restoreGraphicsState()
             }
-            blit("scroller-\(v)-knob-top\(c)", k0, k0 + 13)
-            blit("scroller-\(v)-knob-bottom\(c)", k1 - 13, k1)
+            let i = active ? CGFloat(Int(k0) % 16) : 0
+            func end(_ e: CGFloat) -> CGRect {
+                vertical ? CGRect(x: 0, y: 26 * i + 13 * e, width: 15, height: 13) : CGRect(x: 13 * e, y: 15 * i, width: 13, height: 15)
+            }
+            blit("scroller-\(v)-knob\(c)", k0, k0 + 13, end(0))
+            blit("scroller-\(v)-knob\(c)", k1 - 13, k1, end(1))
             NSGraphicsContext.restoreGraphicsState()
         }
         if pressed != 0, let art = tpsArt("scroller-arrows-\(v)-pressed") {
