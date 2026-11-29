@@ -2,6 +2,147 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>app</key>
+	<dict>
+		<key>com.apple.ActivityMonitor</key>
+		<string>app-activitymonitor.icns</string>
+		<key>com.apple.AddressBook</key>
+		<string>app-addressbook.icns</string>
+		<key>com.apple.AppStore</key>
+		<string>app-softwareupdate.icns</string>
+		<key>com.apple.Automator</key>
+		<string>app-automator.icns</string>
+		<key>com.apple.BluetoothFileExchange</key>
+		<string>app-bluetoothfileexchange.icns</string>
+		<key>com.apple.BluetoothSetupAssistant</key>
+		<string>app-bluetoothsetupassistant.icns</string>
+		<key>com.apple.CertificateAssistant</key>
+		<string>app-certificateassistant.icns</string>
+		<key>com.apple.Chess</key>
+		<string>app-chess.icns</string>
+		<key>com.apple.ColorSyncUtility</key>
+		<string>app-colorsyncutility.icns</string>
+		<key>com.apple.Console</key>
+		<string>app-console.icns</string>
+		<key>com.apple.DVDPlayer</key>
+		<string>app-dvdplayer.icns</string>
+		<key>com.apple.Dictionary</key>
+		<string>app-dictionary.icns</string>
+		<key>com.apple.DigitalColorMeter</key>
+		<string>app-digitalcolormeter.icns</string>
+		<key>com.apple.DirectoryUtility</key>
+		<string>app-directoryutility.icns</string>
+		<key>com.apple.DiskImageMounter</key>
+		<string>app-diskimagemounter.icns</string>
+		<key>com.apple.DiskUtility</key>
+		<string>app-diskutility.icns</string>
+		<key>com.apple.FaceTime</key>
+		<string>app-ichat.icns</string>
+		<key>com.apple.FolderActionsSetup</key>
+		<string>app-folderactionssetup.icns</string>
+		<key>com.apple.FontBook</key>
+		<string>app-fontbook.icns</string>
+		<key>com.apple.Image_Capture</key>
+		<string>app-imagecapture.icns</string>
+		<key>com.apple.MigrateAssistant</key>
+		<string>app-migrationassistant.icns</string>
+		<key>com.apple.MobileSMS</key>
+		<string>app-ichat.icns</string>
+		<key>com.apple.Music</key>
+		<string>app-itunes.icns</string>
+		<key>com.apple.Notes</key>
+		<string>app-stickies.icns</string>
+		<key>com.apple.Passwords</key>
+		<string>app-keychainaccess.icns</string>
+		<key>com.apple.PhotoBooth</key>
+		<string>app-photobooth.icns</string>
+		<key>com.apple.Preview</key>
+		<string>app-preview.icns</string>
+		<key>com.apple.ProblemReporter</key>
+		<string>app-problemreporter.icns</string>
+		<key>com.apple.QuickTimePlayerX</key>
+		<string>app-quicktimeplayer.icns</string>
+		<key>com.apple.Safari</key>
+		<string>app-safari.icns</string>
+		<key>com.apple.ScreenSharing</key>
+		<string>app-screensharing.icns</string>
+		<key>com.apple.ScriptEditor2</key>
+		<string>app-applescripteditor.icns</string>
+		<key>com.apple.SetupAssistant</key>
+		<string>app-setupassistant.icns</string>
+		<key>com.apple.SoftwareUpdate</key>
+		<string>app-softwareupdate.icns</string>
+		<key>com.apple.Stickies</key>
+		<string>app-stickies.icns</string>
+		<key>com.apple.SystemProfiler</key>
+		<string>app-systemprofiler.icns</string>
+		<key>com.apple.TV</key>
+		<string>app-frontrow.icns</string>
+		<key>com.apple.Terminal</key>
+		<string>app-terminal.icns</string>
+		<key>com.apple.TextEdit</key>
+		<string>app-textedit.icns</string>
+		<key>com.apple.Ticket-Viewer</key>
+		<string>app-ticketviewer.icns</string>
+		<key>com.apple.VoiceOver</key>
+		<string>app-voiceover.icns</string>
+		<key>com.apple.VoiceOverUtility</key>
+		<string>app-voiceoverutility.icns</string>
+		<key>com.apple.airport.airportutility</key>
+		<string>app-airportutility.icns</string>
+		<key>com.apple.archiveutility</key>
+		<string>app-archiveutility.icns</string>
+		<key>com.apple.audio.AudioMIDISetup</key>
+		<string>app-audiomidisetup.icns</string>
+		<key>com.apple.backup.launcher</key>
+		<string>app-timemachine.icns</string>
+		<key>com.apple.bootcampassistant</key>
+		<string>app-bootcampassistant.icns</string>
+		<key>com.apple.calculator</key>
+		<string>app-calculator.icns</string>
+		<key>com.apple.dock</key>
+		<string>app-dock.icns</string>
+		<key>com.apple.exposelauncher</key>
+		<string>app-expose.icns</string>
+		<key>com.apple.finder</key>
+		<string>app-finder.icns</string>
+		<key>com.apple.grapher</key>
+		<string>app-grapher.icns</string>
+		<key>com.apple.helpviewer</key>
+		<string>app-helpviewer.icns</string>
+		<key>com.apple.iCal</key>
+		<string>app-ical.icns</string>
+		<key>com.apple.installer</key>
+		<string>app-installer.icns</string>
+		<key>com.apple.keychainaccess</key>
+		<string>app-keychainaccess.icns</string>
+		<key>com.apple.launchpad.launcher</key>
+		<string>app-dashboard.icns</string>
+		<key>com.apple.mail</key>
+		<string>app-mail.icns</string>
+		<key>com.apple.podcasts</key>
+		<string>app-itunes.icns</string>
+		<key>com.apple.print.PrintCenter</key>
+		<string>app-printersetuputility.icns</string>
+		<key>com.apple.printcenter</key>
+		<string>app-printersetuputility.icns</string>
+		<key>com.apple.reminders</key>
+		<string>app-ical.icns</string>
+		<key>com.apple.screenshot.launcher</key>
+		<string>app-grab.icns</string>
+		<key>com.apple.shortcuts</key>
+		<string>app-automator.icns</string>
+		<key>com.apple.systempreferences</key>
+		<string>app-systempreferences.icns</string>
+		<key>com.apple.wifi.diagnostics</key>
+		<string>app-networkutility.icns</string>
+		<key>com.googlecode.iterm2</key>
+		<string>app-terminal.icns</string>
+		<key>org.x.X11</key>
+		<string>app-x11.icns</string>
+		<key>org.xquartz.X11</key>
+		<string>app-x11.icns</string>
+	</dict>
 	<key>ext</key>
 	<dict>
 		<key>3g2</key>
@@ -15,31 +156,33 @@
 		<key>7z</key>
 		<string>doc-CoreTypes-GenericDocumentIcon.icns</string>
 		<key>aa</key>
-		<string>doc-iTunes-iTunes-audible.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>aac</key>
-		<string>doc-iTunes-iTunes-aac.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>aax</key>
-		<string>doc-iTunes-iTunes-audible.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>abbu</key>
 		<string>doc-AddressBook-backup.icns</string>
 		<key>abcdg</key>
 		<string>doc-AddressBook-vCard.icns</string>
 		<key>abcdp</key>
 		<string>doc-AddressBook-vCard.icns</string>
+		<key>ac3</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>action</key>
 		<string>doc-Automator-AutomatorAction.icns</string>
 		<key>adts</key>
-		<string>doc-iTunes-iTunes-aac.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>afploc</key>
 		<string>doc-Finder-InternetLocationAFP.icns</string>
 		<key>ai</key>
 		<string>doc-Preview-pdf.icns</string>
 		<key>aif</key>
-		<string>doc-iTunes-iTunes-aiff.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>aifc</key>
-		<string>doc-iTunes-iTunes-aiff.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>aiff</key>
-		<string>doc-iTunes-iTunes-aiff.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>alac</key>
 		<string>doc-iTunes-iTunes-generic.icns</string>
 		<key>amr</key>
@@ -93,7 +236,7 @@
 		<key>cc</key>
 		<string>doc-TextEdit-txt.icns</string>
 		<key>cdda</key>
-		<string>doc-iTunes-iTunes-cd.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>cdr</key>
 		<string>doc-DiskImageMounter-diskcopy-doc.icns</string>
 		<key>cel</key>
@@ -158,6 +301,8 @@
 		<string>doc-Installer-metapackage.icns</string>
 		<key>divx</key>
 		<string>doc-QuickTimePlayer-Movie.icns</string>
+		<key>dls</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>dmg</key>
 		<string>doc-DiskImageMounter-diskcopy-doc.icns</string>
 		<key>dmgpart</key>
@@ -184,6 +329,10 @@
 		<string>doc-DVDPlayer-DVDMedia.icns</string>
 		<key>dvdr</key>
 		<string>doc-DiskImageMounter-diskcopy-doc.icns</string>
+		<key>eac3</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
+		<key>ec3</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>eml</key>
 		<string>doc-Mail-document.icns</string>
 		<key>emlx</key>
@@ -215,7 +364,7 @@
 		<key>fish</key>
 		<string>doc-TextEdit-txt.icns</string>
 		<key>flac</key>
-		<string>doc-iTunes-iTunes-generic.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>flc</key>
 		<string>doc-QuickTimePlayer-FLC.icns</string>
 		<key>fli</key>
@@ -352,18 +501,24 @@
 		<string>doc-TextEdit-txt.icns</string>
 		<key>jxl</key>
 		<string>doc-Preview-Generic.icns</string>
+		<key>kar</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>key</key>
 		<string>doc-CoreTypes-GenericDocumentIcon.icns</string>
 		<key>kt</key>
 		<string>doc-TextEdit-txt.icns</string>
 		<key>kts</key>
 		<string>doc-TextEdit-txt.icns</string>
+		<key>latm</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>ldi</key>
 		<string>doc-AddressBook-LDIF.icns</string>
 		<key>ldif</key>
 		<string>doc-AddressBook-LDIF.icns</string>
 		<key>less</key>
 		<string>doc-TextEdit-txt.icns</string>
+		<key>loas</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>log</key>
 		<string>doc-Console-LogFile.icns</string>
 		<key>lua</key>
@@ -385,13 +540,13 @@
 		<key>m3u</key>
 		<string>doc-iTunes-iTunes-playlist.icns</string>
 		<key>m4a</key>
-		<string>doc-iTunes-iTunes-mpeg4.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>m4b</key>
-		<string>doc-iTunes-iTunes-mpeg4p.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>m4p</key>
-		<string>doc-iTunes-iTunes-mpeg4p.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>m4r</key>
-		<string>doc-iTunes-iTunes-ringtone.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>m4v</key>
 		<string>doc-iTunes-iTunes-mpeg4.icns</string>
 		<key>m75</key>
@@ -408,6 +563,10 @@
 		<string>doc-Mail-mbox.icns</string>
 		<key>md</key>
 		<string>doc-TextEdit-txt.icns</string>
+		<key>mid</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
+		<key>midi</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>mk</key>
 		<string>doc-TextEdit-txt.icns</string>
 		<key>mka</key>
@@ -421,11 +580,13 @@
 		<key>mov</key>
 		<string>doc-QuickTimePlayer-QuickTimeMovie.icns</string>
 		<key>mp2</key>
-		<string>doc-iTunes-iTunes-mp2.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>mp3</key>
-		<string>doc-iTunes-iTunes-mp3.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>mp4</key>
 		<string>doc-QuickTimePlayer-MPEG-4.icns</string>
+		<key>mpa</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>mpe</key>
 		<string>doc-QuickTimePlayer-MPEG.icns</string>
 		<key>mpeg</key>
@@ -435,11 +596,15 @@
 		<key>mpg4</key>
 		<string>doc-QuickTimePlayer-MPEG-4.icns</string>
 		<key>mpga</key>
-		<string>doc-iTunes-iTunes-mpg.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>mpkg</key>
 		<string>doc-Installer-metapackage.icns</string>
 		<key>mts</key>
 		<string>doc-QuickTimePlayer-Movie.icns</string>
+		<key>musicdb</key>
+		<string>doc-iTunes-iTunes-database.icns</string>
+		<key>musiclibrary</key>
+		<string>doc-iTunes-iTunes-database.icns</string>
 		<key>mxf</key>
 		<string>doc-QuickTimePlayer-Movie.icns</string>
 		<key>ndif</key>
@@ -469,13 +634,13 @@
 		<key>odt</key>
 		<string>doc-CoreTypes-GenericDocumentIcon.icns</string>
 		<key>oga</key>
-		<string>doc-iTunes-iTunes-generic.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>ogg</key>
-		<string>doc-iTunes-iTunes-generic.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>ogv</key>
 		<string>doc-QuickTimePlayer-Movie.icns</string>
 		<key>opus</key>
-		<string>doc-iTunes-iTunes-generic.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>orf</key>
 		<string>doc-Preview-Generic.icns</string>
 		<key>osax</key>
@@ -536,6 +701,8 @@
 		<string>doc-TextEdit-txt.icns</string>
 		<key>qt</key>
 		<string>doc-QuickTimePlayer-QuickTimeMovie.icns</string>
+		<key>qta</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>qti</key>
 		<string>doc-Preview-qtif.icns</string>
 		<key>qtif</key>
@@ -544,8 +711,12 @@
 		<string>doc-QuickTimePlayer-QuartzComposerComposition.icns</string>
 		<key>r</key>
 		<string>doc-TextEdit-txt.icns</string>
+		<key>ra</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>raf</key>
 		<string>doc-Preview-Generic.icns</string>
+		<key>ram</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>rar</key>
 		<string>doc-CoreTypes-GenericDocumentIcon.icns</string>
 		<key>rb</key>
@@ -592,6 +763,8 @@
 		<string>doc-AppleScriptEditor-SEPlugin.icns</string>
 		<key>setup</key>
 		<string>doc-SetupAssistant-Assistant.icns</string>
+		<key>sf2</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>sgi</key>
 		<string>doc-Preview-sgi.icns</string>
 		<key>sh</key>
@@ -602,6 +775,8 @@
 		<string>doc-Safari-document.icns</string>
 		<key>slidesaver</key>
 		<string>doc-SystemPreferences-ScreenSaverIcon.icns</string>
+		<key>smf</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>smi</key>
 		<string>doc-DiskImageMounter-diskcopy-doc.icns</string>
 		<key>snd</key>
@@ -704,10 +879,14 @@
 		<string>doc-TextEdit-txt.icns</string>
 		<key>vue</key>
 		<string>doc-TextEdit-txt.icns</string>
+		<key>w64</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>wav</key>
-		<string>doc-iTunes-iTunes-wav.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>wave</key>
-		<string>doc-iTunes-iTunes-wav.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
+		<key>wax</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>wdgt</key>
 		<string>doc-Dock-widget.icns</string>
 		<key>webarchive</key>
@@ -723,7 +902,7 @@
 		<key>webp</key>
 		<string>doc-Preview-Generic.icns</string>
 		<key>wma</key>
-		<string>doc-iTunes-iTunes-generic.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>wmv</key>
 		<string>doc-QuickTimePlayer-Movie.icns</string>
 		<key>workflow</key>
@@ -795,6 +974,8 @@
 		<string>doc-AppleScriptEditor-SEScriptText.icns</string>
 		<key>com.apple.applesingle-archive</key>
 		<string>doc-ArchiveUtility-bah-as.icns</string>
+		<key>com.apple.applications-folder</key>
+		<string>doc-CoreTypes-ApplicationsFolderIcon.icns</string>
 		<key>com.apple.binhex-archive</key>
 		<string>doc-ArchiveUtility-bah-hqx.icns</string>
 		<key>com.apple.bom-compressed-cpio</key>
@@ -809,6 +990,10 @@
 		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>com.apple.crashreport</key>
 		<string>doc-Console-ProblemReport.icns</string>
+		<key>com.apple.desktop-folder</key>
+		<string>doc-CoreTypes-DesktopFolderIcon.icns</string>
+		<key>com.apple.developer-folder</key>
+		<string>doc-CoreTypes-DeveloperFolderIcon.icns</string>
 		<key>com.apple.disk-image-cdr</key>
 		<string>doc-DiskImageMounter-diskcopy-doc.icns</string>
 		<key>com.apple.disk-image-sparse</key>
@@ -819,8 +1004,18 @@
 		<string>doc-DiskImageMounter-diskcopy-doc.icns</string>
 		<key>com.apple.disk-image-udif-segment</key>
 		<string>doc-DiskImageMounter-diskcopy-doc.icns</string>
+		<key>com.apple.document-type.system-folder</key>
+		<string>doc-CoreTypes-SystemFolderIcon.icns</string>
+		<key>com.apple.documents-folder</key>
+		<string>doc-CoreTypes-DocumentsFolderIcon.icns</string>
+		<key>com.apple.downloads-folder</key>
+		<string>doc-CoreTypes-DownloadsFolder.icns</string>
+		<key>com.apple.drop-folder</key>
+		<string>doc-CoreTypes-DropFolderIcon.icns</string>
 		<key>com.apple.file-internet-location</key>
 		<string>doc-Finder-InternetLocationFile.icns</string>
+		<key>com.apple.finder.burn-folder</key>
+		<string>doc-Finder-BurnableFolderIcon.icns</string>
 		<key>com.apple.finder.pictclipping</key>
 		<string>doc-Finder-ClippingPicture.icns</string>
 		<key>com.apple.finder.smart-folder</key>
@@ -833,8 +1028,12 @@
 		<string>doc-Finder-InternetLocationFTP.icns</string>
 		<key>com.apple.generic-internet-location</key>
 		<string>doc-Finder-InternetLocationGeneric.icns</string>
+		<key>com.apple.groups-folder</key>
+		<string>doc-CoreTypes-GroupFolder.icns</string>
 		<key>com.apple.hangreport</key>
 		<string>doc-Console-ProblemReport.icns</string>
+		<key>com.apple.home-folder</key>
+		<string>doc-CoreTypes-HomeFolderIcon.icns</string>
 		<key>com.apple.ical.backup-package</key>
 		<string>doc-iCal-icbu.icns</string>
 		<key>com.apple.ical.ics</key>
@@ -859,10 +1058,14 @@
 		<string>doc-CoreTypes-GenericDocumentIcon.icns</string>
 		<key>com.apple.iwork.pages.sffpages</key>
 		<string>doc-CoreTypes-GenericDocumentIcon.icns</string>
+		<key>com.apple.legacy.open-folder</key>
+		<string>doc-CoreTypes-OpenFolderIcon.icns</string>
+		<key>com.apple.library-folder</key>
+		<string>doc-CoreTypes-LibraryFolderIcon.icns</string>
 		<key>com.apple.log</key>
 		<string>doc-Console-LogFile.icns</string>
 		<key>com.apple.m4a-audio</key>
-		<string>doc-iTunes-iTunes-mpeg4.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>com.apple.m4v-video</key>
 		<string>doc-iTunes-iTunes-mpeg4.icns</string>
 		<key>com.apple.macbinary-archive</key>
@@ -875,8 +1078,14 @@
 		<string>doc-Mail-document.icns</string>
 		<key>com.apple.mail.emlx</key>
 		<string>doc-Mail-document.icns</string>
+		<key>com.apple.movie-folder</key>
+		<string>doc-CoreTypes-MovieFolderIcon.icns</string>
 		<key>com.apple.mpeg-4-ringtone</key>
-		<string>doc-iTunes-iTunes-ringtone.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
+		<key>com.apple.music-folder</key>
+		<string>doc-CoreTypes-MusicFolderIcon.icns</string>
+		<key>com.apple.music.library</key>
+		<string>doc-iTunes-iTunes-database.icns</string>
 		<key>com.apple.music.rmp-playlist</key>
 		<string>doc-iTunes-iTunes-playlist.icns</string>
 		<key>com.apple.news-internet-location</key>
@@ -885,14 +1094,20 @@
 		<string>doc-Console-ProblemReport.icns</string>
 		<key>com.apple.pict</key>
 		<string>doc-Preview-pict.icns</string>
+		<key>com.apple.pictures-folder</key>
+		<string>doc-CoreTypes-PicturesFolderIcon.icns</string>
 		<key>com.apple.preference.network</key>
 		<string>doc-SystemPreferences-ICDocument.icns</string>
 		<key>com.apple.protected-mpeg-4-audio</key>
-		<string>doc-iTunes-iTunes-mpeg4p.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>com.apple.protected-mpeg-4-audio-b</key>
-		<string>doc-iTunes-iTunes-mpeg4p.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
+		<key>com.apple.public-folder</key>
+		<string>doc-CoreTypes-PublicFolderIcon.icns</string>
 		<key>com.apple.quartz-composer-composition</key>
 		<string>doc-QuickTimePlayer-QuartzComposerComposition.icns</string>
+		<key>com.apple.quicktime-audio</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>com.apple.quicktime-image</key>
 		<string>doc-Preview-qtif.icns</string>
 		<key>com.apple.quicktime-movie</key>
@@ -907,6 +1122,12 @@
 		<string>doc-Safari-document.icns</string>
 		<key>com.apple.scripting-definition</key>
 		<string>doc-AppleScriptEditor-SEDictionaryDocument.icns</string>
+		<key>com.apple.server-applications-folder</key>
+		<string>doc-CoreTypes-ServerApplicationsFolderIcon.icns</string>
+		<key>com.apple.servers-folder</key>
+		<string>doc-CoreTypes-GenericSharepoint.icns</string>
+		<key>com.apple.sites-folder</key>
+		<string>doc-CoreTypes-SitesFolderIcon.icns</string>
 		<key>com.apple.spinreport</key>
 		<string>doc-Console-ProblemReport.icns</string>
 		<key>com.apple.systemprofiler.document</key>
@@ -917,16 +1138,26 @@
 		<string>doc-Terminal-terminal_icon.icns</string>
 		<key>com.apple.terminal.shell-script</key>
 		<string>doc-Terminal-command_icon.icns</string>
+		<key>com.apple.trash-empty</key>
+		<string>doc-CoreTypes-TrashIcon.icns</string>
+		<key>com.apple.trash-full</key>
+		<string>doc-CoreTypes-FullTrashIcon.icns</string>
 		<key>com.apple.truetype-datafork-suitcase-font</key>
 		<string>doc-FontBook-dfont.icns</string>
+		<key>com.apple.users-folder</key>
+		<string>doc-CoreTypes-UsersFolderIcon.icns</string>
+		<key>com.apple.utilities-folder</key>
+		<string>doc-CoreTypes-UtilitiesFolder.icns</string>
 		<key>com.apple.web-internet-location</key>
 		<string>doc-Finder-InternetLocationHTTP.icns</string>
 		<key>com.apple.webarchive</key>
 		<string>doc-Safari-webarchive.icns</string>
+		<key>com.audible.aa-audio</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>com.audible.aa-audiobook</key>
-		<string>doc-iTunes-iTunes-audible.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>com.audible.aax-audiobook</key>
-		<string>doc-iTunes-iTunes-audible.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>com.canon.cr2-raw-image</key>
 		<string>doc-Preview-Generic.icns</string>
 		<key>com.canon.cr3-raw-image</key>
@@ -956,9 +1187,11 @@
 		<key>com.microsoft.typescript</key>
 		<string>doc-TextEdit-txt.icns</string>
 		<key>com.microsoft.waveform-audio</key>
-		<string>doc-iTunes-iTunes-wav.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
+		<key>com.microsoft.windows-media-wax</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>com.microsoft.windows-media-wma</key>
-		<string>doc-iTunes-iTunes-generic.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>com.microsoft.windows-media-wmv</key>
 		<string>doc-QuickTimePlayer-Movie.icns</string>
 		<key>com.microsoft.word.doc</key>
@@ -973,6 +1206,8 @@
 		<string>doc-Preview-Generic.icns</string>
 		<key>com.panasonic.rw2-raw-image</key>
 		<string>doc-Preview-Generic.icns</string>
+		<key>com.real.realaudio</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>com.real.realmedia</key>
 		<string>doc-QuickTimePlayer-Movie.icns</string>
 		<key>com.real.realmedia-vbr</key>
@@ -983,6 +1218,10 @@
 		<string>doc-Preview-sgi.icns</string>
 		<key>com.sony.arw-raw-image</key>
 		<string>doc-Preview-Generic.icns</string>
+		<key>com.sony.wave64</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
+		<key>com.soundblaster.soundfont</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>com.sun.java-archive</key>
 		<string>doc-JarLauncher-JAR.icns</string>
 		<key>com.sun.java-class</key>
@@ -1040,7 +1279,7 @@
 		<key>org.webmproject.webp</key>
 		<string>doc-Preview-Generic.icns</string>
 		<key>org.xiph.flac</key>
-		<string>doc-iTunes-iTunes-generic.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>org.xiph.ogg-audio</key>
 		<string>doc-iTunes-iTunes-generic.icns</string>
 		<key>org.xiph.ogv</key>
@@ -1050,14 +1289,18 @@
 		<key>public.3gpp2</key>
 		<string>doc-QuickTimePlayer-3GPP2.icns</string>
 		<key>public.aac-audio</key>
-		<string>doc-iTunes-iTunes-aac.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
+		<key>public.ac3-audio</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>public.aifc-audio</key>
-		<string>doc-iTunes-iTunes-aiff.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>public.aiff-audio</key>
-		<string>doc-iTunes-iTunes-aiff.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>public.assembly-source</key>
 		<string>doc-TextEdit-txt.icns</string>
 		<key>public.au-audio</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
+		<key>public.audio</key>
 		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>public.avchd-mpeg-2-transport-stream</key>
 		<string>doc-QuickTimePlayer-Movie.icns</string>
@@ -1078,17 +1321,23 @@
 		<key>public.c-source</key>
 		<string>doc-TextEdit-txt.icns</string>
 		<key>public.cdda-audio</key>
-		<string>doc-iTunes-iTunes-cd.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>public.comma-separated-values-text</key>
 		<string>doc-TextEdit-txt.icns</string>
 		<key>public.cpio-archive</key>
 		<string>doc-ArchiveUtility-bah-cpio.icns</string>
 		<key>public.css</key>
 		<string>doc-Safari-document.icns</string>
+		<key>public.downloadable-sound</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>public.dv-movie</key>
 		<string>doc-QuickTimePlayer-DV.icns</string>
+		<key>public.enhanced-ac3-audio</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>public.flc-animation</key>
 		<string>doc-QuickTimePlayer-FLC.icns</string>
+		<key>public.folder</key>
+		<string>doc-CoreTypes-GenericFolderIcon.icns</string>
 		<key>public.heic</key>
 		<string>doc-Preview-Generic.icns</string>
 		<key>public.heif</key>
@@ -1109,10 +1358,16 @@
 		<string>doc-iTunes-iTunes-playlist.icns</string>
 		<key>public.make-source</key>
 		<string>doc-TextEdit-txt.icns</string>
+		<key>public.midi-audio</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>public.mp2</key>
-		<string>doc-iTunes-iTunes-mp2.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>public.mp3</key>
-		<string>doc-iTunes-iTunes-mp3.icns</string>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
+		<key>public.mp4a-latm</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
+		<key>public.mp4a-loas</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>public.mpeg</key>
 		<string>doc-QuickTimePlayer-MPEG.icns</string>
 		<key>public.mpeg-2-transport-stream</key>
@@ -1121,6 +1376,8 @@
 		<string>doc-QuickTimePlayer-MPEG-2.icns</string>
 		<key>public.mpeg-4</key>
 		<string>doc-QuickTimePlayer-MPEG-4.icns</string>
+		<key>public.mpeg-4-audio</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>public.objective-c-plus-plus-source</key>
 		<string>doc-TextEdit-txt.icns</string>
 		<key>public.objective-c-source</key>
@@ -1171,6 +1428,8 @@
 		<string>doc-ArchiveUtility-bah-uu.icns</string>
 		<key>public.vcard</key>
 		<string>doc-AddressBook-vCard.icns</string>
+		<key>public.voice-audio</key>
+		<string>doc-QuickTimePlayer-Audio.icns</string>
 		<key>public.xbitmap-image</key>
 		<string>doc-Preview-XBM.icns</string>
 		<key>public.xhtml</key>
