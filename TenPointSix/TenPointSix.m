@@ -62,6 +62,11 @@ static void tenpointsix_load(void) {
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock.helper"]) { if (!tps_skip("dockmenu")) dockmenu_install(); return; }
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock.extra"]) { docktiles_install(); return; }
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.quicklook.QuickLookUIService"]) { if (!tps_skip("scrollers")) { growbox_scrollers_install(); qlpdf_install(); } if (!tps_skip("qlbuttons")) qlbuttons_install(); return; }
+            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.appkit.xpc.openAndSavePanelService"]) {
+                if (!tps_skip("savepanel")) savepanel_install();
+                if (!tps_skip("docicons")) docicons_install();
+                return;
+            }
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Spotlight"]) { docicons_install(); return; }
             if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.finder"]) {
                 if ([NSBundle.mainBundle.bundlePath hasSuffix:@".app"] && ![NSBundle.mainBundle.infoDictionary[@"LSBackgroundOnly"] boolValue]) { if (!tps_skip("titlebar")) titlebar_install(); if (!tps_skip("growbox")) growbox_install(); }
@@ -80,10 +85,12 @@ static void tenpointsix_load(void) {
             TPS_MODULE(sidebar);
             TPS_MODULE(toolbar);
             TPS_MODULE(listview);
+            TPS_MODULE(criteriasheet);
             TPS_MODULE(quicklook);
             TPS_MODULE(scopebar);
             TPS_MODULE(connecting);
             TPS_MODULE(connectto);
+            TPS_MODULE(savesheet);
             #undef TPS_MODULE
         } @catch (__unused NSException *e) {}
     }

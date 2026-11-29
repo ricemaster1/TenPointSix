@@ -894,7 +894,7 @@ private func tpsDrawHeaderCell(_ r: NSRect, _ piece: String, arrow: String? = ni
     }
     blit(tpsHeaderArt(piece, x: 14, w: 1), r.minX, r.width - 1)
     blit(tpsHeaderArt(piece, x: 28, w: 1), r.maxX - 1, 1)
-    if let a = arrow { blit(tpsHeaderArt(a, x: 0, w: 19), r.maxX - 19, 19) }
+    if let a = arrow { blit(tpsHeaderArt(a, x: 0, w: 18), r.maxX - 18, 18) }
 }
 
 final class TPSHeaderView: NSTableHeaderView {

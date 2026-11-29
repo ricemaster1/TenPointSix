@@ -34,7 +34,10 @@ NSString *tb_kind(NSWindow *w) {
     return tb_app_kind(w);
 }
 BOOL tb_finder(NSWindow *w) { NSString *k = tb_kind(w); return [k isEqualToString:@"unified"] || [k isEqualToString:@"plain"]; }
-static BOOL tb_sl_rows(NSWindow *w) { NSString *k = tb_kind(w); return k && ![k isEqualToString:@"app-toolbar"]; }
+static BOOL tb_sl_rows(NSWindow *w) {
+    NSString *k = tb_kind(w);
+    return k && ![k isEqualToString:@"app-toolbar"] && !iw_criteria_sheet(w);
+}
 static const CGFloat kTitleRow = 22, kToolbarRow = 32, kLightsTop = 4, kLightsX = 7, kLightsPitch = 21;
 
 static BOOL tb_hover(NSView *button) {

@@ -1023,7 +1023,12 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
     if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 15) return;
     Dl_info self_info = {0}; dladdr((void *)tpsmenubar_load, &self_info);
     BOOL deployed = self_info.dli_fname && strstr(self_info.dli_fname, "/ammonia/");
-    if ((deployed && access("/tmp/tenpointsix.off", F_OK) == 0) || ![NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) return;
+    if (deployed && access("/tmp/tenpointsix.off", F_OK) == 0) return;
+    if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.appkit.xpc.openAndSavePanelService"]) {
+        if (!tps_skip("menus")) dispatch_async(dispatch_get_main_queue(), ^{ mb_log([NSString stringWithFormat:@"install: panel menus %d pill %d", mb_menus_install(), mb_pill_install()]); });
+        return;
+    }
+    if (![NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) return;
     if (tps_skip("menubar")) return;
     if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Spotlight"]) spotlight_install();
     BOOL font = !tps_skip("ctfont") && DobbyHook(DobbySymbolResolver(NULL, "CTFontCreateWithFontDescriptor"), (void *)mb_ct, (void **)&ctOrig) == 0;
