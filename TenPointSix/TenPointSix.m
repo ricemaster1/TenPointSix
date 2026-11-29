@@ -2,12 +2,20 @@
 #import <unistd.h>
 #import <stdio.h>
 #import <time.h>
+#import <string.h>
+#import <sys/sysctl.h>
 #import "tpsfinder.h"
 #import "titlebar.h"
 #import "growbox.h"
 
 void docicons_install(void);
 void docthumbs_install(void);
+
+static BOOL tps_os15(void) {                                                  // release gate: macOS 15 only until each module is ported (26/27 need their own hook checks)
+    char v[16] = "";
+    size_t n = sizeof v;
+    return !sysctlbyname("kern.osproductversion", v, &n, NULL, 0) && !strncmp(v, "15.", 3);
+}
 
 // Crash-loop breaker: a marker lives from load until Finder has survived 20 s. Finding it at load means the last
 // Finder died young; the second such death in a row flips the kill-switch, so a bad build costs two crashes, not a
@@ -36,9 +44,10 @@ __attribute__((constructor))
 static void tenpointsix_load(void) {
     @autoreleasepool {
         @try {
-            if (access("/tmp/tenpointsix.off", F_OK) == 0) return;
+            if (access("/tmp/tenpointsix.off", F_OK) == 0 || !tps_os15()) return;
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.SystemProfiler"]) { aboutmac_install(); return; }   // About This Mac
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock"]) { stacks_install(); docicons_install(); return; }
+            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock.extra"]) { docktiles_install(); return; }   // Calendar's tile plug-in runs here
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Spotlight"]) { docicons_install(); return; }    // SL's Spotlight menu                // Stacks (DOCKStack* live in the Dock itself)
             if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.finder"]) {           // every other app: SL's lights, titlebar, scroll bar, grow box
                 if ([NSBundle.mainBundle.bundlePath hasSuffix:@".app"] && ![NSBundle.mainBundle.infoDictionary[@"LSBackgroundOnly"] boolValue]) { titlebar_install(); growbox_install(); }
@@ -58,6 +67,8 @@ static void tenpointsix_load(void) {
             listview_install();
             quicklook_install();
             scopebar_install();
+            connecting_install();
+            connectto_install();
         } @catch (__unused NSException *e) {}
     }
 }
