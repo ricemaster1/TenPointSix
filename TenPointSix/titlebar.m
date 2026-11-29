@@ -4,6 +4,7 @@
 #import "TenPointSix-Swift.h"
 #import "ZKSwizzle.h"
 #import "titlebar.h"
+#import "tpsfinder.h"
 #import <stdio.h>
 #import <time.h>
 
@@ -17,8 +18,8 @@ static void tb_log(NSString *s) {
 static NSString *tb_app_kind(NSWindow *w) {
     if (!w || w.sheetParent) return nil;
     NSWindowStyleMask m = w.styleMask;
-    if (!(m & NSWindowStyleMaskTitled) || (m & (NSWindowStyleMaskFullSizeContentView | NSWindowStyleMaskFullScreen | NSWindowStyleMaskUtilityWindow | NSWindowStyleMaskHUDWindow))) return nil;
-    if (w.titlebarAppearsTransparent) return nil;
+    if (!(m & NSWindowStyleMaskTitled) || (m & (NSWindowStyleMaskFullSizeContentView | NSWindowStyleMaskFullScreen | NSWindowStyleMaskUtilityWindow | NSWindowStyleMaskHUDWindow | NSWindowStyleMaskDocModalWindow))) return nil;
+    if (w.titlebarAppearsTransparent || strstr(object_getClassName(w), ".ViewBridge.")) return nil;
     static Class ql;
     if (!ql) ql = objc_getClass("QLPreviewPanel");
     if (ql && [w isKindOfClass:ql]) return nil;
@@ -29,6 +30,7 @@ NSString *tb_kind(NSWindow *w) {
     if (!browser) { browser = objc_getClass("TBrowserWindow"); info = objc_getClass("TInfoWindow"); }
     if (browser && [w isKindOfClass:browser]) return @"unified";
     if (info && [w isKindOfClass:info]) return @"plain";
+    if (iw_criteria_sheet(w)) return @"plain";
     return tb_app_kind(w);
 }
 BOOL tb_finder(NSWindow *w) { NSString *k = tb_kind(w); return [k isEqualToString:@"unified"] || [k isEqualToString:@"plain"]; }

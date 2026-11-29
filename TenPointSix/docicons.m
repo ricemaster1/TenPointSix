@@ -8,6 +8,7 @@
 #import "ZKSwizzle.h"
 
 @interface NSObject (TPSIcnsIcon) - (instancetype)initWithContentOfURL:(NSURL *)url; @end
+BOOL tps_skip(const char *module);
 
 static NSDictionary *di_ext, *di_uti, *di_app;
 static NSString *di_dir;
@@ -137,8 +138,9 @@ static CGImageRef dt_generic_art(size_t w, size_t h) {
     if (c) CGContextRelease(c);
     CGImageRelease(tile);
     if (!img) return NULL;
-    os_unfair_lock_lock(&lock); cache[key] = (__bridge_transfer id)img; os_unfair_lock_unlock(&lock);
-    return img;
+    os_unfair_lock_lock(&lock); id kept = cache[key]; if (!kept) cache[key] = kept = (__bridge id)img; os_unfair_lock_unlock(&lock);
+    CGImageRelease(img);
+    return (__bridge CGImageRef)kept;
 }
 static BOOL dt_has_artwork(NSURL *u) {
     static Class asset; static dispatch_once_t once;
@@ -150,37 +152,156 @@ static BOOL dt_has_artwork(NSURL *u) {
     for (id it in items) if ([it respondsToSelector:ck] && [((id (*)(id, SEL))objc_msgSend)(it, ck) isEqual:@"artwork"]) return YES;
     return NO;
 }
-static id dt_rep(id request) {
+static CGImageRef dt_png(NSString *name) {
+    static NSMutableDictionary *cache; static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    os_unfair_lock_lock(&lock); if (!cache) cache = [NSMutableDictionary new]; id hit = cache[name]; os_unfair_lock_unlock(&lock);
+    if (hit) return (__bridge CGImageRef)hit;
+    CGImageSourceRef s = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:[di_dir stringByAppendingPathComponent:[name stringByAppendingString:@".png"]]], NULL);
+    CGImageRef img = s ? CGImageSourceCreateImageAtIndex(s, 0, NULL) : NULL;
+    if (s) CFRelease(s);
+    if (!img) return NULL;
+    os_unfair_lock_lock(&lock); id kept = cache[name]; if (!kept) cache[name] = kept = (__bridge id)img; os_unfair_lock_unlock(&lock);
+    CGImageRelease(img);
+    return (__bridge CGImageRef)kept;
+}
+CGImageRef tps_pdf_icon(CGPDFDocumentRef doc, size_t first, size_t w, size_t h, BOOL *pages) {
+    if (!di_dir) di_dir = @"/private/var/ammonia/core/tweaks/TenPointSix.bundle/Contents/Resources";
+    size_t count = doc ? CGPDFDocumentGetNumberOfPages(doc) : 0;
+    CGPDFPageRef pg = first < count ? CGPDFDocumentGetPage(doc, first + 1) : NULL;
+    if (!pg) return NULL;
+    BOOL multi = count > 1;
+    if (pages) *pages = multi;
+    CGRect box = CGPDFPageGetBoxRect(pg, kCGPDFCropBox);
+    CGFloat side = MIN(w, h), s = side / 512;
+    size_t ref = side <= 16 ? 16 : side <= 32 ? 32 : side <= 128 ? 128 : 512;
+    CGFloat k = side / ref;
+    CGFloat availH = side - 37 * s, availW = side - 88 * s;
+    CGFloat ph = availH, pw = ph * box.size.width / box.size.height;
+    if (pw > availW) { pw = availW; ph = pw * box.size.height / box.size.width; }
+    CGFloat strip = multi ? round(8 * s) : 0;
+    CGRect page = CGRectMake(round((w - pw - strip) / 2), round(h - 13 * s - ph - (availH - ph) / 2), round(pw), round(ph));
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef c = CGBitmapContextCreate(NULL, w, h, 8, 0, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(cs);
+    if (!c) return NULL;
+    CGContextSetInterpolationQuality(c, kCGInterpolationHigh);
+    CGImageRef curl = dt_png([NSString stringWithFormat:@"ql-pagecurl-%zu", ref]), mask = dt_png([NSString stringWithFormat:@"ql-pagecurl-mask-%zu", ref]);
+    CGRect cr = curl ? CGRectMake(CGRectGetMaxX(page) - CGImageGetWidth(curl) * k, CGRectGetMaxY(page) - CGImageGetHeight(curl) * k, CGImageGetWidth(curl) * k, CGImageGetHeight(curl) * k) : CGRectZero;
+    void (^draw)(CGPDFPageRef) = ^(CGPDFPageRef p) {
+        CGRect b = CGPDFPageGetBoxRect(p, kCGPDFCropBox);
+        CGContextSetRGBFillColor(c, 1, 1, 1, 1); CGContextFillRect(c, page);
+        CGContextSaveGState(c);
+        CGContextClipToRect(c, page);
+        CGContextTranslateCTM(c, page.origin.x, page.origin.y);
+        CGContextScaleCTM(c, page.size.width / b.size.width, page.size.height / b.size.height);
+        CGContextTranslateCTM(c, -b.origin.x, -b.origin.y);
+        CGContextDrawPDFPage(c, p);
+        CGContextRestoreGState(c);
+    };
+    CGColorSpaceRef gs = CGColorSpaceCreateDeviceGray();
+    CGColorRef shadow = CGColorCreateSRGB(0, 0, 0, 0.5);
+    CGContextSetShadowWithColor(c, CGSizeMake(0, -2 * s), 5 * s, shadow);
+    CGColorRelease(shadow);
+    CGContextBeginTransparencyLayer(c, NULL);
+    if (multi) {
+        CGGradientRef edge = CGGradientCreateWithColorComponents(gs, (CGFloat[]){0.68, 1, 0.95, 1}, (CGFloat[]){0, 1}, 2);
+        CGContextSaveGState(c);
+        CGContextClipToRect(c, CGRectMake(CGRectGetMaxX(page), page.origin.y, strip, page.size.height));
+        CGContextDrawLinearGradient(c, edge, CGPointMake(CGRectGetMaxX(page), 0), CGPointMake(CGRectGetMaxX(page) + strip, 0), 0);
+        CGContextRestoreGState(c);
+        CGGradientRelease(edge);
+        if (first + 2 <= count) draw(CGPDFDocumentGetPage(doc, first + 2));
+    }
+    CGContextBeginTransparencyLayer(c, NULL);
+    draw(pg);
+    CGContextSaveGState(c);
+    CGContextClipToRect(c, page);
+    CGContextSetBlendMode(c, kCGBlendModeMultiply);
+    CGGradientRef grad = CGGradientCreateWithColorComponents(gs, (CGFloat[]){0.90, 1, 1, 1}, (CGFloat[]){0, 1}, 2);
+    CGContextDrawLinearGradient(c, grad, CGPointMake(0, CGRectGetMaxY(page)), CGPointMake(0, CGRectGetMinY(page)), 0);
+    CGGradientRelease(grad);
+    CGContextRestoreGState(c);
+    if (mask) { CGContextSetBlendMode(c, kCGBlendModeDestinationOut); CGContextDrawImage(c, cr, mask); CGContextSetBlendMode(c, kCGBlendModeNormal); }
+    CGContextEndTransparencyLayer(c);
+    CGContextEndTransparencyLayer(c);
+    CGColorSpaceRelease(gs);
+    CGContextSetShadowWithColor(c, CGSizeZero, 0, NULL);
+    if (curl) CGContextDrawImage(c, cr, curl);
+    CGImageRef tile = multi ? dt_png([NSString stringWithFormat:@"ql-binder-%zu", ref]) : NULL;
+    if (tile) {
+        CGFloat tw = CGImageGetWidth(tile) * k, th = CGImageGetHeight(tile) * k, x = CGRectGetMinX(page) - round(0.62 * tw);
+        int n = (int)((page.size.height - 0.3 * th) / th);
+        for (int i = 1; i <= n; i++) CGContextDrawImage(c, CGRectMake(x, round(CGRectGetMaxY(page) - 0.167 * th - i * th), tw, round(th)), tile);
+    }
+    CGImageRef img = CGBitmapContextCreateImage(c);
+    CGContextRelease(c);
+    return img;
+}
+static CGImageRef dt_pdf_icon(NSURL *u, size_t w, size_t h, BOOL *pages) {
+    CGPDFDocumentRef doc = u.isFileURL ? CGPDFDocumentCreateWithURL((__bridge CFURLRef)u) : NULL;
+    CGImageRef img = doc ? tps_pdf_icon(doc, 0, w, h, pages) : NULL;
+    if (doc) CGPDFDocumentRelease(doc);
+    return img;
+}
+
+static id dt_rep(id request, CGImageRef (^art)(size_t w, size_t h), const int *inlineMode) {
     SEL ss = sel_registerName("size"), sc = sel_registerName("scale");
     SEL init = sel_registerName("initWithThumbnailType:iconFlavor:CGImage:scale:contentRect:generatedProperties:");
     Class R = objc_getClass("QLThumbnailRepresentation"), M = objc_getClass("QLThumbnailMetadata");
     if (![R instancesRespondToSelector:init] || ![request respondsToSelector:ss] || ![request respondsToSelector:sc]) return nil;
     CGSize pt = ((CGSize (*)(id, SEL))objc_msgSend)(request, ss);
     CGFloat k = ((CGFloat (*)(id, SEL))objc_msgSend)(request, sc); if (k <= 0) k = 1;
-    CGImageRef img = dt_generic_art((size_t)ceil(pt.width * k), (size_t)ceil(pt.height * k));
+    CGImageRef img = art((size_t)ceil(pt.width * k), (size_t)ceil(pt.height * k));
     if (!img) return nil;
-    CGRect r = CGRectMake(0, 0, CGImageGetWidth(img) / k, CGImageGetHeight(img) / k);
-    return ((id (*)(id, SEL, NSInteger, int, CGImageRef, double, CGRect, id))objc_msgSend)([R alloc], init, 2, 0, img, k, r, M ? [M new] : nil);
+    CGRect r = inlineMode ? CGRectZero : CGRectMake(0, 0, CGImageGetWidth(img) / k, CGImageGetHeight(img) / k);
+    id md = M && (!inlineMode || *inlineMode) ? [M new] : nil;
+    if (md && inlineMode) ((void (*)(id, SEL, int))objc_msgSend)(md, sel_registerName("setInlinePreviewMode:"), *inlineMode);
+    id rep = ((id (*)(id, SEL, NSInteger, int, CGImageRef, double, CGRect, id))objc_msgSend)([R alloc], init, 2, 0, img, k, r, md);
+    CGImageRelease(img);
+    return rep;
+}
+
+static BOOL dt_wanted(id request, BOOL *isPDF) {
+    static id audio, pdf; static dispatch_once_t once;
+    dispatch_once(&once, ^{ Class T = objc_getClass("UTType"); SEL ti = sel_registerName("typeWithIdentifier:");
+        audio = ((id (*)(id, SEL, id))objc_msgSend)(T, ti, @"public.audio"); pdf = ((id (*)(id, SEL, id))objc_msgSend)(T, ti, @"com.adobe.pdf"); });
+    SEL ct = sel_registerName("contentType"), conf = sel_registerName("conformsToType:"), im = sel_registerName("iconMode");
+    id type = audio && [request respondsToSelector:ct] ? ((id (*)(id, SEL))objc_msgSend)(request, ct) : nil;
+    BOOL isAudio = [type respondsToSelector:conf] && ((BOOL (*)(id, SEL, id))objc_msgSend)(type, conf, audio);
+    *isPDF = !isAudio && pdf && [type respondsToSelector:conf] && ((BOOL (*)(id, SEL, id))objc_msgSend)(type, conf, pdf)
+          && [request respondsToSelector:im] && ((BOOL (*)(id, SEL))objc_msgSend)(request, im);
+    return isAudio || *isPDF;
+}
+static id dt_sl_rep(id request, BOOL isPDF) {
+    SEL fu = sel_registerName("fileURL");
+    NSURL *u = [request respondsToSelector:fu] ? ((id (*)(id, SEL))objc_msgSend)(request, fu) : nil;
+    if (isPDF) {
+        __block int mode = 0;
+        @try { return dt_rep(request, ^CGImageRef(size_t w, size_t h) { BOOL many = NO; CGImageRef i = dt_pdf_icon(u, w, h, &many); mode = many ? 3 : 0; return i; }, &mode); } @catch (NSException *e) { return nil; }
+    }
+    BOOL art = NO;
+    @try { art = dt_has_artwork(u); } @catch (NSException *e) { art = NO; }
+    return art ? nil : dt_rep(request, ^CGImageRef(size_t w, size_t h) { return CGImageRetain(dt_generic_art(w, h)); }, NULL);
 }
 
 @interface TPS_DocThumbs : NSObject @end
 @implementation TPS_DocThumbs
 - (void)generateBestRepresentationForRequest:(id)request completionHandler:(void (^)(id, NSError *))done {
-    static id audio; static dispatch_once_t once;
-    dispatch_once(&once, ^{ audio = ((id (*)(id, SEL, id))objc_msgSend)(objc_getClass("UTType"), sel_registerName("typeWithIdentifier:"), @"public.audio"); });
-    SEL ct = sel_registerName("contentType"), conf = sel_registerName("conformsToType:"), fu = sel_registerName("fileURL");
-    id type = done && audio && [request respondsToSelector:ct] ? ((id (*)(id, SEL))objc_msgSend)(request, ct) : nil;
-    if (![type respondsToSelector:conf] || !((BOOL (*)(id, SEL, id))objc_msgSend)(type, conf, audio)) { ZKOrig(void, request, done); return; }
+    BOOL isPDF = NO;
+    static int off = -1; if (off < 0) off = tps_skip("docthumbs-async");
+    if (off || !done || !dt_wanted(request, &isPDF)) { ZKOrig(void, request, done); return; }
     ZKIMP orig = ZKOriginalImplementation(self, _cmd, __PRETTY_FUNCTION__);
     SEL sel = _cmd;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSURL *u = [request respondsToSelector:fu] ? ((id (*)(id, SEL))objc_msgSend)(request, fu) : nil;
-        BOOL art = NO;
-        @try { art = dt_has_artwork(u); } @catch (NSException *e) { art = NO; }
-        id rep = art ? nil : dt_rep(request);
-        if (rep) done(rep, nil);
-        else ((void (*)(id, SEL, id, id))orig)(self, sel, request, done);
+        id rep = dt_sl_rep(request, isPDF);
+        if (rep) done(rep, nil); else ((void (*)(id, SEL, id, id))orig)(self, sel, request, done);
     });
+}
+- (void)synchronousGenerateThumbnailForRequest:(id)request updateHandler:(void (^)(id))update statusHandler:(void (^)(id))status completionHandler:(void (^)(id, NSError *))done {
+    BOOL isPDF = NO;
+    static int off = -1; if (off < 0) off = tps_skip("docthumbs-sync");
+    id rep = !off && done && dt_wanted(request, &isPDF) ? dt_sl_rep(request, isPDF) : nil;
+    if (rep) done(rep, nil); else ZKOrig(void, request, update, status, done);
 }
 @end
 
@@ -189,8 +310,9 @@ void docthumbs_install(void) {
     dlopen("/System/Library/Frameworks/QuickLookThumbnailing.framework/QuickLookThumbnailing", RTLD_LAZY);
     Class g = objc_getClass("QLThumbnailGenerator");
     Method m = g ? class_getInstanceMethod(g, sel_registerName("generateBestRepresentationForRequest:completionHandler:")) : NULL;
-    if (!m || strcmp(method_getTypeEncoding(m), "v32@0:8@16@?24") || !objc_getClass("UTType") || !objc_getClass("QLThumbnailRepresentation")) {
-        NSLog(@"tpsdocicons: no thumbnail hook point, audio previews stay Sequoia's"); return; }
-    @try { NSLog(@"tpsdocicons: audio previews %@", ZKSwizzle(TPS_DocThumbs, QLThumbnailGenerator) ? @"hooked" : @"FAILED"); }
+    Method s = g ? class_getInstanceMethod(g, sel_registerName("synchronousGenerateThumbnailForRequest:updateHandler:statusHandler:completionHandler:")) : NULL;
+    if (!m || strcmp(method_getTypeEncoding(m), "v32@0:8@16@?24") || !s || strcmp(method_getTypeEncoding(s), "v48@0:8@16@?24@?32@?40") || !objc_getClass("UTType") || !objc_getClass("QLThumbnailRepresentation")) {
+        NSLog(@"tpsdocicons: no thumbnail hook point (%s / %s), audio previews stay Sequoia's", m ? method_getTypeEncoding(m) : "-", s ? method_getTypeEncoding(s) : "-"); return; }
+    @try { NSLog(@"tpsdocicons: audio previews + PDF icons %@", ZKSwizzle(TPS_DocThumbs, QLThumbnailGenerator) ? @"hooked" : @"FAILED"); }
     @catch (NSException *x) { NSLog(@"tpsdocicons: thumbnail hook threw %@: %@", x.name, x.reason); }
 }

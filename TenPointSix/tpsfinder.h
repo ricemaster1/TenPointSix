@@ -15,7 +15,11 @@ void connectto_install(void);
 void aboutmac_install(void);
 void stacks_install(void);
 void docktiles_install(void);
+void qlpdf_install(void);
+void qlbuttons_install(void);
+void dockmenu_install(void);
 
 NSArray<NSURL *> *tps_browser_selected_urls(id browserViewController);
 void tps_dump_window(NSWindow *w);
 void tl_browse_animate(NSWindow *w, BOOL show, CGFloat side, CGFloat (^apply)(void));
+BOOL iw_criteria_sheet(NSWindow *w);

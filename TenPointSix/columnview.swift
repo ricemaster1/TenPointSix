@@ -26,10 +26,17 @@ final class TPSColumnPreview: NSView {
         if frame != f { frame = f }
     }
     override func resize(withOldSuperviewSize oldSize: NSSize) { fitDocument() }
+    override func viewWillDraw() { Self.hideFindersPreview(enclosingScrollView); super.viewWillDraw() }
+    static func hideFindersPreview(_ column: NSScrollView?) {
+        guard let column else { return }
+        for v in column.subviews where v !== column.contentView && !(v is NSScroller) && !(v is NSVisualEffectView) && !v.isHidden {
+            if !NSStringFromClass(type(of: v)).contains("Background") { v.isHidden = true }
+        }
+    }
 
     func show(_ u: URL?) {
         guard u != url else { fitDocument(); return }
-        url = u; image = nil; rows = u.map(Self.info) ?? []
+        url = u; image = u.flatMap { tpsWorkspaceIcon($0) }; rows = u.map(Self.info) ?? []
         fitDocument(); needsDisplay = true
         guard let u else { return }
         let side = max(64, bounds.width - 20)
@@ -178,12 +185,19 @@ extension TPSCarousel {
         let pane = column.documentView as? TPSColumnPreview ?? TPSColumnPreview(frame: column.contentView.bounds)
         if column.documentView !== pane { column.documentView = pane }
         if !(column.verticalScroller is TPSLegacyScroller) { adoptBrowserColumnScroller(column) }
-        for v in column.subviews where v !== column.contentView && !(v is NSScroller) && !(v is NSVisualEffectView) {
-            if !NSStringFromClass(type(of: v)).contains("Background") { v.isHidden = true }
-        }
+        TPSColumnPreview.hideFindersPreview(column)
         pane.onMoreInfo = { moreInfo() }
         pane.show(url)
         column.tile(); column.needsDisplay = true
     }
     @objc public static func columnPreviewPane(_ column: NSScrollView) -> NSView? { column.documentView as? TPSColumnPreview }
+    @objc public static func isColumnPreview(_ v: NSView?) -> Bool { v is TPSColumnPreview }
+    @objc public static func hideFindersPreview(in column: NSScrollView) -> Bool {
+        guard column.documentView is TPSColumnPreview else { return false }
+        var hid = false
+        for v in column.subviews where v !== column.contentView && !(v is NSScroller) && !(v is NSVisualEffectView) && !v.isHidden {
+            if !NSStringFromClass(type(of: v)).contains("Background") { v.isHidden = true; hid = true }
+        }
+        return hid
+    }
 }

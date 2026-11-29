@@ -11,6 +11,23 @@
 void docicons_install(void);
 void docthumbs_install(void);
 
+BOOL tps_skip(const char *module) {
+    static char buf[4096];
+    static BOOL loaded;
+    if (!loaded) { loaded = YES; FILE *f = fopen("/tmp/tenpointsix.skip", "r"); if (f) { buf[fread(buf, 1, sizeof buf - 1, f)] = 0; fclose(f); } }
+    if (!buf[0] || !module) return NO;
+    const char *bid = NSBundle.mainBundle.bundleIdentifier.UTF8String ?: "";
+    char line[512];
+    for (const char *p = buf; *p; ) {
+        size_t full = strcspn(p, "\n"), n = full < sizeof line ? full : sizeof line - 1;
+        memcpy(line, p, n); line[n] = 0; p += full; if (*p) p++;
+        char *save = NULL, *app = strtok_r(line, " \t", &save);
+        if (!app || (strcmp(app, "*") && strcmp(app, bid))) continue;
+        for (char *m = strtok_r(NULL, " \t", &save); m; m = strtok_r(NULL, " \t", &save)) if (!strcmp(m, module) || !strcmp(m, "all")) return YES;
+    }
+    return NO;
+}
+
 static BOOL tps_os15(void) {
     char v[16] = "";
     size_t n = sizeof v;
@@ -41,29 +58,33 @@ static void tenpointsix_load(void) {
         @try {
             if (access("/tmp/tenpointsix.off", F_OK) == 0 || !tps_os15()) return;
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.SystemProfiler"]) { aboutmac_install(); return; }
-            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock"]) { stacks_install(); docicons_install(); return; }
+            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock"]) { stacks_install(); docicons_install(); docthumbs_install(); return; }
+            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock.helper"]) { if (!tps_skip("dockmenu")) dockmenu_install(); return; }
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock.extra"]) { docktiles_install(); return; }
+            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.quicklook.QuickLookUIService"]) { if (!tps_skip("scrollers")) { growbox_scrollers_install(); qlpdf_install(); } if (!tps_skip("qlbuttons")) qlbuttons_install(); return; }
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Spotlight"]) { docicons_install(); return; }
             if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.finder"]) {
-                if ([NSBundle.mainBundle.bundlePath hasSuffix:@".app"] && ![NSBundle.mainBundle.infoDictionary[@"LSBackgroundOnly"] boolValue]) { titlebar_install(); growbox_install(); }
+                if ([NSBundle.mainBundle.bundlePath hasSuffix:@".app"] && ![NSBundle.mainBundle.infoDictionary[@"LSBackgroundOnly"] boolValue]) { if (!tps_skip("titlebar")) titlebar_install(); if (!tps_skip("growbox")) growbox_install(); }
                 return;
             }
             if (!tps_crash_guard()) return;
-            docicons_install();
-            docthumbs_install();
-            imagekit_install();
-            columnview_install();
-            titlebar_install();
-            growbox_install();
-            infowindow_install();
-            bottombar_install();
-            sidebar_install();
-            toolbar_install();
-            listview_install();
-            quicklook_install();
-            scopebar_install();
-            connecting_install();
-            connectto_install();
+            #define TPS_MODULE(m) do { if (!tps_skip(#m)) m##_install(); } while (0)
+            TPS_MODULE(docicons);
+            TPS_MODULE(docthumbs);
+            TPS_MODULE(imagekit);
+            TPS_MODULE(columnview);
+            TPS_MODULE(titlebar);
+            TPS_MODULE(growbox);
+            TPS_MODULE(infowindow);
+            TPS_MODULE(bottombar);
+            TPS_MODULE(sidebar);
+            TPS_MODULE(toolbar);
+            TPS_MODULE(listview);
+            TPS_MODULE(quicklook);
+            TPS_MODULE(scopebar);
+            TPS_MODULE(connecting);
+            TPS_MODULE(connectto);
+            #undef TPS_MODULE
         } @catch (__unused NSException *e) {}
     }
 }

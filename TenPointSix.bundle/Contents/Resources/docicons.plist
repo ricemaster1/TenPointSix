@@ -127,7 +127,7 @@
 		<key>com.apple.printcenter</key>
 		<string>app-printersetuputility.icns</string>
 		<key>com.apple.reminders</key>
-		<string>app-ical.icns</string>
+		<string>app-stickies.icns</string>
 		<key>com.apple.screenshot.launcher</key>
 		<string>app-grab.icns</string>
 		<key>com.apple.shortcuts</key>

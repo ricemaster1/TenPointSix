@@ -951,6 +951,8 @@ final class TPSHeaderCorner: NSView {
 final class TPSLegacyScroller: NSScroller {
     override class var isCompatibleWithOverlayScrollers: Bool { false }
     var gutterArt: String?
+    @objc var step = 0
+    @objc var dragged = false
     private var vertical: Bool { bounds.height > bounds.width }
     private var len: CGFloat { vertical ? bounds.height : bounds.width }
     private var incLen: CGFloat { vertical ? 16 : 17 }
@@ -997,15 +999,16 @@ final class TPSLegacyScroller: NSScroller {
         blit("scroller-\(v)-end\(active ? "" : "-inactive")", len - 44, len)
         if hasKnob, case let (k0, k1) = knobSpan {
             let c = active ? "" : "-clear"
-            if let tile = tpsArt("scroller-\(v)-stripes\(c)") {
-                NSGraphicsContext.saveGraphicsState()
-                axis(k0 + 5, k1 - 6).clip()
-                var p = 2 + 16 * floor((k0 + 3) / 16)
-                while p < k1 { tile.draw(in: axis(p, p + 16), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil); p += 16 }
-                NSGraphicsContext.restoreGraphicsState()
+            NSGraphicsContext.saveGraphicsState()
+            axis(k0, k1).clip()
+            if k1 - k0 > 26 {
+                NSGraphicsContext.current?.imageInterpolation = .high
+                blit("scroller-\(v)-knob-middle\(c)", k0 + 13, k1 - 13)
+                NSGraphicsContext.current?.imageInterpolation = .none
             }
             blit("scroller-\(v)-knob-top\(c)", k0, k0 + 13)
             blit("scroller-\(v)-knob-bottom\(c)", k1 - 13, k1)
+            NSGraphicsContext.restoreGraphicsState()
         }
         if pressed != 0, let art = tpsArt("scroller-arrows-\(v)-pressed") {
             let split = len - 38 + 8 + (vertical ? 14 : 13)
@@ -1017,7 +1020,7 @@ final class TPSLegacyScroller: NSScroller {
     }
 
     private func lineStep(_ d: CGFloat) {
-        guard let sv = superview as? NSScrollView ?? enclosingScrollView else { return }
+        guard let sv = superview as? NSScrollView ?? enclosingScrollView else { step = d < 0 ? -1 : 1; sendAction(action, to: target); step = 0; return }
         let cv = sv.contentView
         var o = cv.bounds.origin
         if vertical { o.y += d * sv.verticalLineScroll * (cv.isFlipped ? 1 : -1) } else { o.x += d * sv.horizontalLineScroll }
@@ -1026,7 +1029,7 @@ final class TPSLegacyScroller: NSScroller {
     }
     private func scroll(toValue v: CGFloat) {
         guard let sv = superview as? NSScrollView ?? enclosingScrollView, let doc = sv.documentView else {
-            doubleValue = Double(v); sendAction(action, to: target); return
+            doubleValue = Double(v); dragged = true; sendAction(action, to: target); dragged = false; return
         }
         let cv = sv.contentView, i = cv.contentInsets, b = cv.bounds
         var o = b.origin
@@ -1071,15 +1074,7 @@ final class TPSLegacyScroller: NSScroller {
                      NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification]
         names.forEach { NotificationCenter.default.removeObserver(self, name: $0, object: nil) }
         if let w = window { names.forEach { NotificationCenter.default.addObserver(self, selector: #selector(windowStateChanged), name: $0, object: w) } }
-        var v = superview
-        while let cur = v {
-            for g in cur.gestureRecognizers where g.delaysPrimaryMouseButtonEvents && !(g.delegate is TPSScrollerExemption) {
-                let ex = TPSScrollerExemption(g.delegate)
-                objc_setAssociatedObject(g, &tpsExemptionKey, ex, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-                g.delegate = ex
-            }
-            v = cur.superview
-        }
+        TPSCarousel.letClicksThrough(self)
     }
     @objc private func windowStateChanged() { needsDisplay = true }
 }
@@ -1090,7 +1085,7 @@ private final class TPSScrollerExemption: NSObject, NSGestureRecognizerDelegate 
     init(_ o: NSGestureRecognizerDelegate?) { original = o }
     func gestureRecognizer(_ g: NSGestureRecognizer, shouldAttemptToRecognizeWith e: NSEvent) -> Bool {
         var hit = g.view?.window?.contentView?.superview?.hitTest(e.locationInWindow)
-        while let h = hit { if h is TPSLegacyScroller { return false }; hit = h.superview }
+        while let h = hit { if h is TPSLegacyScroller || h.className == "TPSHUDButton" { return false }; hit = h.superview }
         return original?.gestureRecognizer?(g, shouldAttemptToRecognizeWith: e) ?? true
     }
     override func responds(to s: Selector!) -> Bool { super.responds(to: s) || (original?.responds(to: s) ?? false) }
@@ -1289,6 +1284,23 @@ final class TPSRenameField: NSTextField, NSTextFieldDelegate {
     }
     func controlTextDidEndEditing(_ n: Notification) { end(stringValue, byKey: false) }
     private func end(_ s: String?, byKey: Bool) { guard !ended else { return }; ended = true; onEnd?(s, byKey) }
+}
+
+let tpsOpenFolderArt: NSImage? = tpsBundle?.url(forResource: "doc-CoreTypes-OpenFolderIcon", withExtension: "icns").flatMap { NSImage(contentsOf: $0) }
+func tpsPlainFolder(_ u: URL) -> Bool {
+    guard let rv = try? u.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey, .isVolumeKey]),
+          rv.isDirectory == true, rv.isPackage != true, rv.isVolume != true else { return false }
+    let p = u.standardizedFileURL.path, h = NSHomeDirectory()
+    let absolute: Set<String> = ["/Applications", "/Applications/Utilities", "/Library", "/System", "/System/Library",
+                                 "/System/Applications", "/Users", "/Users/Shared", "/Network", "/Developer"]
+    if absolute.contains(p) || p == h { return false }
+    let inHome: Set<String> = ["Applications", "Desktop", "Documents", "Downloads", "Library", "Movies", "Music",
+                               "Pictures", "Public", "Sites", "Public/Drop Box"]
+    return !(p.hasPrefix(h + "/") && inHome.contains(String(p.dropFirst(h.count + 1))))
+}
+func tpsRowIcon(_ node: TPSNode, _ outline: NSOutlineView) -> NSImage? {
+    guard node.isFolder, outline.isItemExpanded(node), let u = node.url, tpsPlainFolder(u) else { return node.item.icon }
+    return tpsOpenFolderArt ?? node.item.icon
 }
 
 final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate {
@@ -1641,7 +1653,9 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
             return c
         }()
         switch column.identifier.rawValue {
-        case "name": cell.textField?.stringValue = it.name; cell.imageView?.image = it.icon
+        case "name":
+            cell.textField?.stringValue = it.name
+            if let node = item as? TPSNode { cell.imageView?.image = tpsRowIcon(node, ov) } else { cell.imageView?.image = it.icon }
         case "mod":  cell.textField?.stringValue = it.modified
         case "size": cell.textField?.stringValue = it.size
         case "kind": cell.textField?.stringValue = it.kind
@@ -1727,7 +1741,13 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
     }
     var onRowsChanged: (() -> Void)?
     var restoring = false
-    func outlineViewItemDidExpand(_ n: Notification) { if !restoring { onRowsChanged?() } }
+    func outlineViewItemDidExpand(_ n: Notification) { refreshRowIcon(n); if !restoring { onRowsChanged?() } }
+    private func refreshRowIcon(_ n: Notification) {
+        guard let node = n.userInfo?["NSObject"] as? TPSNode, let ov = n.object as? NSOutlineView else { return }
+        let row = ov.row(forItem: node)
+        guard row >= 0, let cell = ov.view(atColumn: 0, row: row, makeIfNecessary: false) as? NSTableCellView else { return }
+        cell.imageView?.image = tpsRowIcon(node, ov)
+    }
     func expandedPaths() -> Set<String> {
         Set((0..<outline.numberOfRows).compactMap { r in
             (outline.item(atRow: r) as? TPSNode).flatMap { outline.isItemExpanded($0) ? $0.url?.standardizedFileURL.path : nil }
@@ -1769,6 +1789,7 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
         caretInClosing = folder != nil && p === folder
     }
     func outlineViewItemDidCollapse(_ n: Notification) {
+        refreshRowIcon(n)
         if caretInClosing, let folder = n.userInfo?["NSObject"] as? TPSNode, case let r = outline.row(forItem: folder), r >= 0 {
             outline.selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
         }
@@ -2128,6 +2149,17 @@ final class TPSContainer: NSView {
     @objc public static func art(_ name: String) -> NSImage? { tpsArt(name) }
     @objc public static func drawHeaderCell(_ r: NSRect, piece: String, arrow: String?) { tpsDrawHeaderCell(r, piece, arrow: arrow) }
     private static var pixelArtCache: [String: NSImage] = [:]
+    @objc public static func letClicksThrough(_ view: NSView) {
+        var v = view.superview
+        while let cur = v {
+            for g in cur.gestureRecognizers where g.delaysPrimaryMouseButtonEvents && !(g.delegate is TPSScrollerExemption) {
+                let ex = TPSScrollerExemption(g.delegate)
+                objc_setAssociatedObject(g, &tpsExemptionKey, ex, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+                g.delegate = ex
+            }
+            v = cur.superview
+        }
+    }
     @objc public static func pixelArt(_ name: String) -> NSImage? {
         if let i = pixelArtCache[name] { return i }
         guard let src = tpsArt(name), let cg = src.cgImage(forProposedRect: nil, context: nil, hints: nil),

@@ -83,7 +83,10 @@ static void mb_pill(NSView *pill, BOOL menu) {
     tab.contents = menu ? mb_column(kSLMenuSel, 18, 18, 2) : mb_column(kSLTab, 22, 22, 2);
     [L addSublayer:tab];
 }
+BOOL tps_skip(const char *module);
+static BOOL mb_off;
 static BOOL mb_hook(Class cls, SEL sel, const char *types, id block, IMP *orig) {
+    if (mb_off) return NO;
     Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
     if (!m || strcmp(method_getTypeEncoding(m), types)) { mb_log([NSString stringWithFormat:@"skip %s %s (%s)", class_getName(cls), sel_getName(sel), m ? method_getTypeEncoding(m) : "missing"]); return NO; }
     if (orig) *orig = method_getImplementation(m);
@@ -183,26 +186,52 @@ static void mb_paint(id rep) {
     if (views.count) mb_paint_views(@[views.firstObject]);
     for (NSUInteger i = 1; i < views.count; i++) mb_overlay(views[i], views.firstObject);
 }
+static void mb_apple_image(id rep) {
+    static char kImaged;
+    SEL ia = NSSelectorFromString(@"_isAppleMenu"), ui = NSSelectorFromString(@"_updateImage"), lm = NSSelectorFromString(@"layoutMenuBar");
+    NSArray *views = nil;
+    @try { views = [rep valueForKey:@"_backingViews"]; } @catch (__unused NSException *e) { return; }
+    BOOL changed = NO;
+    for (NSView *v in views) for (NSView *i in v.subviews) {
+        if (objc_getAssociatedObject(i, &kImaged) || ![i respondsToSelector:ia] || ![i respondsToSelector:ui] || !((BOOL (*)(id, SEL))objc_msgSend)(i, ia)) continue;
+        objc_setAssociatedObject(i, &kImaged, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        ((void (*)(id, SEL))objc_msgSend)(i, ui);
+        changed = YES;
+    }
+    if (changed && [rep respondsToSelector:lm]) { ((void (*)(id, SEL))objc_msgSend)(rep, lm); static int n; if (n++ < 2) mb_log(@"apple image refreshed"); }
+}
 
 static const CGFloat kSLMenuRow = 18, kSLMenuSeparator = 12, kSLMenuPad = 4, kSLMenuFont = 14;
+static BOOL mb_dark;
+static CGColorRef mb_dark_body(void) { return [NSColor colorWithSRGBRed:0x1f / 255.0 green:0x1f / 255.0 blue:0x1f / 255.0 alpha:0.85].CGColor; }
+static CGColorRef mb_dark_border(void) { return [NSColor colorWithSRGBRed:0x11 / 255.0 green:0x11 / 255.0 blue:0x11 / 255.0 alpha:0.9].CGColor; }
 static void mb_menu_white(NSView *me) {
     if (![me isKindOfClass:NSVisualEffectView.class] || me.window.contentView != me) return;
+    if (mb_dark && [NSStringFromClass(me.superview.class) containsString:@"PopoverFrame"]) return;
+    if (mb_dark) {
+        for (CALayer *l in me.layer.sublayers) if ([l.name hasPrefix:@"kCUIVariant"] && !l.hidden) l.hidden = YES;
+        me.superview.layer.backgroundColor = NULL;
+        me.window.backgroundColor = NSColor.clearColor;
+        me.window.opaque = NO;
+    }
     NSView *w = me.subviews.firstObject;
     if (![w.identifier isEqualToString:@"tps-menu-white"]) {
         w = [[NSView alloc] initWithFrame:me.bounds]; w.identifier = @"tps-menu-white"; w.wantsLayer = YES;
-        w.layer.backgroundColor = [NSColor colorWithSRGBRed:1 green:1 blue:1 alpha:0.95].CGColor;
+        w.layer.backgroundColor = mb_dark ? mb_dark_body() : [NSColor colorWithSRGBRed:1 green:1 blue:1 alpha:0.95].CGColor;
+        if (mb_dark) { w.layer.borderWidth = 1; w.layer.borderColor = mb_dark_border(); w.layer.cornerRadius = 5; }
         w.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         [me addSubview:w positioned:NSWindowBelow relativeTo:nil];
     }
     if (!NSEqualRects(w.frame, me.bounds)) w.frame = me.bounds;
 }
 static NSColor *mb_sl_disabled(void) { return [NSColor colorWithSRGBRed:145 / 255.0 green:145 / 255.0 blue:146 / 255.0 alpha:1]; }
+static NSColor *mb_disabled(void) { return mb_dark ? [NSColor colorWithWhite:1 alpha:0.5] : mb_sl_disabled(); }
 static char kKeptLit;
 static char kForcedLit;
 static BOOL mb_row_lit(NSView *v) { return [objc_getAssociatedObject(v, &kForcedLit) boolValue] || ([v respondsToSelector:@selector(isHighlighted)] && ((BOOL (*)(id, SEL))objc_msgSend)(v, @selector(isHighlighted))); }
 static void mb_ink(NSView *v, BOOL lit) {
     NSMenuItem *it = [v respondsToSelector:@selector(menuItem)] ? ((id (*)(id, SEL))objc_msgSend)(v, @selector(menuItem)) : nil;
-    NSColor *ink = lit ? NSColor.whiteColor : !it || it.enabled ? NSColor.labelColor : mb_sl_disabled();
+    NSColor *ink = lit ? NSColor.whiteColor : !it || it.enabled ? (mb_dark ? NSColor.whiteColor : NSColor.labelColor) : mb_disabled();
     for (NSView *f in v.subviews) {
         if ([f isKindOfClass:NSTextField.class] && ((NSTextField *)f).attributedStringValue.length) {
             NSAttributedString *a = ((NSTextField *)f).attributedStringValue;
@@ -233,7 +262,6 @@ static void mb_keep_lit(NSView *v, BOOL keep) {
     if (keep && !was) mb_watch_kept(v);
 }
 static BOOL mb_menus_install(void) {
-    NSColor *slDisabled = mb_sl_disabled();
     Class impl = NSClassFromString(@"NSContextMenuImpl");
     static IMP heightOrig, padOrig, fontOrig;
     double (^slRow)(NSMenu *, NSUInteger, double) = ^double(NSMenu *m, NSUInteger i, double h) {
@@ -243,7 +271,7 @@ static BOOL mb_menus_install(void) {
         NSMenuItem *it = src ? [src itemAtIndex:(NSInteger)(src == m ? i : i - n)] : nil;
         BOOL bar = help;
         for (NSMenu *u = (src ?: m).supermenu; u && !bar; u = u.supermenu) bar = u == NSApp.mainMenu;
-        return it.isSeparatorItem ? kSLMenuSeparator : h > 17 && h < 27 && !it.view ? kSLMenuRow + bar : h;
+        return it.isSeparatorItem ? kSLMenuSeparator : h > 17 && h < 27 && !it.view ? kSLMenuRow + (bar || mb_dark) : h;
     };
     BOOL rows = mb_hook(impl, NSSelectorFromString(@"preferredViewHeightForMenuItemAtIndex:"), "d24@0:8Q16", ^double(id me, NSUInteger i) {
         double h = ((double (*)(id, SEL, NSUInteger))heightOrig)(me, NSSelectorFromString(@"preferredViewHeightForMenuItemAtIndex:"), i);
@@ -289,6 +317,7 @@ static BOOL mb_menus_install(void) {
         mb_menu_white(me);
     }, &bgLayoutOrig);
     BOOL corners = mb_hook(NSClassFromString(@"NSPopupMenuWindow"), NSSelectorFromString(@"_cornerMask"), "@16@0:8", ^NSImage *(NSWindow *me) {
+        if (mb_dark && [NSStringFromClass(me.contentView.superview.class) containsString:@"PopoverFrame"]) return ((NSImage *(*)(id, SEL))maskOrig)(me, NSSelectorFromString(@"_cornerMask"));
         SEL ai = NSSelectorFromString(@"associatedImpl");
         id im = [me respondsToSelector:ai] ? ((id (*)(id, SEL))objc_msgSend)(me, ai) : nil;
         NSMenu *m = [im respondsToSelector:@selector(menu)] ? ((id (*)(id, SEL))objc_msgSend)(im, @selector(menu)) : nil;
@@ -315,8 +344,9 @@ static BOOL mb_menus_install(void) {
     }, &maskOrig);
     static IMP makeOrig;
     BOOL lightRows = mb_hook(impl, NSSelectorFromString(@"_makeItemViewForMenuItem:filterQuery:appearanceOverride:"), "@40@0:8@16@24@32", ^id(id me, id item, id q, NSAppearance *a) {
-        NSView *v = ((id (*)(id, SEL, id, id, id))makeOrig)(me, NSSelectorFromString(@"_makeItemViewForMenuItem:filterQuery:appearanceOverride:"), item, q, [NSAppearance appearanceNamed:NSAppearanceNameAqua]);
-        if ([v isKindOfClass:NSView.class]) v.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+        NSAppearance *ap = [NSAppearance appearanceNamed:mb_dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+        NSView *v = ((id (*)(id, SEL, id, id, id))makeOrig)(me, NSSelectorFromString(@"_makeItemViewForMenuItem:filterQuery:appearanceOverride:"), item, q, ap);
+        if ([v isKindOfClass:NSView.class]) v.appearance = ap;
         return v;
     }, &makeOrig);
     static IMP drawOrig, itemLayoutOrig, hiOrig, selFrameOrig;
@@ -325,8 +355,14 @@ static BOOL mb_menus_install(void) {
         NSMenuItem *it = [me respondsToSelector:@selector(menuItem)] ? ((id (*)(id, SEL))objc_msgSend)(me, @selector(menuItem)) : nil;
         NSRect b = me.bounds;
         if (it.isSeparatorItem) {
+            CGFloat y = me.isFlipped ? NSMinY(b) + 5 : NSMaxY(b) - 6;
+            if (mb_dark) {
+                [[NSColor colorWithWhite:0 alpha:0.13] set]; NSRectFillUsingOperation(NSMakeRect(1, y, NSWidth(b) - 2, 1), NSCompositingOperationSourceOver);
+                [[NSColor colorWithWhite:1 alpha:0.2] set]; NSRectFillUsingOperation(NSMakeRect(1, me.isFlipped ? y + 1 : y - 1, NSWidth(b) - 2, 1), NSCompositingOperationSourceOver);
+                return;
+            }
             [[NSColor colorWithSRGBRed:223 / 255.0 green:223 / 255.0 blue:223 / 255.0 alpha:1] set];
-            NSRectFill(NSMakeRect(1, me.isFlipped ? NSMinY(b) + 5 : NSMaxY(b) - 6, NSWidth(b) - 2, 1));
+            NSRectFill(NSMakeRect(1, y, NSWidth(b) - 2, 1));
             return;
         }
         ((void (*)(id, SEL, NSRect))drawOrig)(me, @selector(drawRect:), r);
@@ -335,7 +371,7 @@ static BOOL mb_menus_install(void) {
         CGFloat x1 = NSWidth(b) - 11, mid = NSMidY(b);
         NSBezierPath *p = [NSBezierPath bezierPath];
         [p moveToPoint:NSMakePoint(x1 - 8, mid - 5)]; [p lineToPoint:NSMakePoint(x1, mid)]; [p lineToPoint:NSMakePoint(x1 - 8, mid + 5)]; [p closePath];
-        [(lit ? NSColor.whiteColor : [NSColor colorWithSRGBRed:108 / 255.0 green:108 / 255.0 blue:109 / 255.0 alpha:1]) set];
+        [(lit || mb_dark ? NSColor.whiteColor : [NSColor colorWithSRGBRed:108 / 255.0 green:108 / 255.0 blue:109 / 255.0 alpha:1]) set];
         [p fill];
     }, &drawOrig);
     BOOL arrowHidden = mb_hook(iv, @selector(layout), "v16@0:8", ^(NSView *me) {
@@ -343,9 +379,9 @@ static BOOL mb_menus_install(void) {
         NSMenuItem *it = [me respondsToSelector:@selector(menuItem)] ? ((id (*)(id, SEL))objc_msgSend)(me, @selector(menuItem)) : nil;
         if (it && !it.enabled) for (NSTextField *f in me.subviews)
             if ([f isKindOfClass:NSTextField.class] && [f.stringValue isEqualToString:it.title] && f.attributedStringValue.length
-                && ![[f.attributedStringValue attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL] isEqual:slDisabled]) {
+                && ![[f.attributedStringValue attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL] isEqual:mb_disabled()]) {
                 NSMutableAttributedString *m = [f.attributedStringValue mutableCopy];
-                [m addAttribute:NSForegroundColorAttributeName value:slDisabled range:NSMakeRange(0, m.length)];
+                [m addAttribute:NSForegroundColorAttributeName value:mb_disabled() range:NSMakeRange(0, m.length)];
                 f.attributedStringValue = m;
             }
         if (!it.hasSubmenu) return;
@@ -398,10 +434,72 @@ static BOOL mb_menus_install(void) {
     static IMP keyOrig;
     BOOL keys = mb_hook(iv, NSSelectorFromString(@"updateBadgeColor:keyEquivalentColor:highlightingState:"), "v36@0:8@16@24B32", ^(NSView *me, NSColor *badge, NSColor *key, BOOL lit) {
         NSMenuItem *it = [me respondsToSelector:@selector(menuItem)] ? ((id (*)(id, SEL))objc_msgSend)(me, @selector(menuItem)) : nil;
-        if (key) key = lit ? NSColor.whiteColor : it.enabled ? NSColor.blackColor : slDisabled;
+        if (key) key = lit || mb_dark ? NSColor.whiteColor : it.enabled ? NSColor.blackColor : mb_disabled();
         ((void (*)(id, SEL, id, id, BOOL))keyOrig)(me, NSSelectorFromString(@"updateBadgeColor:keyEquivalentColor:highlightingState:"), badge, key, lit);
     }, &keyOrig);
     return rows && pad && font && inset && target && bg && corners && rowsDrawn && arrowHidden && relit && selWide && keys && kept && lightRows && addHi && rmHi && setHi;
+}
+static BOOL mb_pill_install(void) {
+    static IMP selOrig;
+    return mb_hook(NSClassFromString(@"NSCocoaMenuImpl"), NSSelectorFromString(@"_newSelectionRect"), "@16@0:8", ^id(id me) {
+        id rect = ((id (*)(id, SEL))selOrig)(me, NSSelectorFromString(@"_newSelectionRect"));
+        Class bar = NSClassFromString(@"NSMenuBarImpl");
+        Ivar bv = rect ? class_getInstanceVariable(object_getClass(rect), "_backingView") : NULL;
+        NSView *pill = bv ? object_getIvar(rect, bv) : nil;
+        static int n; if (n++ < 3) mb_log([NSString stringWithFormat:@"new selection rect for %s: pill %s %@", object_getClassName(me), object_getClassName(pill), pill ? NSStringFromRect(pill.frame) : @"-"]);
+        if ([pill isKindOfClass:NSView.class]) mb_pill(pill, !(bar && [me isKindOfClass:bar]));
+        return rect;
+    }, &selOrig);
+}
+
+#pragma mark - Dock menus (DockHelper only)
+
+static void mb_callout_paint(NSView *me) {
+    CALayer *L = me.layer;
+    SEL cp = NSSelectorFromString(@"_copyFrameMaskPathInRect:");
+    if (!L || ![me respondsToSelector:cp]) return;
+    CGPathRef p = ((CGPathRef (*)(id, SEL, NSRect))objc_msgSend)(me, cp, me.bounds);
+    if (!p) return;
+    CAShapeLayer *rim = nil, *body = nil;
+    for (CALayer *s in L.sublayers) {
+        if ([s.name isEqualToString:@"tps-dock-rim"]) rim = (CAShapeLayer *)s;
+        else if ([s.name isEqualToString:@"tps-dock-body"]) body = (CAShapeLayer *)s;
+        else if ([s.name hasPrefix:@"kCUIVariant"] && !s.hidden) s.hidden = YES;
+    }
+    if (!body) {
+        rim = [CAShapeLayer layer]; rim.name = @"tps-dock-rim"; rim.fillColor = nil; rim.lineWidth = 5;
+        rim.strokeColor = [NSColor colorWithWhite:1 alpha:0.2].CGColor;
+        body = [CAShapeLayer layer]; body.name = @"tps-dock-body"; body.lineWidth = 1;
+        body.fillColor = mb_dark_body(); body.strokeColor = mb_dark_border();
+        [L insertSublayer:rim atIndex:0]; [L insertSublayer:body atIndex:1];
+        static int n; if (n++ < 3) { NSMutableString *d = [NSMutableString new]; for (CALayer *s in L.sublayers) [d appendFormat:@" %@(%@)", s.className, s.name ?: @"-"];
+            mb_log([NSString stringWithFormat:@"callout %@ layers:%@", NSStringFromRect(me.bounds), d]); }
+    }
+    rim.frame = body.frame = L.bounds;
+    rim.path = body.path = p;
+    CGPathRelease(p);
+}
+static BOOL mb_callout_install(void) {
+    Class pf = NSClassFromString(@"_NSPopupMenuWindowPopoverFrame");
+    static IMP initOrig, layoutOrig;
+    BOOL arrow = mb_hook(pf, @selector(initWithFrame:), "@48@0:8{CGRect={CGPoint=dd}{CGSize=dd}}16", ^id(id me, NSRect f) {
+        id r = ((id (*)(id, SEL, NSRect))initOrig)(me, @selector(initWithFrame:), f);
+        SEL as = NSSelectorFromString(@"setAnchorSize:");
+        if ([r respondsToSelector:as]) ((void (*)(id, SEL, NSSize))objc_msgSend)(r, as, NSMakeSize(26, 13));
+        return r;
+    }, &initOrig);
+    BOOL fill = mb_hook(pf, @selector(layout), "v16@0:8", ^(NSView *me) {
+        ((void (*)(id, SEL))layoutOrig)(me, @selector(layout));
+        mb_callout_paint(me);
+    }, &layoutOrig);
+    return arrow && fill;
+}
+void dockmenu_install(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        mb_dark = YES; mb_off = NO;
+        BOOL menus = mb_menus_install(), pill = mb_pill_install(), callout = mb_callout_install();
+        mb_log([NSString stringWithFormat:@"dock menus: menus %d pill %d callout %d", menus, pill, callout]);
+    });
 }
 
 #pragma mark - Help menu: SL's search band, category column and rows on Sequoia's search (Shortcut.framework)
@@ -926,10 +1024,12 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
     Dl_info self_info = {0}; dladdr((void *)tpsmenubar_load, &self_info);
     BOOL deployed = self_info.dli_fname && strstr(self_info.dli_fname, "/ammonia/");
     if ((deployed && access("/tmp/tenpointsix.off", F_OK) == 0) || ![NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) return;
+    if (tps_skip("menubar")) return;
     if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Spotlight"]) spotlight_install();
-    BOOL font = DobbyHook(DobbySymbolResolver(NULL, "CTFontCreateWithFontDescriptor"), (void *)mb_ct, (void **)&ctOrig) == 0;
+    BOOL font = !tps_skip("ctfont") && DobbyHook(DobbySymbolResolver(NULL, "CTFontCreateWithFontDescriptor"), (void *)mb_ct, (void **)&ctOrig) == 0;
     dispatch_async(dispatch_get_main_queue(), ^{
         if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.controlcenter"]) mb_log([NSString stringWithFormat:@"cc install %d", mb_cc_install()]);
+        mb_off = tps_skip("bar");
         static IMP rootOrig;
         BOOL root = mb_hook(NSClassFromString(@"NSMenuBarRepresentation"), NSSelectorFromString(@"_rootBackingView"), "@16@0:8", ^id(id me) {
             id r = ((id (*)(id, SEL))rootOrig)(me, NSSelectorFromString(@"_rootBackingView"));
@@ -1002,16 +1102,7 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
                 }
             }
         }, &hiOrig);
-        static IMP selOrig;
-        BOOL pillHook = mb_hook(NSClassFromString(@"NSCocoaMenuImpl"), NSSelectorFromString(@"_newSelectionRect"), "@16@0:8", ^id(id me) {
-            id rect = ((id (*)(id, SEL))selOrig)(me, NSSelectorFromString(@"_newSelectionRect"));
-            Class bar = NSClassFromString(@"NSMenuBarImpl");
-            Ivar bv = rect ? class_getInstanceVariable(object_getClass(rect), "_backingView") : NULL;
-            NSView *pill = bv ? object_getIvar(rect, bv) : nil;
-            static int n; if (n++ < 3) mb_log([NSString stringWithFormat:@"new selection rect for %s: pill %s %@", object_getClassName(me), object_getClassName(pill), pill ? NSStringFromRect(pill.frame) : @"-"]);
-            if ([pill isKindOfClass:NSView.class]) mb_pill(pill, !(bar && [me isKindOfClass:bar]));
-            return rect;
-        }, &selOrig);
+        BOOL pillHook = mb_pill_install();
         static IMP imageOrig;
         BOOL apple = mb_hook(NSMenuItem.class, @selector(image), "@16@0:8", ^id(NSMenuItem *me) {
             id img = ((id (*)(id, SEL))imageOrig)(me, @selector(image));
@@ -1021,14 +1112,16 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
             if (!blank) { blank = [NSImage imageWithSize:NSMakeSize(22, 22) flipped:NO drawingHandler:^BOOL(NSRect r) { return YES; }]; blank.template = NO; }
             return blank;
         }, &imageOrig);
-        BOOL menus = mb_menus_install(), help = mb_help_install();
+        mb_off = NO;
+        BOOL menus = !tps_skip("menus") && mb_menus_install(), help = !tps_skip("help") && mb_help_install();
         mb_log([NSString stringWithFormat:@"install: bar %d opaque %d titles %d ctfont %d font %d/%d/%d apple %d/%d untitled %d highlight %d pill %d menus %d help %d", root, opaque, titles, font, drawFont, measureFont, sized, apple, appleDraw, untitled, hi, pillHook, menus, help]);
         SEL is = NSSelectorFromString(@"_menuBarImpl"), es = NSSelectorFromString(@"forEachRepresentationViewDo:");
         id impl = [NSApp.mainMenu respondsToSelector:is] ? ((id (*)(id, SEL))objc_msgSend)(NSApp.mainMenu, is) : nil;
         void (^repaint)(NSString *) = ^(NSString *why) {
+            if (!root) return;
             __block int reps = 0;
             id im = [NSApp.mainMenu respondsToSelector:is] ? ((id (*)(id, SEL))objc_msgSend)(NSApp.mainMenu, is) : nil;
-            if ([im respondsToSelector:es]) ((void (*)(id, SEL, void (^)(id)))objc_msgSend)(im, es, ^(id r) { reps++; mb_paint(r); });
+            if ([im respondsToSelector:es]) ((void (*)(id, SEL, void (^)(id)))objc_msgSend)(im, es, ^(id r) { reps++; if (apple) mb_apple_image(r); mb_paint(r); });
             static int logged; if (logged++ < 12) mb_log([NSString stringWithFormat:@"repaint (%@): %d bar(s)", why, reps]);
         };
         repaint(@"load");

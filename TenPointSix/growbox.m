@@ -8,13 +8,15 @@
 #import <time.h>
 
 static const CGFloat kGrip = 15;
+static const CGFloat kCorner = 4;
 
 static BOOL gb_ours(NSWindow *w) { return tb_kind(w) && (w.styleMask & NSWindowStyleMaskResizable); }
-static BOOL gb_grip_only(NSWindow *w) {
+static BOOL gb_ql(NSWindow *w) {
     static Class ql;
     if (!ql) ql = objc_getClass("QLPreviewPanel");
-    return gb_ours(w) || (ql && [w isKindOfClass:ql] && !(w.styleMask & NSWindowStyleMaskFullScreen));
+    return ql && [w isKindOfClass:ql] && !(w.styleMask & NSWindowStyleMaskFullScreen);
 }
+static BOOL gb_grip_only(NSWindow *w) { return gb_ours(w) || gb_ql(w); }
 
 static BOOL gb_in_grip(NSWindow *w, NSPoint p) {
     NSRect f = w.contentView.superview.bounds;
@@ -84,12 +86,17 @@ static void gb_place(NSWindow *w) {
 }
 void growbox_refresh(NSWindow *w) { gb_place(w); }
 @interface TPS_NSScrollView_growbox : NSScrollView @end
+BOOL tps_skip(const char *module);
 static void gb_adopt(NSScrollView *sv) {
     static Class sl;
+    static int off = -1;
+    if (off < 0) off = tps_skip("scrollers");
+    if (off) return;
     if (!sl) sl = NSClassFromString(@"_TtC11TenPointSix17TPSLegacyScroller");
     if (!sl) return;
     NSScroller *v = sv.verticalScroller, *h = sv.horizontalScroller;
     if ([v isKindOfClass:sl] || [h isKindOfClass:sl]) return;
+    if ((v && v.class != NSScroller.class) || (h && h.class != NSScroller.class)) return;
     sv.verticalScroller = [sl new];
     sv.horizontalScroller = [sl new];
     sv.scrollerStyle = NSScrollerStyleLegacy;
@@ -134,31 +141,65 @@ static void gb_adopt(NSScrollView *sv) {
 @implementation TPS_NSThemeFrame_growbox
 - (id)_cornerMask {
     NSImage *m = ZKOrig(id);
-    if (!m || !tb_kind(self.window)) return m;
+    NSString *k = tb_kind(self.window);
+    if (!m || !k) return m;
+    CGFloat rad = kCorner;
+    BOOL roundBottom = [k isEqualToString:@"unified"] || [k isEqualToString:@"app-toolbar"];
     static NSMutableDictionary<NSString *, NSImage *> *masks;
     if (!masks) masks = [NSMutableDictionary dictionary];
-    NSString *key = [NSString stringWithFormat:@"%@ %lu", NSStringFromSize(m.size), (unsigned long)self.window.styleMask];
-    NSImage *sq = masks[key];
-    if (!sq) {
-        sq = [NSImage imageWithSize:m.size flipped:NO drawingHandler:^BOOL(NSRect r) {
-            [m drawInRect:r];
+    NSString *key = [NSString stringWithFormat:@"%@ %d %.0f", NSStringFromSize(m.size), roundBottom, rad];
+    NSImage *sl = masks[key];
+    if (!sl) {
+        sl = [NSImage imageWithSize:m.size flipped:NO drawingHandler:^BOOL(NSRect r) {
             [NSColor.blackColor setFill];
-            NSRectFill(NSMakeRect(0, 0, NSWidth(r), floor(NSHeight(r) / 2)));
+            [[NSBezierPath bezierPathWithRoundedRect:r xRadius:rad yRadius:rad] fill];
+            if (!roundBottom) NSRectFill(NSMakeRect(0, 0, NSWidth(r), floor(NSHeight(r) / 2)));
             return YES;
         }];
-        sq.capInsets = m.capInsets;
-        sq.resizingMode = m.resizingMode;
-        masks[key] = sq;
+        sl.capInsets = m.capInsets;
+        sl.resizingMode = m.resizingMode;
+        masks[key] = sl;
     }
-    return sq;
+    return sl;
 }
 - (BOOL)_isInResizeRegion:(NSPoint)p { return gb_ours(self.window) ? gb_in_grip(self.window, p) : ZKOrig(BOOL, p); }
 - (void)layout { ZKOrig(void); gb_place(self.window); }
 @end
 
+@interface TPS_NSPopoverFrame_growbox : NSView @end
+@implementation TPS_NSPopoverFrame_growbox
+- (id)_cornerMask {
+    NSImage *m = ZKOrig(id);
+    static Class ql;
+    if (!ql) ql = objc_getClass("QLPreviewBackgroundView");
+    if (!m || !ql || ![self isKindOfClass:ql]) return m;
+    static NSMutableDictionary<NSString *, NSImage *> *masks;
+    if (!masks) masks = [NSMutableDictionary dictionary];
+    NSString *key = NSStringFromSize(m.size);
+    NSImage *sl = masks[key];
+    if (!sl) {
+        sl = [NSImage imageWithSize:m.size flipped:NO drawingHandler:^BOOL(NSRect r) {
+            [NSColor.blackColor setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:r xRadius:kCorner yRadius:kCorner] fill];
+            return YES;
+        }];
+        sl.capInsets = m.capInsets;
+        sl.resizingMode = m.resizingMode;
+        masks[key] = sl;
+    }
+    return sl;
+}
+@end
+
 void growbox_install(void) {
     BOOL w = ZKSwizzle(TPS_NSWindow_growbox, NSWindow), f = objc_getClass("NSThemeFrame") && ZKSwizzle(TPS_NSThemeFrame_growbox, NSThemeFrame);
     BOOL s = ZKSwizzle(TPS_NSScrollView_growbox, NSScrollView);
+    BOOL p = objc_getClass("NSPopoverFrame") && ZKSwizzle(TPS_NSPopoverFrame_growbox, NSPopoverFrame);
     FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
-    if (log) { fprintf(log, "%ld install: growbox NSWindow %s NSThemeFrame %s scroll-corner %s\n", (long)time(NULL), w ? "OK" : "FAILED", f ? "OK" : "FAILED", s ? "OK" : "FAILED"); fclose(log); }
+    if (log) { fprintf(log, "%ld install: growbox NSWindow %s NSThemeFrame %s scroll-corner %s ql-corner %s\n", (long)time(NULL), w ? "OK" : "FAILED", f ? "OK" : "FAILED", s ? "OK" : "FAILED", p ? "OK" : "FAILED"); fclose(log); }
+}
+
+void growbox_scrollers_install(void) {
+    BOOL s = ZKSwizzle(TPS_NSScrollView_growbox, NSScrollView);
+    NSLog(@"tpsgrowbox: QuickLookUIService scrollers %@", s ? @"OK" : @"FAILED");
 }
