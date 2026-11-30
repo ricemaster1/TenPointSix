@@ -12,3 +12,6 @@ xcuserdata/
 
 # local backups
 *.bak-*
+
+# personal process blacklist (deploy.sh merges it after libTenPointSix.dylib.blacklist)
+/libTenPointSix.dylib.blacklist.local
