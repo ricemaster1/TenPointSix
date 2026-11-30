@@ -87,11 +87,13 @@ static void gb_place(NSWindow *w) {
 void growbox_refresh(NSWindow *w) { gb_place(w); }
 @interface TPS_NSScrollView_growbox : NSScrollView @end
 BOOL tps_skip(const char *module);
+static BOOL gb_dark_stock;
 static void gb_adopt(NSScrollView *sv) {
     static Class sl;
     static int off = -1;
     if (off < 0) off = tps_skip("scrollers");
     if (off) return;
+    if (gb_dark_stock && [[sv.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqualToString:NSAppearanceNameDarkAqua]) return;
     if (!sl) sl = NSClassFromString(@"_TtC11TenPointSix17TPSLegacyScroller");
     if (!sl) return;
     NSScroller *v = sv.verticalScroller, *h = sv.horizontalScroller;
@@ -200,6 +202,7 @@ void growbox_install(void) {
 }
 
 void growbox_scrollers_install(void) {
+    gb_dark_stock = [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.appkit.xpc.openAndSavePanelService"];
     BOOL s = ZKSwizzle(TPS_NSScrollView_growbox, NSScrollView);
-    NSLog(@"tpsgrowbox: QuickLookUIService scrollers %@", s ? @"OK" : @"FAILED");
+    NSLog(@"tpsgrowbox: %@ scrollers %@", NSBundle.mainBundle.bundleIdentifier, s ? @"OK" : @"FAILED");
 }

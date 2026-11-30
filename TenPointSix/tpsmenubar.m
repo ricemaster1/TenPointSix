@@ -84,6 +84,7 @@ static void mb_pill(NSView *pill, BOOL menu) {
     [L addSublayer:tab];
 }
 BOOL tps_skip(const char *module);
+BOOL tps_service_ok(void);
 static BOOL mb_off;
 static BOOL mb_hook(Class cls, SEL sel, const char *types, id block, IMP *orig) {
     if (mb_off) return NO;
@@ -1025,6 +1026,7 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
     BOOL deployed = self_info.dli_fname && strstr(self_info.dli_fname, "/ammonia/");
     if (deployed && access("/tmp/tenpointsix.off", F_OK) == 0) return;
     if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.appkit.xpc.openAndSavePanelService"]) {
+        if (!tps_service_ok()) return;
         if (!tps_skip("menus")) dispatch_async(dispatch_get_main_queue(), ^{ mb_log([NSString stringWithFormat:@"install: panel menus %d pill %d", mb_menus_install(), mb_pill_install()]); });
         return;
     }
