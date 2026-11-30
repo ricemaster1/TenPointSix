@@ -4723,11 +4723,17 @@ static NSSize lv_icon_width(NSView *doc, NSSize s) {
 - (BOOL)isDimmed;
 - (BOOL)isDragItem;
 - (NSRect)bubbleFrame;
+- (NSRect)titleFrame;
 - (NSAttributedString *)attrString;
 @end
 @protocol TPSIconView
 - (NSView *)titleBubbleView;
 - (BOOL)isTitleOnBottom;
+@end
+@protocol TPSDeskIcon
+- (NSUInteger)iconSize;
+- (NSUInteger)titleSize;
+- (double)gridSpacing;
 @end
 
 @interface TPS_TIconSelectionView : NSView @end
@@ -4776,16 +4782,286 @@ static void gv_cap_sync(NSView *iv) {
 - (void)layoutTitleBubbleView:(const NSRect *)r { ZKOrig(void, r); gv_cap_sync(self); }
 @end
 
+static BOOL ds_win(NSView *v) { static Class k; if (!k) k = objc_getClass("TDesktopIconView"); return v && [v class] == k; }
+
+typedef struct {
+    __unsafe_unretained id ts, lm, tc, tlm, tts, ttc;
+    unsigned long long maxLines; double maxWidth;
+    CGRect used, avail, ideal;
+    CGRect *lines, *linesEnd, *linesCap;
+    NSRange *glyphs, *glyphsEnd, *glyphsCap, *chars, *charsEnd, *charsCap;
+    double centeredInset, alignedInset;
+    bool truncating, needsCalc;
+} ds_tm;
+_Static_assert(offsetof(ds_tm, lines) == 0xa0 && offsetof(ds_tm, truncating) == 0xf8, "TDesktopTitleMetrics");
+
+#define DS_RECT "{CGRect=\"origin\"{CGPoint=\"x\"d\"y\"d}\"size\"{CGSize=\"width\"d\"height\"d}}"
+static const ds_tm *ds_metrics(NSView *b) {
+    static ptrdiff_t off = -2;
+    if (off == -2) {
+        static const char head[] = "{TDesktopTitleMetrics=\"fTextStorage\"@\"NSTextStorage\"\"fLayoutManager\"@\"TDesktopTitleLayoutManager\"\"fTextContainer\"@\"NSTextContainer\""
+            "\"fTruncatedLayoutManager\"@\"TDesktopTitleLayoutManager\"\"fTruncatedTextStorage\"@\"NSTextStorage\"\"fTruncatedTextContainer\"@\"NSTextContainer\""
+            "\"fMaxLines\"Q\"fMaxTextWidth\"d\"fUsedTextFrame\"" DS_RECT "\"fAvailableTextFrame\"" DS_RECT "\"fIdealTextFrame\"" DS_RECT "\"fLineFrames\"{vector<CGRect",
+            mid[] = "\"fLineGlyphRanges\"{vector<_NSRange", mid2[] = "\"fLineCharRanges\"{vector<_NSRange",
+            tail[] = "\"fCenteredHorizontalInset\"d\"fAlignedHorizontalInset\"d\"fIsTruncatingLastLine\"B\"fNeedsCalculation\"B}";
+        Ivar iv = class_getInstanceVariable(objc_getClass("TTitleBubbleView"), "_textMetrics");
+        const char *t = iv ? ivar_getTypeEncoding(iv) : NULL, *g = t ? strstr(t, mid) : NULL;
+        size_t n = t ? strlen(t) : 0;
+        BOOL ok = t && !strncmp(t, head, sizeof head - 1) && g && strstr(g, mid2) && n >= sizeof tail && !strcmp(t + n - (sizeof tail - 1), tail);
+        off = ok ? ivar_getOffset(iv) : -1;
+        lv_log([NSString stringWithFormat:@"desk label: _textMetrics %@", ok ? @"OK" : [NSString stringWithFormat:@"REFUSED %s", t ?: "(no ivar)"]]);
+    }
+    return off < 0 ? NULL : (const ds_tm *)((const char *)(__bridge const void *)b + off);
+}
+
+static int ds_lines(NSView *b, const ds_tm *m, BOOL bottom, CGRect *l, int cap) {
+    int n = (int)(m->linesEnd - m->lines);
+    if (n < 1 || n > cap || m->needsCalc) return 0;
+    NSRect tf = [(id<TPSBubble>)b titleFrame];
+    for (int i = 0; i < n; i++) {
+        CGRect f = m->lines[i];
+        l[i] = CGRectMake(NSMinX(tf) + f.origin.x - m->avail.origin.x, NSMinY(tf) + f.origin.y - m->avail.origin.y, f.size.width, f.size.height);
+        if (i == n - 1 && m->truncating && m->tlm && m->ttc) {
+            NSRect u = [m->tlm usedRectForTextContainer:m->ttc];
+            if (!NSIsEmptyRect(u)) { l[i].origin.x = f.origin.x + NSMinX(u); l[i].size.width = NSWidth(u); }
+        }
+    }
+    if (n == 2 && m->lm && m->glyphsEnd > m->glyphs) {
+        CGFloat w = NSWidth([m->lm lineFragmentUsedRectForGlyphAtIndex:m->glyphs[0].location effectiveRange:NULL]);
+        if (m->ts && m->charsEnd > m->chars) w = MAX(w, [[m->ts attributedSubstringFromRange:m->chars[0]] size].width);
+        if (w > l[0].size.width) { if (bottom) l[0].origin.x -= (w - l[0].size.width) / 2; l[0].size.width = w; }
+    }
+    for (int i = 0; i < n; i++) {
+        CGFloat x = round(l[i].origin.x), y = round(l[i].origin.y);
+        l[i] = CGRectMake(x, y, round(CGRectGetMaxX(l[i]) - x), round(CGRectGetMaxY(l[i]) - y));
+    }
+    return n;
+}
+
+static void ds_arc(CGMutablePathRef p, CGFloat x, CGFloat y, CGFloat r, CGFloat q0, CGFloat q1, bool cw) { CGPathAddArc(p, NULL, x, y, r, q0 * M_PI_2, q1 * M_PI_2, cw); }
+static CGPathRef ds_path(const CGRect *l, int n, CGFloat m, BOOL bottom) {
+    CGRect u = l[0];
+    for (int i = 1; i < n; i++) u = CGRectUnion(u, l[i]);
+    BOOL two = n == 2 && l[0].size.height == l[1].size.height;
+    CGFloat R = two ? l[1].size.height / 2 + 1 : u.size.height / n / 2, h = R / 2, d = floor(R - m);
+    CGMutablePathRef p = CGPathCreateMutable();
+    if (!two || fabs(l[1].size.width - l[0].size.width) < 3 * R) {
+        CGRect r = CGRectInset(u, d - R, 0);
+        CGFloat k = MIN(R, MIN(r.size.width, r.size.height) / 2);
+        CGPathAddRoundedRect(p, NULL, r, k, k);
+        return p;
+    }
+    BOOL second = l[1].size.width > l[0].size.width;
+    if (!bottom) {
+        CGRect U = CGRectInset(u, m, 0), b = l[1], a = l[0];
+        if (second) { U.origin.y += 1; b.size.width -= 2 * m; a.size.width -= 2 * m; } else { b.size.width -= m; a.size.width -= round(2.5 * m); }
+        b = CGRectInset(b, 0, -1); a = CGRectInset(a, 0, -1);
+        CGFloat dx = U.origin.x - (second ? b : a).origin.x, dy = second ? CGRectGetMaxY(U) - CGRectGetMaxY(b) : U.origin.y - a.origin.y;
+        b = CGRectInset(CGRectOffset(b, dx, dy), -5, 0); a = CGRectInset(CGRectOffset(a, dx, dy), -5, 0);
+        ds_arc(p, b.origin.x + h, CGRectGetMidY(b), R, 1, 2, false);
+        ds_arc(p, a.origin.x + h, CGRectGetMidY(a), R, 2, 3, false);
+        if (second) {
+            ds_arc(p, CGRectGetMaxX(a) - h, CGRectGetMidY(a), R, 3, 4, false);
+            ds_arc(p, CGRectGetMaxX(a) + R, CGRectGetMidY(b) - R - h, h, 2, 1, true);
+            ds_arc(p, CGRectGetMaxX(b) - h, CGRectGetMidY(b), R, 3, 5, false);
+        } else {
+            ds_arc(p, CGRectGetMaxX(a) - h, CGRectGetMidY(a), R, 3, 5, false);
+            ds_arc(p, CGRectGetMaxX(b) + R, CGRectGetMaxY(a) + h, h, 3, 2, true);
+            ds_arc(p, CGRectGetMaxX(b) - h, CGRectGetMidY(b), R, 0, 1, false);
+        }
+    } else if (second) {
+        CGRect a = CGRectInset(l[1], 0, -1), b = l[0];
+        b.size.height += 1;
+        CGFloat dx = u.origin.x - a.origin.x, dy = CGRectGetMaxY(u) - CGRectGetMaxY(a);
+        a = CGRectInset(CGRectOffset(a, dx, dy), d, 0); b = CGRectInset(CGRectOffset(b, dx, dy), d - 5, 0);
+        ds_arc(p, a.origin.x, CGRectGetMidY(a), R, 1, 3, false);
+        ds_arc(p, b.origin.x - R, a.origin.y - h, h, 1, 0, true);
+        ds_arc(p, b.origin.x + h, b.origin.y + R, R, 2, 3, false);
+        ds_arc(p, CGRectGetMaxX(b) - h, b.origin.y + R, R, 3, 4, false);
+        ds_arc(p, CGRectGetMaxX(b) + R, a.origin.y - h, h, 2, 1, true);
+        ds_arc(p, CGRectGetMaxX(a), CGRectGetMidY(a), R, 3, 5, false);
+    } else {
+        CGRect q = l[0], a = CGRectInset(l[1], 0, -1);
+        q.size.width -= floor(m / 2);
+        q = CGRectInset(q, 0, -1);
+        a.size.height -= 2;
+        CGFloat dx = u.origin.x - q.origin.x, dy = u.origin.y - q.origin.y;
+        q = CGRectInset(CGRectOffset(q, dx, dy), d, 0); a = CGRectInset(CGRectOffset(a, dx, dy), d - 5, 0);
+        ds_arc(p, a.origin.x + h, CGRectGetMidY(a), R, 1, 2, false);
+        ds_arc(p, a.origin.x - R, CGRectGetMaxY(q) + h, h, 0, -1, true);
+        ds_arc(p, q.origin.x, CGRectGetMidY(q), R, 1, 3, false);
+        ds_arc(p, CGRectGetMaxX(q), CGRectGetMidY(q), R, 3, 5, false);
+        ds_arc(p, CGRectGetMaxX(a) + R, CGRectGetMaxY(q) + h, h, 3, 2, true);
+        ds_arc(p, CGRectGetMaxX(a) - h, CGRectGetMidY(a), R, 0, 1, false);
+    }
+    CGPathCloseSubpath(p);
+    return p;
+}
+
+static void ds_label(NSView *b, const ds_tm *m) {
+    id<TPSBubble> me = (id)b;
+    BOOL bottom = [(id<TPSIconView>)b.superview isTitleOnBottom];
+    CGRect l[4];
+    int n = ds_lines(b, m, bottom, l, 4);
+    if (!n) return;
+    CGPathRef p = ds_path(l, n, bottom ? 9 : 5, bottom);
+    BOOL on = [me _isActive] || [me isDragItem], dim = [me isDimmed];
+    CGContextRef c = NSGraphicsContext.currentContext.CGContext;
+    CGContextSaveGState(c);
+    CGContextClipToRect(c, CGRectMake(-1e4, l[0].origin.y, 2e4, 2e4));
+    CGContextSetBlendMode(c, kCGBlendModeDestinationOver);
+    CGContextAddPath(c, p);
+    CGContextSetFillColorWithColor(c, [lv_rgb(on ? 0x3875d7 : 0xd0d0d0) colorWithAlphaComponent:dim ? 0.66 : 1].CGColor);
+    CGContextFillPath(c);
+    if (!dim) {
+        CGContextTranslateCTM(c, 0, 1);
+        CGContextAddPath(c, p);
+        CGContextSetFillColorWithColor(c, [NSColor colorWithSRGBRed:0 green:0 blue:0 alpha:0.3].CGColor);
+        CGContextFillPath(c);
+    }
+    CGContextRestoreGState(c);
+    static int logged; if (logged < 6) { logged++; lv_log([NSString stringWithFormat:@"desk label: %d line(s) %@%@ bubble %@ on %d dim %d", n, NSStringFromRect(l[0]), n > 1 ? NSStringFromRect(l[1]) : @"", NSStringFromRect(b.bounds), on, dim]); }
+    CGPathRelease(p);
+}
+
+static NSAttributedString *ds_text(NSAttributedString *s) {
+    NSFont *f = s.length ? [s attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL] : nil;
+    NSFont *b = [f isKindOfClass:NSFont.class] ? [NSFont fontWithName:@"LucidaGrande-Bold" size:f.pointSize] : nil;
+    if (!b) return s;
+    NSMutableAttributedString *m = [s mutableCopy];
+    NSRange all = NSMakeRange(0, m.length);
+    CGFloat lh = round(b.ascender) + round(-b.descender);
+    [m enumerateAttribute:NSFontAttributeName inRange:all options:0 usingBlock:^(id v, NSRange r, BOOL *stop) {
+        NSFont *x = [v isKindOfClass:NSFont.class] ? [NSFont fontWithName:@"LucidaGrande-Bold" size:[(NSFont *)v pointSize]] : nil;
+        if (x) [m addAttributes:@{NSFontAttributeName: x, @"TPSDeskLabel": @YES} range:r];
+    }];
+    [m enumerateAttribute:NSParagraphStyleAttributeName inRange:all options:0 usingBlock:^(id v, NSRange r, BOOL *stop) {
+        if (![v isKindOfClass:NSParagraphStyle.class]) return;
+        NSMutableParagraphStyle *p = [v mutableCopy];
+        p.minimumLineHeight = p.maximumLineHeight = lh;
+        [m addAttribute:NSParagraphStyleAttributeName value:p range:r];
+    }];
+    return m;
+}
+
+static CGFloat ds_wrap(NSView *v) {
+    id<TPSDeskIcon> d = (id)v;
+    NSFont *f = [NSFont fontWithName:@"LucidaGrande" size:[d titleSize]];
+    if (!f) return 0;
+    CGFloat cw = ceil([@"0" sizeWithAttributes:@{NSFontAttributeName: f}].width);
+    int s = (int)[d iconSize], g = (int)[d gridSpacing];
+    CGFloat lo = MAX(4 * cw + 18, s + 2 * (s / 16)), hi = 17 * cw + 18, w = floor((unsigned)g > 99 ? hi : lo + g * (hi - lo) / 100);
+    return [(id<TPSIconView>)v isTitleOnBottom] ? w + ((long)w & 1) - 18 : w - 10;
+}
+
+static void ds_trunc(NSView *b, const ds_tm *m) {
+    [(id<TPSBubble>)b titleFrame];
+    if (!m->truncating || !m->ts || !m->tts || !m->ttc || m->charsEnd == m->chars) return;
+    NSAttributedString *src = [m->ts attributedSubstringFromRange:m->charsEnd[-1]];
+    NSFont *f = src.length ? [src attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL] : nil;
+    NSFont *lf = [f isKindOfClass:NSFont.class] ? [NSFont fontWithName:@"LucidaGrande-Bold" size:f.pointSize] : nil;
+    NSString *had = [m->tts string];
+    if (!lf || ![had hasSuffix:src.string] || had.length > src.length + 4) return;
+    NSMutableAttributedString *runs = [[NSMutableAttributedString alloc] initWithString:src.string];
+    [src enumerateAttribute:NSFontAttributeName inRange:NSMakeRange(0, src.length) options:0 usingBlock:^(id v, NSRange r, BOOL *stop) { if (v) [runs addAttribute:NSFontAttributeName value:v range:r]; }];
+    CTLineRef l = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)runs);
+    CTLineRef e = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)[[NSAttributedString alloc] initWithString:@"…" attributes:@{NSFontAttributeName: lf, @"tps": @YES}]);
+    CGFloat w = [(NSTextContainer *)m->ttc size].width;
+    CTLineRef t = CTLineCreateTruncatedLine(l, w, kCTLineTruncationMiddle, e);
+    double tw = t ? CTLineGetTypographicBounds(t, NULL, NULL, NULL) : 0;
+    NSUInteger head = 0, tail = NSNotFound;
+    BOOL cut = NO, rtl = NO;
+    for (id r in t ? (__bridge NSArray *)CTLineGetGlyphRuns(t) : @[]) {
+        CTRunRef run = (__bridge CTRunRef)r;
+        CFRange cr = CTRunGetStringRange(run);
+        rtl |= (CTRunGetStatus(run) & kCTRunStatusRightToLeft) != 0;
+        if (((__bridge NSDictionary *)CTRunGetAttributes(run))[@"tps"]) cut = YES;
+        else if (!cut) head = (NSUInteger)(cr.location + cr.length);
+        else if (tail == NSNotFound) tail = (NSUInteger)cr.location;
+    }
+    if (t) CFRelease(t);
+    CFRelease(e); CFRelease(l);
+    BOOL ok = cut && !rtl && tw <= w && head <= src.length;
+    static int logged; if (logged < 8) { logged++; lv_log([NSString stringWithFormat:@"desk label: cut '%@' %@ %.2f of %.0f", src.string, ok ? @"CoreText" : @"left to Finder", tw, w]); }
+    if (!ok) return;
+    if (tail == NSNotFound || tail < head) tail = src.length;
+    NSMutableAttributedString *o = [[m->tts attributedSubstringFromRange:NSMakeRange(0, had.length - src.length)] mutableCopy];
+    [o appendAttributedString:[src attributedSubstringFromRange:NSMakeRange(0, head)]];
+    NSMutableDictionary *ea = [[src attributesAtIndex:MIN(head, src.length - 1) effectiveRange:NULL] mutableCopy];
+    ea[NSFontAttributeName] = lf;
+    [o appendAttributedString:[[NSAttributedString alloc] initWithString:@"…" attributes:ea]];
+    [o appendAttributedString:[src attributedSubstringFromRange:NSMakeRange(tail, src.length - tail)]];
+    [o enumerateAttribute:NSParagraphStyleAttributeName inRange:NSMakeRange(0, o.length) options:0 usingBlock:^(id v, NSRange r, BOOL *stop) {
+        if (![v isKindOfClass:NSParagraphStyle.class]) return;
+        NSMutableParagraphStyle *p = [v mutableCopy];
+        p.lineBreakMode = NSLineBreakByClipping;
+        [o addAttribute:NSParagraphStyleAttributeName value:p range:r];
+    }];
+    [m->tts setAttributedString:o];
+}
+
+static id ds_plate(CGFloat e, CGFloat t, CGFloat n, CGFloat sc) {
+    static NSMutableDictionary *cache;
+    NSString *key = [NSString stringWithFormat:@"%g %g %g", e, t, sc];
+    if (cache[key]) return cache[key];
+    size_t px = (size_t)lround(n * sc);
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef c = CGBitmapContextCreate(NULL, px, px, 8, 0, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(cs);
+    if (!c) return nil;
+    CGContextScaleCTM(c, sc, sc);
+    CGRect f = CGRectMake(0, 0, n, n);
+    CGPathRef p = CGPathCreateWithRoundedRect(CGRectInset(f, t, t), e - t / 2, e - t / 2, NULL);
+    CGContextAddPath(c, p); CGContextSetRGBFillColor(c, 0, 0, 0, 0.3); CGContextFillPath(c); CGPathRelease(p);
+    p = CGPathCreateWithRoundedRect(CGRectInset(f, t / 2, t / 2), e, e, NULL);
+    CGContextAddPath(c, p); CGContextSetRGBStrokeColor(c, 1, 1, 1, 0.3); CGContextSetLineWidth(c, t); CGContextStrokePath(c); CGPathRelease(p);
+    CGImageRef im = CGBitmapContextCreateImage(c);
+    CGContextRelease(c);
+    if (!cache) cache = [NSMutableDictionary dictionary];
+    return cache[key] = CFBridgingRelease(im);
+}
+
+@protocol TPSIconSelection
+- (NSSize)iconSize;
+@end
+@interface TPS_TDesktopIconSelectionView : NSView @end
+@implementation TPS_TDesktopIconSelectionView
+- (void)updateLayer {
+    ZKOrig(void);
+    static Class k; if (!k) k = objc_getClass("TDesktopIconSelectionView");
+    NSSize is = [(id<TPSIconSelection>)self iconSize];
+    CGFloat e = floor(MIN(is.width, is.height) / 16), t = MIN(e, 2), n = 2 * (ceil(e + t / 2) + 1) + 1, sc = self.window.backingScaleFactor ?: 2;
+    CALayer *l = self.layer;
+    if ([self class] != k || !l || e < 1) return;
+    id art = ds_plate(e, t, n, sc);
+    if (!art) return;
+    l.backgroundColor = NULL; l.borderWidth = 0; l.cornerRadius = 0;
+    l.contents = art; l.contentsScale = sc;
+    l.contentsCenter = CGRectMake((n - 1) / 2 / n, (n - 1) / 2 / n, 1 / n, 1 / n);
+    static int logged; if (logged < 4) { logged++; lv_log([NSString stringWithFormat:@"desk plate: %@ icon %.0f e %.0f t %.0f scale %.0f", NSStringFromRect(self.frame), is.width, e, t, sc]); }
+}
+@end
+
 @interface TPS_TTitleBubbleView : NSView @end
 @implementation TPS_TTitleBubbleView
 - (NSRect)bubbleFrame { return gv_no_bubble ? NSZeroRect : ZKOrig(NSRect); }
 - (NSColor *)selectionColor:(BOOL)active { return lv_rgb(active ? 0x3875d7 : 0xcccccc); }
 - (void)drawRect:(NSRect)r {
     id<TPSBubble> me = (id)self;
-    if ([me showBubble]) [self tps_pill];
+    const ds_tm *m = ds_win(self.superview) ? ds_metrics(self) : NULL;
+    if (m) ds_trunc(self, m);
+    if ([me showBubble] && !m) [self tps_pill];
     gv_no_bubble = YES;
     ZKOrig(void, r);
     gv_no_bubble = NO;
+    if (m && [me showBubble]) ds_label(self, m);
+}
+- (void)setAttrString:(NSAttributedString *)s withWordBreakMarkers:(BOOL)w { ZKOrig(void, ds_win(self.superview) ? ds_text(s) : s, w); }
+- (void)setMaxSize:(NSSize)s {
+    const ds_tm *m = ds_win(self.superview) ? ds_metrics(self) : NULL;
+    CGFloat w = m ? ds_wrap(self.superview) : 0;
+    if (w > 0) s.width = MIN(s.width, w + 2 * ([(id<TPSIconView>)self.superview isTitleOnBottom] ? m->centeredInset : m->alignedInset));
+    ZKOrig(void, s);
 }
 - (void)setSelected:(BOOL)v { ZKOrig(void, v); gv_cap_sync(self.superview); }
 - (void)setHidden:(BOOL)v { ZKOrig(void, v); gv_cap_sync(self.superview); }
@@ -4793,6 +5069,7 @@ static void gv_cap_sync(NSView *iv) {
 - (void)setDragItem:(BOOL)v { ZKOrig(void, v); gv_cap_sync(self.superview); }
 - (void)setUseActiveAppearance:(BOOL)v { ZKOrig(void, v); gv_cap_sync(self.superview); }
 - (void)_windowChangedKeyState { ZKOrig(void); gv_cap_sync(self.superview); }
+- (void)setNeedsDisplayInRect:(NSRect)r { ZKOrig(void, ds_win(self.superview) ? self.bounds : r); }
 - (void)tps_pill {
     id<TPSBubble> me = (id)self;
     NSRect bd = self.bounds;
@@ -4860,6 +5137,7 @@ void listview_install(void) {
         {"TScrollView", objc_getClass("TScrollView") && ZKSwizzle(TPS_TScrollView_list, TScrollView)},
         {"TIconCollectionView", objc_getClass("TIconCollectionView") && ZKSwizzle(TPS_TIconCollectionView, TIconCollectionView)},
         {"TIconSelectionView", objc_getClass("TIconSelectionView") && ZKSwizzle(TPS_TIconSelectionView, TIconSelectionView)},
+        {"TDesktopIconSelectionView", objc_getClass("TDesktopIconSelectionView") && ZKSwizzle(TPS_TDesktopIconSelectionView, TDesktopIconSelectionView)},
         {"TIconView", objc_getClass("TIconView") && ZKSwizzle(TPS_TIconView, TIconView)},
         {"TTitleBubbleView", objc_getClass("TTitleBubbleView") && ZKSwizzle(TPS_TTitleBubbleView, TTitleBubbleView)}};
     lv_watch_columns();
@@ -5279,15 +5557,16 @@ static void ql_style(NSView *bg) {
         static NSImage *light, *dark;
         NSImage *x = [TPSCarousel pixelArt:@"qlclose"];
         if (!light && x) {
-            NSImage *(^shade)(CGFloat, NSColor *) = ^NSImage *(CGFloat f, NSColor *to) {
+            NSImage *(^shade)(CGFloat, CGFloat) = ^NSImage *(CGFloat k, CGFloat ink) {
                 NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:[x CGImageForProposedRect:NULL context:nil hints:nil]];
                 for (NSInteger py = 0; py < rep.pixelsHigh; py++) for (NSInteger px = 0; px < rep.pixelsWide; px++) {
-                    NSColor *k = [rep colorAtX:px y:py];
-                    if (k.alphaComponent > 0 && (k.redComponent + k.greenComponent + k.blueComponent) / 3 > 0.5) [rep setColor:[k blendedColorWithFraction:f ofColor:to] atX:px y:py];
+                    NSColor *c = [rep colorAtX:px y:py];
+                    CGFloat r = c.redComponent, g = c.greenComponent, b = c.blueComponent, f = (r + g + b) / 3 > 0.5 ? ink : 1;
+                    [rep setColor:[NSColor colorWithCalibratedRed:r * f green:g * f blue:b * f alpha:MIN(1, c.alphaComponent * k)] atX:px y:py];
                 }
                 NSImage *i = [[NSImage alloc] initWithSize:x.size]; [i addRepresentation:rep]; return i;
             };
-            light = shade(0.46, NSColor.whiteColor); dark = shade(0.35, NSColor.blackColor);
+            light = shade(1.22, 1); dark = shade(1.18, 0.65);
         }
         hit.bordered = NO; hit.title = @""; hit.imagePosition = NSImageOnly; hit.imageScaling = NSImageScaleNone;
         hit.image = x; hit.alternateImage = dark;
@@ -6313,7 +6592,8 @@ static id sc_ivar(id o, const char *name) { Ivar iv = class_getInstanceVariable(
 static char kOursKey;
 static BOOL sc_scope_button(NSButtonCell *c, NSView *v) {
     NSButton *b = [v isKindOfClass:NSButton.class] ? (NSButton *)v : nil;
-    return b && c.bezelStyle == NSBezelStyleRecessed && (objc_getAssociatedObject(c, &kOursKey) || sc_slice(b));
+    return b && c.bezelStyle == NSBezelStyleRecessed && ![c isKindOfClass:NSPopUpButtonCell.class]
+        && (objc_getAssociatedObject(c, &kOursKey) || sc_slice(b));
 }
 static BOOL sc_round_button(NSButtonCell *c, NSView *v) {
     return [v isKindOfClass:NSButton.class] && c.bezelStyle == NSBezelStyleRoundRect && sc_slice(v);
@@ -6351,6 +6631,20 @@ static void sc_tri(NSRect r, BOOL apexUp, BOOL flip) {
     [p closePath]; [p fill];
 }
 static CGFloat sc_from_top(NSRect r, CGFloat off, CGFloat h, BOOL flip) { return flip ? NSMinY(r) + off : NSMaxY(r) - off - h; }
+static NSString *sc_fit(NSString *t, NSDictionary *a, CGFloat w) {
+    if ([t sizeWithAttributes:a].width <= w) return t;
+    NSMutableArray<NSNumber *> *at = [NSMutableArray array];
+    [t enumerateSubstringsInRange:NSMakeRange(0, t.length) options:NSStringEnumerationByComposedCharacterSequences | NSStringEnumerationSubstringNotRequired
+                       usingBlock:^(NSString *x, NSRange r, NSRange e, BOOL *stop) { [at addObject:@(r.location)]; }];
+    NSString *(^cut)(NSUInteger) = ^(NSUInteger i) {
+        NSUInteger n = at[i].unsignedIntegerValue;
+        while (n && [NSCharacterSet.whitespaceAndNewlineCharacterSet characterIsMember:[t characterAtIndex:n - 1]]) n--;
+        return [[t substringToIndex:n] stringByAppendingString:@"\u2026"];
+    };
+    NSUInteger lo = 0, hi = at.count;
+    while (hi - lo > 1) { NSUInteger m = (lo + hi) / 2; if ([cut(m) sizeWithAttributes:a].width <= w) lo = m; else hi = m; }
+    return cut(lo);
+}
 static void sc_hide_content(NSView *v) {
     for (NSView *k in v.subviews) {
         NSString *n = NSStringFromClass(k.class);
@@ -6427,6 +6721,7 @@ static BOOL sc_draw(NSButtonCell *c, NSRect f, NSView *v) {
     NSString *t = c.title;
     if (!font || !t.length) return YES;
     NSDictionary *a = @{NSFontAttributeName: font, NSForegroundColorAttributeName: on ? NSColor.whiteColor : sc_grey(45), NSShadowAttributeName: sc_shadow(!on, on ? 0.4 : 0.5)};
+    t = sc_fit(t, a, NSWidth(f) - 14);
     CGFloat w = ceil([t sizeWithAttributes:a].width), base = top + 12;
     NSPoint p = NSMakePoint(round(NSMinX(f) + (NSWidth(f) - w) / 2), flip ? NSMinY(f) + base - font.ascender : NSMaxY(f) - base + font.descender);
     [t drawAtPoint:p withAttributes:a];
@@ -6484,6 +6779,7 @@ static BOOL sc_in_rule_editor(NSView *v) {
     [sc_grey(224) setFill];  NSRectFill(NSMakeRect(NSMinX(b), sc_from_top(b, NSHeight(b) - 1, 1, flip), NSWidth(b), 1));
     ZKOrig(void, r);
 }
+- (NSEdgeInsets)languageAwareOutsets { return sc_in_rule_editor(self) ? NSEdgeInsetsMake(0, -1, 0, -1) : ZKOrig(NSEdgeInsets); }
 @end
 
 static void sc_caret(NSView *v, NSText *t) {
@@ -6506,6 +6802,7 @@ static void sc_caret(NSView *v, NSText *t) {
     r.origin.y += v.isFlipped ? kRuleTextDrop : -kRuleTextDrop;
     return r;
 }
+- (BOOL)_hasInsetEditingBounds { return sc_in_rule_editor(self.controlView) || ZKOrig(BOOL); }
 @end
 
 @interface TPS_NSPopUpButtonCell_scope : NSPopUpButtonCell @end
@@ -6521,7 +6818,7 @@ static void sc_caret(NSView *v, NSText *t) {
 
 @interface TPSScopeSeparator : NSView @end
 @implementation TPSScopeSeparator
-- (NSSize)intrinsicContentSize { return NSMakeSize(1, 17); }
+- (NSSize)intrinsicContentSize { return NSMakeSize(1, 16); }
 - (void)drawRect:(NSRect)r { [sc_grey(146) setFill]; NSRectFill(self.bounds); }
 @end
 
@@ -6574,7 +6871,7 @@ static NSButton *sc_field_button(NSString *title, CGFloat width, TPSScopeFieldTa
     b.font = sc_font();
     b.translatesAutoresizingMaskIntoConstraints = NO;
     [b.widthAnchor constraintEqualToConstant:width].active = YES;
-    [b.heightAnchor constraintEqualToConstant:17].active = YES;
+    [b.heightAnchor constraintEqualToConstant:16].active = YES;
     return b;
 }
 static void sc_style(NSView *slice) {
@@ -6609,12 +6906,14 @@ static void sc_style(NSView *slice) {
         if (!dumped) { dumped = YES; NSWindow *w = slice.window; dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ if (w) tps_dump_window(w); }); }
     }
     if ([stack.arrangedSubviews containsObject:t.contents]) return;
-    TPSScopeSeparator *sep = [[TPSScopeSeparator alloc] initWithFrame:NSMakeRect(0, 0, 1, 17)];
+    TPSScopeSeparator *sep = [[TPSScopeSeparator alloc] initWithFrame:NSMakeRect(0, 0, 1, 16)];
     NSUInteger i = [stack.arrangedSubviews indexOfObject:group] + 1;
     [stack insertArrangedSubview:sep atIndex:i];
     [stack insertArrangedSubview:t.contents atIndex:i + 1];
     [stack insertArrangedSubview:t.name atIndex:i + 2];
-    [stack setCustomSpacing:13 afterView:group];
+    [stack setCustomSpacing:10 afterView:group];
+    NSView *dd = sc_ivar(slice, "_scopeDropdown");
+    if ([stack.arrangedSubviews containsObject:dd]) [stack setCustomSpacing:10 afterView:dd];
     [stack setCustomSpacing:10 afterView:sep];
     [stack setCustomSpacing:8 afterView:t.contents];
 }
@@ -6712,6 +7011,21 @@ static NSView *sc_rule_row(NSView *deco) {
 }
 @end
 
+static ptrdiff_t sc_proxy_off;
+static void *(*sc_custom_node)(void *);
+static NSImage *sc_title_icon(id wc) {
+    id c = [wc respondsToSelector:@selector(activeContainer)] ? ((id (*)(id, SEL))objc_msgSend)(wc, @selector(activeContainer)) : nil;
+    void *search = [c respondsToSelector:@selector(searchTarget)] ? ((void *(*)(id, SEL))objc_msgSend)(c, @selector(searchTarget)) : NULL;
+    void *proxy = search ? *(void **)((char *)(__bridge void *)wc + sc_proxy_off) : NULL, *mine = proxy ? sc_custom_node(proxy) : NULL;
+    static int n;
+    if (search && n < 8) { n++; sc_log([NSString stringWithFormat:@"title icon: search %p, proxy's %p -> %s", search, mine, mine == search ? "SL smart folder" : "Finder's"]); }
+    return mine && mine == search ? sb_icon(@"SmartFolderIcon") : nil;
+}
+@interface TPS_TScriptableWindowController : NSWindowController @end
+@implementation TPS_TScriptableWindowController
+- (id)windowIcon { return sc_title_icon(self) ?: ZKOrig(id); }
+@end
+
 void scopebar_install(void) {
     dlopen("/System/Library/PrivateFrameworks/Suggestions.framework/Suggestions", RTLD_LAZY);
     BOOL field = objc_getClass("SGTSearchField") && ZKSwizzle(TPS_SGTSearchField, SGTSearchField);
@@ -6729,6 +7043,15 @@ void scopebar_install(void) {
     BOOL srow = objc_getClass("NSRuleEditorViewSliceRow") && ZKSwizzle(TPS_NSRuleEditorViewSliceRow, NSRuleEditorViewSliceRow);
     sc_log([NSString stringWithFormat:@"install: rule editor row height %@ background %@ centring %@",
             rule ? @"OK" : @"FAILED", deco ? @"OK" : @"FAILED", srow ? @"OK" : @"FAILED"]);
+    Class swc = objc_getClass("TScriptableWindowController"), bcc = objc_getClass("TBrowserContainerController");
+    Ivar pn = swc ? class_getInstanceVariable(swc, "_proxyNode") : NULL;
+    Method st = bcc ? class_getInstanceMethod(bcc, @selector(searchTarget)) : NULL;
+    const char *pe = pn ? ivar_getTypeEncoding(pn) : NULL, *se = st ? method_getTypeEncoding(st) : NULL;
+    sc_custom_node = (void *(*)(void *))dlsym(RTLD_DEFAULT, "_NodeGetCustomNode");
+    if (pn) sc_proxy_off = ivar_getOffset(pn);
+    BOOL icon = pe && !strncmp(pe, "{TFENode=", 9) && se && !strcmp(se, "^v16@0:8") && sc_custom_node
+        && ZKSwizzle(TPS_TScriptableWindowController, TScriptableWindowController);
+    sc_log([NSString stringWithFormat:@"install: search title icon %@ (_proxyNode %s, searchTarget %s, _NodeGetCustomNode %p)", icon ? @"OK" : @"FAILED", pe ?: "-", se ?: "-", (void *)sc_custom_node]);
 }
 
 #pragma mark - connecting
