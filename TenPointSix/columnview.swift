@@ -36,23 +36,34 @@ final class TPSColumnPreview: NSView {
 
     func show(_ u: URL?) {
         guard u != url else { fitDocument(); return }
-        url = u; image = u.flatMap { tpsWorkspaceIcon($0) }; rows = u.map(Self.info) ?? []
+        let local = u.map(Self.isLocal) ?? true
+        url = u; image = u.flatMap { tpsWorkspaceIcon($0) }; rows = u.map { Self.info($0, opening: local) } ?? []
         fitDocument(); needsDisplay = true
         guard let u else { return }
+        if !local {
+            DispatchQueue.global(qos: .userInitiated).async {
+                let all = Self.info(u, opening: true)
+                DispatchQueue.main.async { [weak self] in
+                    guard let s = self, s.url == u else { return }
+                    s.rows = all; s.fitDocument(); s.needsDisplay = true
+                }
+            }
+        }
         let side = max(64, bounds.width - 20)
         let req = QLThumbnailGenerator.Request(fileAt: u, size: CGSize(width: side, height: side * 2), scale: window?.backingScaleFactor ?? 2,
                                                representationTypes: .thumbnail)
         QLThumbnailGenerator.shared.generateBestRepresentation(for: req) { rep, _ in
-            let ql = rep?.nsImage
+            let img = rep?.nsImage ?? tpsImageThumb(u, size: 512)
             DispatchQueue.main.async { [weak self] in
                 guard let s = self, s.url == u else { return }
-                s.image = ql ?? tpsImageThumb(u, size: 512) ?? tpsWorkspaceIcon(u)
+                s.image = img ?? tpsWorkspaceIcon(u)
                 s.fitDocument(); s.needsDisplay = true
             }
         }
     }
 
-    static func info(_ u: URL) -> [(String, String)] {
+    static func isLocal(_ u: URL) -> Bool { (try? u.resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal ?? true }
+    static func info(_ u: URL, opening: Bool = true) -> [(String, String)] {
         let keys: Set<URLResourceKey> = [.localizedTypeDescriptionKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .creationDateKey,
                                          .contentModificationDateKey]
         let rv = try? u.resourceValues(forKeys: keys)
@@ -64,6 +75,7 @@ final class TPSColumnPreview: NSView {
         if let s = rv?.totalFileAllocatedSize ?? rv?.fileAllocatedSize { r.append(("Size", ByteCountFormatter.string(fromByteCount: Int64(s), countStyle: .file) + " on disk")) }
         if let d = rv?.creationDate { r.append(("Created", date(d))) }
         if let d = rv?.contentModificationDate { r.append(("Modified", date(d))) }
+        guard opening else { return r }
         if let md = MDItemCreateWithURL(nil, u as CFURL), let d = MDItemCopyAttribute(md, kMDItemLastUsedDate) as? Date { r.append(("Last opened", date(d))) }
         if let src = CGImageSourceCreateWithURL(u as CFURL, nil), CGImageSourceGetCount(src) > 0,
            let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],

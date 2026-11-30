@@ -1,6 +1,8 @@
 import Cocoa
 import QuartzCore
 import UniformTypeIdentifiers
+import AVFoundation
+import QuickLookThumbnailing
 
 private func tpsLog(_ s: String) {
     guard let d = "\(Int(Date().timeIntervalSince1970)) \(s)\n".data(using: .utf8) else { return }
@@ -21,6 +23,9 @@ private func tpsLog(_ s: String) {
     public let sizeBytes: Int64
     var iconKey: NSString?
     var thumbPending = false
+    var placeholder: NSImage?
+    var stamp = TPSStamp()
+    lazy var path: String = url?.path ?? ""
     @objc public convenience init(icon: NSImage, name: String, modified: String, size: String,
                                   kind: String, url: NSURL?, isDir: Bool) {
         self.init(icon: icon, name: name, modified: modified, size: size, kind: kind,
@@ -105,7 +110,7 @@ func tpsPasteboardItem(for url: URL) -> NSPasteboardItem {
     return item
 }
 
-let tpsIconCache: NSCache<NSString, NSImage> = { let c = NSCache<NSString, NSImage>(); c.countLimit = 2000; return c }()
+let tpsIconCache: NSCache<NSString, NSImage> = { let c = NSCache<NSString, NSImage>(); c.countLimit = 2000; c.totalCostLimit = 256 << 20; return c }()
 private var tpsTypeIcons: [String: NSImage] = [:]
 private func tpsTypeIcon(_ t: UTType) -> NSImage {
     if let i = tpsTypeIcons[t.identifier] { return i }
@@ -127,23 +132,88 @@ func tpsItem(_ u: URL) -> TPSItem {
     let rv = try? u.resourceValues(forKeys: Set(tpsItemKeys))
     let isDir = rv?.isDirectory ?? false
     let key = "\(u.path)|\(rv?.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0)|\(rv?.fileSize ?? -1)" as NSString
-    var icon = tpsIconCache.object(forKey: key), pending = false
+    var icon = tpsIconCache.object(forKey: key), pending = false, placeholder: NSImage?
+    if !isDir, let t = rv?.contentType, tpsThumbable(t) { placeholder = tpsTypeIcon(t) }
     if icon == nil {
-        if !isDir, let t = rv?.contentType, t.conforms(to: .image) || t.conforms(to: .pdf) { icon = tpsTypeIcon(t); pending = true }
+        if let p = placeholder { icon = p; pending = true }
         else { let ic = tpsWorkspaceIcon(u); tpsIconCache.setObject(ic, forKey: key); icon = ic }
     }
     let it = TPSItem(icon: icon ?? NSImage(), name: u.lastPathComponent, modified: rv?.contentModificationDate.map { tpsDateFormat.string(from: $0) } ?? "",
                      size: isDir ? "--" : (rv?.fileSize.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? ""),
                      kind: rv?.localizedTypeDescription ?? (isDir ? "Folder" : ""), url: u as NSURL, isDir: isDir,
                      modDate: rv?.contentModificationDate, sizeBytes: isDir ? -1 : Int64(rv?.fileSize ?? 0))
-    it.iconKey = key; it.thumbPending = pending
+    it.iconKey = key; it.thumbPending = pending; it.placeholder = placeholder; it.stamp = tpsStamp(rv)
     return it
 }
-func tpsListing(_ dir: URL, hidden: Bool) -> [TPSItem] {
-    let kids = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: tpsItemKeys, options: hidden ? [] : [.skipsHiddenFiles])) ?? []
-    return kids.sorted { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }.map(tpsItem)
+struct TPSStamp: Equatable {
+    var mtime = 0.0, size: Int64 = -1
+    static func == (a: Self, b: Self) -> Bool { a.size == b.size && abs(a.mtime - b.mtime) < 1e-6 }
+}
+private let tpsStampKeys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey, .isDirectoryKey]
+func tpsStamp(_ rv: URLResourceValues?) -> TPSStamp {
+    TPSStamp(mtime: rv?.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0, size: rv?.isDirectory == true ? -1 : Int64(rv?.fileSize ?? -1))
+}
+func tpsStatStamp(_ u: URL) -> TPSStamp {
+    var st = stat()
+    guard u.withUnsafeFileSystemRepresentation({ $0.map { stat($0, &st) == 0 } ?? false }) else { return TPSStamp() }
+    return TPSStamp(mtime: Double(st.st_mtimespec.tv_sec) - 978_307_200 + Double(st.st_mtimespec.tv_nsec) * 1e-9,
+                    size: st.st_mode & S_IFMT == S_IFDIR ? -1 : st.st_size)
+}
+func tpsReused(_ pool: [String: TPSItem], _ u: URL, listed: Bool) -> TPSItem? {
+    guard let old = pool[u.path] else { return nil }
+    return old.stamp == (listed ? tpsStamp(try? u.resourceValues(forKeys: tpsStampKeys)) : tpsStatStamp(u)) ? old : nil
+}
+func tpsItemsByPath(_ items: [TPSItem]) -> [String: TPSItem] {
+    Dictionary(items.compactMap { $0.url == nil ? nil : ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+}
+func tpsListing(_ dir: URL, hidden: Bool, reuse: [String: TPSItem] = [:]) -> [TPSItem] {
+    let kids = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: reuse.isEmpty ? tpsItemKeys : Array(tpsStampKeys),
+                                                             options: hidden ? [] : [.skipsHiddenFiles])) ?? []
+    return kids.sorted { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }
+        .map { tpsReused(reuse, $0, listed: true) ?? tpsItem($0) }
 }
 
+private func tpsThumbable(_ t: UTType) -> Bool {
+    ![UTType.audio, .archive, .diskImage, .resolvable, .executable].contains { t.conforms(to: $0) }
+}
+func tpsCoverThumb(_ url: URL, size: CGFloat) -> NSImage? {
+    let t = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType
+    if t?.conforms(to: .movie) == true { return tpsMovieFrame(url, size: size) ?? tpsQLThumb(url, size: size) }
+    if t?.conforms(to: .image) == true || t?.conforms(to: .pdf) == true { return tpsImageThumb(url, size: size) ?? tpsQLThumb(url, size: size) }
+    return tpsQLThumb(url, size: size)
+}
+func tpsMovieFrame(_ url: URL, size: CGFloat) -> NSImage? {
+    let a = AVURLAsset(url: url), g = AVAssetImageGenerator(asset: a)
+    g.appliesPreferredTrackTransform = true
+    g.maximumSize = CGSize(width: 512, height: 512)
+    g.requestedTimeToleranceAfter = .zero
+    let d = a.duration.seconds
+    guard d.isFinite, d > 0 else { return nil }
+    let t = CMTime(seconds: d > 20 ? 10 : d / 2, preferredTimescale: 600)
+    func grab() -> (CGImage?, CMTime) {
+        let done = DispatchSemaphore(value: 0)
+        var r: (CGImage?, CMTime) = (nil, .zero)
+        g.generateCGImageAsynchronously(for: t) { cg, at, _ in r = (cg, at); done.signal() }
+        done.wait()
+        return r
+    }
+    var (cg, at) = grab()
+    if cg != nil, at.seconds == 0 { g.requestedTimeToleranceBefore = .zero; cg = grab().0 ?? cg }
+    return cg.flatMap { tpsFit($0, size) }
+}
+func tpsQLThumb(_ url: URL, size: CGFloat) -> NSImage? {
+    let r = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: 512, height: 512), scale: 1, representationTypes: .thumbnail)
+    let done = DispatchSemaphore(value: 0)
+    var out: CGImage?
+    QLThumbnailGenerator.shared.generateBestRepresentation(for: r) { rep, _ in out = rep?.cgImage; done.signal() }
+    done.wait()
+    return out.flatMap { tpsFit($0, size) }
+}
+private func tpsFit(_ cg: CGImage, _ size: CGFloat) -> NSImage? {
+    guard cg.width > 0, cg.height > 0 else { return nil }
+    let k = min(size / CGFloat(cg.width), size / CGFloat(cg.height))
+    return NSImage(cgImage: cg, size: NSSize(width: CGFloat(cg.width) * k, height: CGFloat(cg.height) * k))
+}
 func tpsImageThumb(_ url: URL, size: CGFloat) -> NSImage? {
     let thumb: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
                                   kCGImageSourceThumbnailMaxPixelSize: 512]
@@ -161,9 +231,7 @@ func tpsImageThumb(_ url: URL, size: CGFloat) -> NSImage? {
             out = ctx.makeImage()
         }
     }
-    guard let cg = out, cg.width > 0, cg.height > 0 else { return nil }
-    let k = min(size / CGFloat(cg.width), size / CGFloat(cg.height))
-    return NSImage(cgImage: cg, size: NSSize(width: CGFloat(cg.width) * k, height: CGFloat(cg.height) * k))
+    return out.flatMap { tpsFit($0, size) }
 }
 func tpsFileIcon(for url: URL, size: CGFloat) -> NSImage { tpsImageThumb(url, size: size) ?? tpsWorkspaceIcon(url, size: size) }
 
@@ -258,19 +326,28 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
 
     override func layout() { super.layout(); bg?.frame = bounds; positionAll() }
 
-    func update(images: [NSImage], names: [String], urls: [URL?], selecting new: Int) {
-        let key = { (u: URL?) in u?.standardizedFileURL.path ?? "" }
+    func update(images: [NSImage], names: [String], urls: [URL?], selecting new: Int, anchored: Bool = false) {
+        let key = { (u: URL?) in u?.path ?? "" }
         var pool: [String: [(CALayer, NSImage?)]] = [:]
         for (i, u) in self.urls.enumerated() where i < covers.count {
             if let c = covers[i] { pool[key(u), default: []].append((c, i < self.images.count ? self.images[i] : nil)) }
         }
-        covers = urls.enumerated().map { i, u -> CALayer? in
-            if let (c, img) = pool[key(u)]?.first, img === images[i] { pool[key(u)]?.removeFirst(); return c }
-            return nil
+        covers = Array(repeating: nil, count: urls.count)
+        if !pool.isEmpty {
+            let r = keepRadius + 1, c = anchored ? new : Int(offset / CoverFlowGeometry.cellMarginWorld)
+            for i in stride(from: max(0, c - r), through: min(urls.count - 1, c + r), by: 1) {
+                if let (cv, img) = pool[key(urls[i])]?.first, img === images[i] { pool[key(urls[i])]?.removeFirst(); covers[i] = cv }
+            }
         }
         pool.values.joined().forEach { $0.0.removeFromSuperlayer() }
         self.names = names; self.urls = urls
         reordering = true; self.images = images; reordering = false
+        if anchored {
+            let target = max(0, min(new, covers.count - 1)), s = snapNextSelection, moved = target != selectedIndex
+            snapNextSelection = true; selectedIndex = target; snapNextSelection = s
+            if !moved { snap() }
+            return
+        }
         let at = min(selectedIndex, max(0, covers.count - 1))
         flips.removeAll()
         layouts = covers.indices.map { CoverFlowGeometry.slot($0, selected: at) }
@@ -372,6 +449,10 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
         container.addSublayer(darken)
         return container
     }
+
+    var keepRadius: Int { CoverFlowGeometry.visiblePerSide(width: bounds.width, cover: CoverFlowGeometry.cover(forPane: bounds.height)) + 12 }
+    var isMoving: Bool { motionTimer != nil }
+    private(set) var lastScroll: CFTimeInterval = 0
 
     private func positionAll() {
         layer?.sublayerTransform = CATransform3DIdentity
@@ -525,6 +606,7 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
     }
 
     override func scrollWheel(with e: NSEvent) {
+        lastScroll = CACurrentMediaTime()
         guard !images.isEmpty else { return }
         let d = abs(e.scrollingDeltaX) >= abs(e.scrollingDeltaY) ? e.scrollingDeltaX : e.scrollingDeltaY
         scrollAccum += d
@@ -639,6 +721,7 @@ final class TPSScrubberView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     private var clicked = 0, pushed = 0
+    var isTracking: Bool { clicked != 0 }
     private var hotPoint = NSPoint.zero, hotValue: CGFloat = 0
     private var repeatTimer: Timer?, repeatCount = 0
 
@@ -728,7 +811,7 @@ final class TPSScrubberView: NSView {
             nc.removeObserver(self, name: NSWindow.didBecomeMainNotification, object: w)
             nc.removeObserver(self, name: NSWindow.didResignMainNotification, object: w)
         }
-        if newWindow == nil { pauseRepeat() }
+        if newWindow == nil { pauseRepeat(); clicked = 0; pushed = 0 }
         if let w = newWindow {
             nc.addObserver(self, selector: #selector(mainWindowChanged), name: NSWindow.didBecomeMainNotification, object: w)
             nc.addObserver(self, selector: #selector(mainWindowChanged), name: NSWindow.didResignMainNotification, object: w)
@@ -1391,6 +1474,14 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
         outline.cornerView = TPSHeaderCorner(frame: NSRect(x: 0, y: 0, width: 15, height: 17))
         scroll.documentView = outline
         addSubview(scroll)
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(clipScrolled), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+    }
+    var onScrolled: (() -> Void)?
+    @objc private func clipScrolled(_ n: Notification) { onScrolled?() }
+    func visibleRowNodes() -> [TPSNode] {
+        let r = outline.rows(in: outline.visibleRect)
+        return (r.location..<(r.location + r.length)).compactMap { outline.item(atRow: $0) as? TPSNode }
     }
 
     private var sortColumn = "name"
@@ -1520,11 +1611,12 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
         }
     }
 
-    func refreshRootsFromFolder() -> [TPSItem] {
-        let items = currentFolderURL.map { tpsListing($0, hidden: showHidden) } ?? []
+    func refreshRootsFromFolder(reusing: Bool = false) -> [TPSItem] {
+        let items = currentFolderURL.map { tpsListing($0, hidden: showHidden, reuse: reusing ? itemPool() : [:]) } ?? []
         setRoots(items)
         return items
     }
+    func itemPool() -> [String: TPSItem] { tpsItemsByPath(flatItems) }
 
     private func loadChildren(_ node: TPSNode) -> [TPSNode] {
         if let c = node.children { return c }
@@ -1761,6 +1853,7 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
         })
     }
     func expand(paths: Set<String>) {
+        guard !paths.isEmpty else { return }
         var r = 0
         while r < outline.numberOfRows {
             if let n = outline.item(atRow: r) as? TPSNode, n.isFolder, let p = n.url?.standardizedFileURL.path, paths.contains(p) {
@@ -1770,9 +1863,13 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
         }
     }
     func select(paths: Set<String>, caret: String?) -> Bool {
-        func path(_ r: Int) -> String? { (outline.item(atRow: r) as? TPSNode)?.url?.standardizedFileURL.path }
-        let rows = (0..<outline.numberOfRows).filter { path($0).map(paths.contains) ?? false }
-        let c = caret.flatMap { cp in (0..<outline.numberOfRows).first { path($0) == cp } }
+        var rows = IndexSet(), c: Int?
+        for r in 0..<outline.numberOfRows {
+            guard let it = (outline.item(atRow: r) as? TPSNode)?.item, it.url != nil else { continue }
+            let p = it.path
+            if paths.contains(p) { rows.insert(r) }
+            if p == caret { c = r }
+        }
         suppress = true
         outline.selectRowIndexes(IndexSet(rows), byExtendingSelection: false)
         if let c { outline.selectRowIndexes(IndexSet(integer: c), byExtendingSelection: true) }
@@ -1818,7 +1915,10 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
     }
 
     func selectRootURLs(_ urls: [URL], active: URL?) {
-        func row(_ u: URL) -> Int { roots.first { $0.url.map { tpsSamePath($0, u) } ?? false }.map { outline.row(forItem: $0) } ?? -1 }
+        let want = Set(urls.map { $0.path } + [active?.path].compactMap { $0 })
+        var at: [String: Int] = [:]
+        for n in roots where n.item.url != nil { let p = n.item.path; if want.contains(p), at[p] == nil { at[p] = outline.row(forItem: n) } }
+        func row(_ u: URL) -> Int { at[u.path] ?? -1 }
         suppress = true
         outline.selectRowIndexes(IndexSet(urls.map(row).filter { $0 >= 0 }), byExtendingSelection: false)
         if let a = active, case let r = row(a), r >= 0 {
@@ -1851,14 +1951,20 @@ final class TPSContainer: NSView {
 
     private var refreshPending = false
     func beginRename(url: URL, end: @escaping (String?) -> Void) -> Bool {
-        list.beginRename(url: url) { [weak self] s in
+        let done: (String?) -> Void = { [weak self] s in
             end(s)
             if let self, self.refreshPending { self.refreshPending = false; self.refreshFromFolder() }
         }
+        if list.beginRename(url: url, end: done) { return true }
+        refreshFromFolder(force: true)
+        return list.beginRename(url: url, end: done)
     }
     var topInset: CGFloat = 0
     var bottomInset: CGFloat = 0
-    private var flowNodes: [TPSNode] = []
+    private var flowNodes: [TPSNode] = [] {
+        didSet { flowIndex = Dictionary(flowNodes.enumerated().map { (ObjectIdentifier($1.item), $0) }, uniquingKeysWith: { a, _ in a }) }
+    }
+    private var flowIndex: [ObjectIdentifier: Int] = [:]
     private var flowHeight = CoverFlowGeometry.flowPaneHeight
     var currentFolderURL: URL? {
         didSet {
@@ -1926,53 +2032,68 @@ final class TPSContainer: NSView {
         flow.names = nodes.map { $0.item.name }
         flow.urls = nodes.map { $0.url }
         flow.images = nodes.map { $0.item.icon }
+        thumbed = nodes.compactMap { !$0.item.thumbPending && $0.item.placeholder != nil ? $0.item : nil }
+        dropFarThumbs()
         requestThumbs()
     }
 
     private var thumbQueue: [TPSItem] = []
     private var thumbsInFlight = Set<ObjectIdentifier>()
-    private var thumbRankedFor = -1
+    private var thumbWindowKey: [Int] = []
+    private var thumbed: [TPSItem] = []
     var thumbsPending: Int { thumbQueue.count + thumbsInFlight.count }
-    private func requestThumbs() {
-        var seen = Set<ObjectIdentifier>()
-        thumbQueue = flowNodes.compactMap { n in
-            let id = ObjectIdentifier(n.item)
-            return n.item.thumbPending && !thumbsInFlight.contains(id) && seen.insert(id).inserted ? n.item : nil
-        }
-        thumbRankedFor = -1
-        pumpThumbs()
+    private func requestThumbs() { thumbWindowKey = []; pumpThumbs() }
+    private func thumbWindow() -> (indices: [Int], key: [Int]) {
+        let n = flowNodes.count
+        guard n > 0 else { return ([], [0]) }
+        let sel = max(0, min(flow.selectedIndex, n - 1)), r = flow.keepRadius
+        var out = [sel]
+        for d in stride(from: 1, through: r, by: 1) { if sel - d >= 0 { out.append(sel - d) }; if sel + d < n { out.append(sel + d) } }
+        let rows = list.visibleRowNodes().compactMap { flowIndex[ObjectIdentifier($0.item)] }
+        out += rows.filter { abs($0 - sel) > r }
+        return (out, [n, sel, r, rows.first ?? -1, rows.last ?? -1])
     }
     private func pumpThumbs() {
-        if thumbRankedFor != flow.selectedIndex, !thumbQueue.isEmpty {
-            var at: [ObjectIdentifier: Int] = [:]
-            for (i, n) in flowNodes.enumerated() { at[ObjectIdentifier(n.item)] = i }
-            let sel = flow.selectedIndex
-            func d(_ it: TPSItem) -> Int { abs((at[ObjectIdentifier(it)] ?? Int.max / 2) - sel) }
-            thumbQueue.sort { d($0) > d($1) }
-            thumbRankedFor = sel
+        let w = thumbWindow()
+        if w.key != thumbWindowKey {
+            thumbWindowKey = w.key
+            thumbQueue = w.indices.reversed().map { flowNodes[$0].item }.filter { $0.thumbPending && !thumbsInFlight.contains(ObjectIdentifier($0)) }
         }
         while thumbsInFlight.count < 4, let it = thumbQueue.popLast() {
             guard it.thumbPending, let url = it.url as URL? else { continue }
-            if let k = it.iconKey, let hit = tpsIconCache.object(forKey: k) { landThumb(it, hit); continue }
+            if let k = it.iconKey, let hit = tpsIconCache.object(forKey: k) { landThumb(it, hit, cost: nil); continue }
             let id = ObjectIdentifier(it)
             thumbsInFlight.insert(id)
             DispatchQueue.global(qos: .userInitiated).async {
-                let img = tpsImageThumb(url, size: 128)
+                let img = tpsCoverThumb(url, size: 128)
+                let cost = img?.cgImage(forProposedRect: nil, context: nil, hints: nil).map { $0.bytesPerRow * $0.height } ?? 0
                 DispatchQueue.main.async { [weak self] in
                     guard let s = self else { return }
                     s.thumbsInFlight.remove(id)
-                    s.landThumb(it, img ?? tpsWorkspaceIcon(url))
+                    s.landThumb(it, img ?? tpsWorkspaceIcon(url), cost: cost)
                     s.pumpThumbs()
                 }
             }
         }
     }
-    private func landThumb(_ it: TPSItem, _ img: NSImage) {
+    private func landThumb(_ it: TPSItem, _ img: NSImage, cost: Int?) {
         it.icon = img; it.thumbPending = false
-        if let k = it.iconKey { tpsIconCache.setObject(img, forKey: k) }
-        for (i, n) in flowNodes.enumerated() where n.item === it || (n.item.thumbPending && n.item.iconKey == it.iconKey) {
-            n.item.icon = img; n.item.thumbPending = false
-            flow.setImage(img, at: i); list.reloadIcon(of: n)
+        if let k = it.iconKey, let cost { tpsIconCache.setObject(img, forKey: k, cost: cost) }
+        guard let i = flowIndex[ObjectIdentifier(it)], flowNodes[i].item === it else { return }
+        flow.setImage(img, at: i); list.reloadIcon(of: flowNodes[i])
+        thumbed.append(it)
+        dropFarThumbs()
+    }
+    private func dropFarThumbs() {
+        let w = thumbWindow().indices
+        guard thumbed.count > 2 * w.count, !flow.isMoving else { return }
+        let keep = Set(w)
+        thumbed = thumbed.filter { it in
+            if let i = flowIndex[ObjectIdentifier(it)], flowNodes[i].item === it, keep.contains(i) { return true }
+            guard !it.thumbPending, let ph = it.placeholder else { return false }
+            it.icon = ph; it.thumbPending = true
+            if let i = flowIndex[ObjectIdentifier(it)], flowNodes[i].item === it { flow.setImage(ph, at: i); list.reloadIcon(of: flowNodes[i]) }
+            return false
         }
     }
     private func syncScrubber() {
@@ -2010,6 +2131,7 @@ final class TPSContainer: NSView {
         list.onToggleHidden = { [weak self] in self?.onToggleHidden?() }
         list.onDroppedIntoFolder = { [weak self] in self?.refreshFromFolder() }
         list.onDraggedOut = { [weak self] in self?.refreshFromFolder() }
+        list.onScrolled = { [weak self] in self?.pumpThumbs() }
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -2022,19 +2144,59 @@ final class TPSContainer: NSView {
         syncScrubber()
     }
 
-    private func refreshFromFolder() {
+    private func refreshFromFolder(force: Bool = false) {
         guard list.currentFolderURL != nil else { return }
         if list.renameField != nil { refreshPending = true; return }
-        guard listingSig() != shownSig else { return }
+        if !force, isBusy {
+            if !idleRetry { idleRetry = true; DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.idleRetry = false; self?.refreshFromFolder() } }
+            return
+        }
+        let sig = listingSig()
+        guard sig != shownSig else { return }
+        relist { _ = list.refreshRootsFromFolder(reusing: true) }
+        shownSig = sig
+    }
+    private var idleRetry = false
+
+    var isBusy: Bool {
+        scrubber.isTracking || flow.isMoving || CACurrentMediaTime() - flow.lastScroll < 0.35
+            || (NSEvent.pressedMouseButtons & 1 != 0 && window?.isKeyWindow == true)
+    }
+
+    private func relist(_ load: () -> Void) {
         let open = list.expandedPaths(), row = list.caretRow
-        let sel = Set(list.selectedURLs().map { $0.standardizedFileURL.path }), caret = list.caretNode()?.url?.standardizedFileURL.path
+        let sel = Set(list.selectedURLs().map { $0.path }), caret = list.caretNode()?.url?.path
         list.restoring = true
-        _ = list.refreshRootsFromFolder()
+        load()
         list.expand(paths: open)
         let kept = list.select(paths: sel, caret: caret)
         list.restoring = false
-        flowFollowsRows()
+        flowFollowsRows(anchored: true)
         if !kept { list.selectRow(row) }
+    }
+
+    func loadItems(_ urls: [URL]) -> Bool {
+        if list.renameField != nil { refreshPending = true; return true }
+        let pool = list.itemPool()
+        var hits = [TPSItem?](repeating: nil, count: urls.count)
+        hits.withUnsafeMutableBufferPointer { h in
+            DispatchQueue.concurrentPerform(iterations: urls.count) { h[$0] = tpsReused(pool, urls[$0], listed: false) }
+        }
+        var kept = 0
+        let items = urls.indices.map { i -> TPSItem in
+            if let it = hits[i] { kept += 1; return it }
+            return tpsItem(urls[i])
+        }
+        guard kept * 2 >= pool.count, kept * 2 >= items.count else { setRoots(items); return false }
+        let atTop = list.caretRow <= 0
+        relist {
+            list.showHidden = items.contains { $0.name.hasPrefix(".") }
+            list.setRoots(items)
+        }
+        if atTop { list.selectRow(0) }
+        let top = list.selectedTopLevelURLs()
+        if !top.isEmpty { onUserSelectNodes?(top) }
+        return true
     }
 
     private func handleListSelection() {
@@ -2054,26 +2216,29 @@ final class TPSContainer: NSView {
         if !top.isEmpty { onUserSelectNodes?(top) }
     }
 
-    private func flowFollowsRows() {
+    private func flowFollowsRows(anchored: Bool = false) {
         let nodes = list.visibleNodes()
-        let idx = list.caretNode().flatMap { c in nodes.firstIndex { $0 === c } } ?? flow.selectedIndex
         flowNodes = nodes
+        let idx = list.caretNode().flatMap { c in flowIndex[ObjectIdentifier(c.item)].flatMap { nodes[$0] === c ? $0 : nil } } ?? flow.selectedIndex
         flow.update(images: nodes.map { $0.item.icon }, names: nodes.map { $0.item.name }, urls: nodes.map { $0.url },
-                    selecting: idx)
+                    selecting: idx, anchored: anchored)
         syncScrubber()
         requestThumbs()
-        shownSig = listingSig()
+        if !anchored { shownSig = listingSig() }
     }
 
     private func flowFollowsCaret(_ caret: TPSNode) {
-        if !flowNodes.contains(where: { $0 === caret }) { setFlow(list.visibleNodes()) }
-        flow.selectedIndex = max(0, min(flowNodes.firstIndex { $0 === caret } ?? 0, max(0, flowNodes.count - 1)))
+        func index() -> Int? { flowIndex[ObjectIdentifier(caret.item)].flatMap { flowNodes[$0] === caret ? $0 : nil } }
+        if index() == nil { setFlow(list.visibleNodes()) }
+        flow.selectedIndex = max(0, min(index() ?? 0, max(0, flowNodes.count - 1)))
         syncScrubber()
+        pumpThumbs()
     }
 
     func selectExternally(_ urls: [URL], active: URL?) {
         guard !list.roots.isEmpty else { return }
         let key = { (us: [URL]) in Set(us.map { $0.standardizedFileURL.path }) }
+        if urls.isEmpty, list.caretNode() != nil { return }
         if !urls.isEmpty, key(urls) == key(list.selectedTopLevelURLs()) { return }
         let pick = urls.isEmpty ? list.roots.prefix(1).compactMap { $0.url } : urls
         list.selectRootURLs(pick, active: active ?? pick.first)
@@ -2218,11 +2383,12 @@ final class TPSContainer: NSView {
     @objc public static func loadFolder(_ container: NSView, url: NSURL?, showHidden: Bool) {
         c(container)?.loadFolder(url as URL?, showHidden: showHidden)
     }
-    @objc public static func loadItems(_ container: NSView, urls: [URL]) {
-        guard let t = c(container) else { return }
+    @objc public static func loadItems(_ container: NSView, urls: [URL]) -> Bool {
+        guard let t = c(container) else { return false }
         t.currentFolderURL = nil
-        t.setRoots(urls.map(tpsItem))
+        return t.loadItems(urls)
     }
+    @objc public static func isBusy(_ container: NSView) -> Bool { c(container)?.isBusy ?? false }
     @objc public static func setSelectionHandler(_ container: NSView, handler: @escaping @convention(block) ([URL]) -> Void) {
         c(container)?.onUserSelectNodes = { handler($0) }
     }

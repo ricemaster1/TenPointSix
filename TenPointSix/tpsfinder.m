@@ -11,6 +11,7 @@ BOOL tps_skip(const char *module);
 #import <mach-o/dyld.h>
 #import <QuartzCore/QuartzCore.h>
 #import <CoreServices/CoreServices.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <IOKit/IOKitLib.h>
 #import <sys/sysctl.h>
 #import <libproc.h>
@@ -27,6 +28,8 @@ static const void *kSigKey     = &kSigKey;
 static const void *kPendingKey = &kPendingKey;
 static const void *kSelOnlyKey = &kSelOnlyKey;
 static const void *kSelKey     = &kSelKey;
+static const void *kRefreshKey = &kRefreshKey;
+static const void *kRetryKey   = &kRetryKey;
 
 #define TPS_LOGPATH "/tmp/tenpointsix-debug.log"
 static void tps_log(const char *msg) { FILE *f = fopen(TPS_LOGPATH, "a"); if (!f) return; fprintf(f, "%ld %s\n", (long)time(NULL), msg ? msg : "(null)"); fclose(f); }
@@ -285,8 +288,18 @@ NSArray<NSURL *> *tps_browser_selected_urls(id vc) {
     return out;
 }
 
+static void tps_retry(id vc, NSView *car) {
+    if ([objc_getAssociatedObject(car, kRetryKey) boolValue]) return;
+    objc_setAssociatedObject(car, kRetryKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak id wvc = vc; __weak NSView *wcar = car;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        NSView *c = wcar; if (c) objc_setAssociatedObject(c, kRetryKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        id v = wvc; if (v) @try { tps_schedule(v, NO); } @catch (__unused NSException *e) {}
+    });
+}
+
 static void tps_sync(id vc, NSView *carousel, BOOL selectionOnly) {
-    BOOL rebuilt = NO;
+    BOOL rebuilt = NO, kept = NO;
     if (!selectionOnly) {
         NSURL *target = nil, *restorable = tps_current_folder(carousel.window);
         const void *t = NULL;
@@ -304,7 +317,10 @@ static void tps_sync(id vc, NSView *carousel, BOOL selectionOnly) {
         unsigned long long count = 0;
         if (!folder) @try { count = tps_item_count(vc); } @catch (__unused NSException *e) {}
         NSString *sig = folder ? [NSString stringWithFormat:@"%@|%d", folder.path, hidden] : [NSString stringWithFormat:@"nodes|%llu|%d", count, hidden];
-        if (![objc_getAssociatedObject(carousel, kSigKey) isEqual:sig]) {
+        NSString *old = objc_getAssociatedObject(carousel, kSigKey);
+        if ([objc_getAssociatedObject(carousel, kRefreshKey) boolValue] || ![old isEqual:sig]) {
+            if (!folder && [old hasPrefix:@"nodes|"] && [TPSCarousel isBusy:carousel]) { tps_retry(vc, carousel); return; }
+            objc_setAssociatedObject(carousel, kRefreshKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
             if (folder) [TPSCarousel loadFolder:carousel url:folder showHidden:hidden];
             else {
@@ -316,14 +332,16 @@ static void tps_sync(id vc, NSView *carousel, BOOL selectionOnly) {
                     tps_node_release(node.ref);
                     if (u.isFileURL) [urls addObject:u];
                 }
-                [TPSCarousel loadItems:carousel urls:urls];
+                kept = [TPSCarousel loadItems:carousel urls:urls];
             }
-            tps_logf([NSString stringWithFormat:@"load: %@ %lu rows %.0f ms (target %@, window %@)", folder ? folder.lastPathComponent : @"<finder items>",
-                      (unsigned long)[TPSCarousel rootCount:carousel], (CFAbsoluteTimeGetCurrent() - t0) * 1000, target.path ?: target, restorable.path]);
+            tps_logf([NSString stringWithFormat:@"load: %@ %lu rows %.0f ms%@ (target %@, window %@)", folder ? folder.lastPathComponent : @"<finder items>",
+                      (unsigned long)[TPSCarousel rootCount:carousel], (CFAbsoluteTimeGetCurrent() - t0) * 1000, kept ? @" refresh, selection kept" : @"",
+                      target.path ?: target, restorable.path]);
             objc_setAssociatedObject(carousel, kSigKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            rebuilt = YES;
+            rebuilt = !kept;
         }
     }
+    if (kept) return;
     NSIndexSet *fsel = tps_finder_selection_set(vc);
     NSString *sig = tps_selset_sig(fsel);
     NSString *lastSig = objc_getAssociatedObject(carousel, kSelKey);
@@ -567,7 +585,7 @@ static void tps_items_changed(id self, SEL _cmd, const void *change, int k) {
     @try {
         NSView *car = tps_mounted(self);
         if (car && [objc_getAssociatedObject(car, kSigKey) hasPrefix:@"nodes|"]) {
-            objc_setAssociatedObject(car, kSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(car, kRefreshKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             tps_schedule(self, NO);
         }
     } @catch (__unused NSException *e) {}
@@ -4435,11 +4453,18 @@ static BOOL lv_special_folder(NSURL *u) {
 static BOOL lv_plain_folder(const struct TFENode *node) {
     NSURL *u = nil;
     @try { if (node && node->ref) u = tps_url_for((TPSNodeRet *)node); } @catch (__unused NSException *e) { return NO; }
+    static int n; static BOOL slashless;
+    if (!u.hasDirectoryPath && !slashless && n >= 8) return NO;
+    static NSCache *seen; NSString *key = u.absoluteString; NSNumber *was = key ? [seen objectForKey:key] : nil;
+    if (was) return was.boolValue;
     NSNumber *dir = nil, *pkg = nil, *vol = nil;
     BOOL ok = [u getResourceValue:&dir forKey:NSURLIsDirectoryKey error:NULL] && dir.boolValue;
+    if (ok && !u.hasDirectoryPath) slashless = YES;
     if (ok) { [u getResourceValue:&pkg forKey:NSURLIsPackageKey error:NULL]; [u getResourceValue:&vol forKey:NSURLIsVolumeKey error:NULL]; }
     BOOL plain = ok && !pkg.boolValue && !vol.boolValue && !lv_special_folder(u);
-    static int n; if (n++ < 8) lv_log([NSString stringWithFormat:@"openfolder: mark %@ dir %d pkg %d vol %d -> %d", u.path ?: @"(no url)", dir.boolValue, pkg.boolValue, vol.boolValue, plain]);
+    if (!seen) seen = [NSCache new];
+    if (key && dir) [seen setObject:@(plain) forKey:key];
+    if (n++ < 8) lv_log([NSString stringWithFormat:@"openfolder: mark %@ dir %d slash %d pkg %d vol %d -> %d", u.path ?: @"(no url)", dir.boolValue, u.hasDirectoryPath, pkg.boolValue, vol.boolValue, plain]);
     return plain;
 }
 static void lv_mark(id cell, const struct TFENode *node) {
@@ -5264,6 +5289,7 @@ static NSString *ql_title(NSWindow *w) {
     if (!t.length && [item respondsToSelector:us]) t = [((id (*)(id, SEL))objc_msgSend)(item, us) lastPathComponent];
     return t.length ? t : w.title;
 }
+static void ql_flat_text(void) { CGContextSetShouldSmoothFonts(NSGraphicsContext.currentContext.CGContext, false); }
 
 @interface TPSQLHUD : NSView @property BOOL strip, audio; @end
 @implementation TPSQLHUD
@@ -5304,6 +5330,7 @@ static NSString *ql_title(NSWindow *w) {
     NSColor *ink = key ? NSColor.whiteColor : [NSColor colorWithSRGBRed:176 / 255.0 green:176 / 255.0 blue:176 / 255.0 alpha:1];
     NSDictionary *a = @{NSFontAttributeName: f, NSForegroundColorAttributeName: ink, NSParagraphStyleAttributeName: ps};
     CGFloat tw = MIN(ceil([t sizeWithAttributes:a].width), W - 2 * 24);
+    ql_flat_text();
     [t drawWithRect:NSMakeRect(floor((W - tw) / 2), 14, tw, 14) options:0 attributes:a];
 }
 @end
@@ -5397,17 +5424,19 @@ static void ql_text(NSScrollView *sv) {
 - (NSArray<NSView *> *)hoverTargets;
 - (NSString *)labelFor:(NSView *)target;
 @end
-static const CGFloat kQLLabelShadow = 0.85;
-static void ql_label(NSView *v, NSString *s, CGFloat midX, CGFloat bottom) {
-    static NSDictionary *a;
-    if (!a) {
+static void ql_label(NSView *v, NSString *s, CGFloat midX, CGFloat bottom, BOOL panel) {
+    static NSDictionary *as[2];
+    if (!as[panel]) {
         NSShadow *sh = [NSShadow new];
-        sh.shadowColor = [NSColor colorWithWhite:0 alpha:kQLLabelShadow]; sh.shadowBlurRadius = 3; sh.shadowOffset = NSMakeSize(0, -1);
-        a = @{NSFontAttributeName: [NSFont fontWithName:@"LucidaGrande-Bold" size:14] ?: [NSFont boldSystemFontOfSize:14],
-              NSForegroundColorAttributeName: NSColor.whiteColor, NSShadowAttributeName: sh};
+        sh.shadowColor = panel ? NSColor.blackColor : [NSColor colorWithWhite:0 alpha:0.85]; sh.shadowBlurRadius = 3; sh.shadowOffset = NSMakeSize(0, -1);
+        as[panel] = @{NSFontAttributeName: [NSFont fontWithName:@"LucidaGrande-Bold" size:14] ?: [NSFont boldSystemFontOfSize:14],
+                      NSForegroundColorAttributeName: NSColor.whiteColor, NSShadowAttributeName: sh};
     }
+    NSDictionary *a = as[panel];
     NSSize z = [s sizeWithAttributes:a];
-    [s drawInRect:NSMakeRect(midX - round(z.width / 2), v.isFlipped ? bottom - z.height : bottom, z.width, z.height) withAttributes:a];
+    CGFloat x = midX - round(z.width / 2);
+    if (panel) { ql_flat_text(); x = floor(x); }
+    [s drawInRect:NSMakeRect(x, v.isFlipped ? bottom - z.height : bottom, z.width, z.height) withAttributes:a];
 }
 static char kPollKey;
 static void ql_hover_watch(NSView<TPSQLHover> *v) {
@@ -5443,7 +5472,7 @@ static void ql_hover_watch(NSView<TPSQLHover> *v) {
 - (void)drawRect:(NSRect)r {
     if (!self.hover || !self.hoverLabel.length) return;
     NSRect f = [self convertRect:self.hover.bounds fromView:self.hover];
-    ql_label(self, self.hoverLabel, NSMidX(f), NSMinY(f) - 21);
+    ql_label(self, self.hoverLabel, NSMidX(f), NSMinY(f) - 21, YES);
 }
 @end
 static char kOrigKey, kCloseKey, kFullKey, kGripKey, kSeenKey, kTipKey;
@@ -5536,9 +5565,11 @@ static void ql_style(NSView *bg) {
     BOOL audio = av != nil;
     if (audio && !av.movie) framed = NO;
     hud.audio = audio;
-    NSString *seen = [NSString stringWithFormat:@"content %s %@ doc %d framed %d audio %d sl %d clip %d", object_getClassName(content), NSStringFromRect(content.frame), doc, framed,
-                      audio, sl, content.layer.masksToBounds];
-    if (![objc_getAssociatedObject(bg, &kSeenKey) isEqual:seen]) { objc_setAssociatedObject(bg, &kSeenKey, seen, OBJC_ASSOCIATION_RETAIN_NONATOMIC); ql_log([@"style: " stringByAppendingString:seen]); }
+    NSString *seen = [NSString stringWithFormat:@"content %s doc %d framed %d audio %d sl %d clip %d", object_getClassName(content), doc, framed, audio, sl, content.layer.masksToBounds];
+    if (![objc_getAssociatedObject(bg, &kSeenKey) isEqual:seen]) {
+        objc_setAssociatedObject(bg, &kSeenKey, seen, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        ql_log([NSString stringWithFormat:@"style: %@ %@", seen, NSStringFromRect(content.frame)]);
+    }
     BOOL movie = audio && av.movie;
     ql_constraints(box, bar, content, sl, kQLBand + (movie ? 16 : 0), doc || framed ? 1 : 0);
     TPSQLTimeSlider *row = objc_getAssociatedObject(bg, &kRowKey), *mine = movie ? objc_getAssociatedObject(av, &kRowKey) : nil;
@@ -5626,6 +5657,7 @@ static void ql_style(NSView *bg) {
     }
     tip.button = fs; tip.play = audio ? pl : nil; tip.bundle = av.bundle; tip.hidden = !sl;
     if (tip && !NSEqualRects(tip.frame, box.bounds)) tip.frame = box.bounds;
+    if (row && [box.subviews indexOfObject:tip] < [box.subviews indexOfObject:row]) [box addSubview:tip positioned:NSWindowAbove relativeTo:row];
     if (sl && tip) ql_hover_watch(tip);
     content.wantsLayer = YES;
     content.layer.cornerRadius = 0;
@@ -5646,6 +5678,51 @@ static BOOL ql_av_prepare(void) {
         ql_log([NSString stringWithFormat:@"movies in-process: AVKit isQuickLook %@", ok ? @"answered here" : @"NOT hooked (movies stay remote)"]);
     });
     return ok;
+}
+static NSCache *ql_px_cache(void) { static NSCache *c; static dispatch_once_t once; dispatch_once(&once, ^{ c = [NSCache new]; c.countLimit = 256; }); return c; }
+static NSURL *ql_px_url(id item) {
+    SEL us = NSSelectorFromString(@"previewItemURL");
+    NSURL *u = [item respondsToSelector:us] ? ((id (*)(id, SEL))objc_msgSend)(item, us) : nil;
+    if (![u isKindOfClass:NSURL.class] || !u.isFileURL) return nil;
+    UTType *t = u.pathExtension.length ? [UTType typeWithFilenameExtension:u.pathExtension] : nil;
+    return !t || t.dynamic || [t conformsToType:UTTypeImage] ? u : nil;
+}
+static NSArray *ql_px_fresh(NSURL *u) { NSArray *e = [ql_px_cache() objectForKey:u.absoluteString]; return e && CFAbsoluteTimeGetCurrent() - [e[2] doubleValue] < 10 ? e : nil; }
+static CGSize ql_px_read(NSURL *u) {
+    CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)u, NULL);
+    NSDictionary *pr = src ? CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL)) : nil;
+    if (src) CFRelease(src);
+    CGFloat iw = [pr[(id)kCGImagePropertyPixelWidth] doubleValue], ih = [pr[(id)kCGImagePropertyPixelHeight] doubleValue];
+    if ([pr[(id)kCGImagePropertyOrientation] intValue] >= 5) { CGFloat t = iw; iw = ih; ih = t; }
+    [ql_px_cache() setObject:@[@(iw), @(ih), @(CFAbsoluteTimeGetCurrent())] forKey:u.absoluteString];
+    return CGSizeMake(iw, ih);
+}
+static void ql_px_fetch(NSURL *u);
+static CGSize ql_px(NSURL *u) {
+    if (!u) return CGSizeZero;
+    NSArray *e = [ql_px_cache() objectForKey:u.absoluteString];
+    if (!e) return ql_px_read(u);
+    if (!ql_px_fresh(u)) ql_px_fetch(u);
+    return CGSizeMake([e[0] doubleValue], [e[1] doubleValue]);
+}
+static void ql_px_fetch(NSURL *u) {
+    static NSMutableSet *busy;
+    if (!u || ql_px_fresh(u) || [busy containsObject:u.absoluteString]) return;
+    if (!busy) busy = [NSMutableSet set];
+    [busy addObject:u.absoluteString];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        ql_px_read(u);
+        dispatch_async(dispatch_get_main_queue(), ^{ [busy removeObject:u.absoluteString]; });
+    });
+}
+static void ql_px_ahead(NSWindow *panel, id item) {
+    ql_px_fetch(ql_px_url(item));
+    id ds = [panel respondsToSelector:@selector(dataSource)] ? ((id (*)(id, SEL))objc_msgSend)(panel, @selector(dataSource)) : nil;
+    SEL ns = NSSelectorFromString(@"numberOfPreviewItemsInPreviewPanel:"), is = NSSelectorFromString(@"previewPanel:previewItemAtIndex:"), ci = NSSelectorFromString(@"currentPreviewItemIndex");
+    if (![ds respondsToSelector:ns] || ![ds respondsToSelector:is] || ![panel respondsToSelector:ci]) return;
+    NSInteger i = ((NSInteger (*)(id, SEL))objc_msgSend)(panel, ci), n = ((NSInteger (*)(id, SEL, id))objc_msgSend)(ds, ns, panel);
+    for (NSInteger j = MAX(0, i - 2); j <= MIN(n - 1, i + 2); j++)
+        if (j != i) ql_px_fetch(ql_px_url(((id (*)(id, SEL, id, NSInteger))objc_msgSend)(ds, is, panel, j)));
 }
 @interface TPS_QLPreviewView : NSView @end
 @implementation TPS_QLPreviewView
@@ -5674,14 +5751,9 @@ static BOOL ql_av_prepare(void) {
         CGFloat k = MIN(1, MIN(mx.width > 0 ? (mx.width - dw) / s.width : 1, mx.height > 0 ? (mx.height - dh) / s.height : 1));
         return CGSizeMake(round(s.width * k) + dw, round(s.height * k) + dh);
     }
-    SEL cs = NSSelectorFromString(@"currentPreviewItem"), us = NSSelectorFromString(@"previewItemURL");
-    id item = [self.window respondsToSelector:cs] ? ((id (*)(id, SEL))objc_msgSend)(self.window, cs) : nil;
-    NSURL *u = [item respondsToSelector:us] ? ((id (*)(id, SEL))objc_msgSend)(item, us) : nil;
-    CGImageSourceRef src = u.isFileURL ? CGImageSourceCreateWithURL((__bridge CFURLRef)u, NULL) : NULL;
-    NSDictionary *pr = src ? CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL)) : nil;
-    if (src) CFRelease(src);
-    CGFloat iw = [pr[(id)kCGImagePropertyPixelWidth] doubleValue], ih = [pr[(id)kCGImagePropertyPixelHeight] doubleValue];
-    if ([pr[(id)kCGImagePropertyOrientation] intValue] >= 5) { CGFloat t = iw; iw = ih; ih = t; }
+    SEL cs = NSSelectorFromString(@"currentPreviewItem");
+    CGSize px = ql_px(ql_px_url([self.window respondsToSelector:cs] ? ((id (*)(id, SEL))objc_msgSend)(self.window, cs) : nil));
+    CGFloat iw = px.width, ih = px.height;
     if (iw > 0 && ih > 0) s = iw / ih > s.width / s.height ? CGSizeMake(s.width, s.width * ih / iw) : CGSizeMake(s.height * iw / ih, s.height);
     const CGFloat dw = 2 - 10, dh = kTitle + kQLBand - 43;
     CGFloat k = MIN(1, MIN(mx.width > 0 ? (mx.width - dw) / s.width : 1, mx.height > 0 ? (mx.height - dh) / s.height : 1));
@@ -5693,6 +5765,10 @@ static BOOL ql_av_prepare(void) {
         if ([bid isEqualToString:@"com.apple.qldisplay.Movie"] && ql_av_prepare()) return NO;
     }
     return ZKOrig(BOOL, bid);
+}
+- (void)_setPreviewItem:(id)item {
+    if (NSThread.isMainThread && ql_panel(self.window)) ql_px_ahead(self.window, item);
+    ZKOrig(void, item);
 }
 @end
 
@@ -5770,7 +5846,7 @@ static BOOL ql_av_prepare(void) {
         [[NSColor colorWithWhite:1 alpha:0.9] setFill];
         NSRectFillUsingOperation(NSMakeRect(NSMinX(box) + 145, NSMinY(box) + 9, 1, 55), NSCompositingOperationSourceOver);
     }
-    if (self.hover && self.hoverLabel.length) ql_label(self, self.hoverLabel, NSMidX(self.hover.frame), NSMinY(box) - 13);
+    if (self.hover && self.hoverLabel.length) ql_label(self, self.hoverLabel, NSMidX(self.hover.frame), NSMinY(box) - 13, NO);
 }
 @end
 static TPSQLFullscreenControls *ql_fs_ours(NSWindow *w) {
@@ -5959,19 +6035,26 @@ static NSString *ql_time(double t, BOOL lng) {
     return lng ? [NSString stringWithFormat:@"%02d:%02d:%02d", h, m, sec] : h ? [NSString stringWithFormat:@"%d:%02d:%02d", h, m, sec] : [NSString stringWithFormat:@"%d:%02d", m, sec];
 }
 static id ql_get(id o, NSString *s) { SEL c = NSSelectorFromString(s); return [o respondsToSelector:c] ? ((id (*)(id, SEL))objc_msgSend)(o, c) : nil; }
-static BOOL ql_audio_own_art(id b) {
+static BOOL ql_audio_own_art(id b, TPSQLAudioView *v) {
     static char kOwnKey;
     NSNumber *n = objc_getAssociatedObject(b, &kOwnKey);
     if (n) return n.boolValue;
     id asset = ql_get(ql_get(ql_get(b, @"player"), @"currentItem"), @"asset");
     if (!asset) return NO;
+    SEL st = NSSelectorFromString(@"statusOfValueForKey:error:"), ld = NSSelectorFromString(@"loadValuesAsynchronouslyForKeys:completionHandler:");
+    NSInteger status = [asset respondsToSelector:st] && [asset respondsToSelector:ld] ? ((NSInteger (*)(id, SEL, id, NSError **))objc_msgSend)(asset, st, @"commonMetadata", NULL) : 2;
+    if (status == 0) {
+        __weak TPSQLAudioView *w = v;
+        ((void (*)(id, SEL, id, void (^)(void)))objc_msgSend)(asset, ld, @[@"commonMetadata"], ^{ dispatch_async(dispatch_get_main_queue(), ^{ [w tick]; }); });
+    }
+    if (status < 2) return NO;
     BOOL own = NO;
-    @try { for (id it in ql_get(asset, @"commonMetadata")) if ([ql_get(it, @"commonKey") isEqual:@"artwork"]) own = YES; } @catch (__unused NSException *e) {}
+    if (status == 2) @try { for (id it in ql_get(asset, @"commonMetadata")) if ([ql_get(it, @"commonKey") isEqual:@"artwork"]) own = YES; } @catch (__unused NSException *e) {}
     objc_setAssociatedObject(b, &kOwnKey, @(own), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return own;
 }
-static id ql_audio_art(id b) {
-    if (!ql_audio_own_art(b)) return nil;
+static id ql_audio_art(id b, TPSQLAudioView *v) {
+    if (!ql_audio_own_art(b, v)) return nil;
     CALayer *l = ql_ivar(b, "_imageAndTextLayer"); SEL sel = NSSelectorFromString(@"image");
     id i = [l respondsToSelector:sel] ? ((id (*)(id, SEL))objc_msgSend)(l, sel) : nil;
     return i && CFGetTypeID((__bridge CFTypeRef)i) == CGImageGetTypeID() ? i : nil;
@@ -6076,7 +6159,7 @@ static void ql_audio_toggle(TPSQLAudioView *v) {
         _started = YES;
         [self performSelector:@selector(autoplay) withObject:nil afterDelay:0.05 inModes:@[NSDefaultRunLoopMode]];
     }
-    id art = ql_audio_art(self.bundle), meta = (id)ql_ivar(self.bundle, "_metaData"); BOOL dur = ql_dbl(self.bundle, @"duration") > 0;
+    id art = ql_audio_art(self.bundle, self), meta = (id)ql_ivar(self.bundle, "_metaData"); BOOL dur = ql_dbl(self.bundle, @"duration") > 0;
     if (art != _art || meta != _meta || dur != _dur) { _art = art; _meta = meta; _dur = dur; self.needsDisplay = YES; }
     [self.slider tick];
     if (gAudioFS == self) { [gFSControls audioTick]; return; }
@@ -9261,7 +9344,8 @@ static void osd_apply(NSWindow *w) {
     CGImageRef img = NULL;
     if (ours) {
         unsigned f = osd_now.filled, n = osd_now.chiclets && k.meter ? osd_now.total : 0;
-        if (n && osd_now.type != 5 && osd_now.type != 23) { f = osd_now.type == 21 ? 16 : (unsigned)lrintf((float)f / n * 16); n = 16; }
+        long long t = osd_now.type;
+        if (n && t != 1 && t != 2 && t != 5 && t != 23) { f = t == 21 ? 16 : (unsigned)lrintf((float)f / n * 16); n = 16; }
         img = osd_image(k, osd_now.locked, f, n, s);
     }
     osd_log(osd_now.valid ? [NSString stringWithFormat:@"type %lld %s -> %s", osd_now.type, osd_now.chiclets ? "meter" : "plain", img ? k.glyph : "Sequoia's"] : @"no XPC kind (text, path, remote) -> Sequoia's");

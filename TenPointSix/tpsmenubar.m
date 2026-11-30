@@ -33,6 +33,12 @@ static CTFontRef mb_ct(CTFontDescriptorRef d, CGFloat size, const CGAffineTransf
 static void mb_log(NSString *s) { NSLog(@"tpsmenubar %@", s); }
 
 static const uint8_t kSLFoot[10] = {251, 246, 242, 238, 233, 229, 224, 219, 214, 76};
+static const CGFloat kSLBar = 22;
+static CGFloat mb_headroom(CGFloat bar) {
+    if (bar <= 24.5) return 0;
+    for (NSScreen *s in NSScreen.screens) if (s.safeAreaInsets.top > 0) return bar - kSLBar;
+    return 0;
+}
 static NSImage *mb_art(NSString *name) {
     static NSBundle *b;
     if (!b) b = [NSBundle bundleWithPath:@"/private/var/ammonia/core/tweaks/TenPointSix.bundle"];
@@ -92,7 +98,8 @@ static void mb_overlay(NSView *v, NSView *titles) {
     NSView *lit = nil;
     for (NSView *i in titles.subviews) if (mb_lit(i)) lit = i;
     static char kSpanKey;
-    NSMutableString *span = [NSMutableString stringWithString:lit ? NSStringFromRect(lit.frame) : @"none"];
+    CGFloat top = mb_headroom(NSHeight(v.bounds));
+    NSMutableString *span = [NSMutableString stringWithFormat:@"%g %@", top, lit ? NSStringFromRect(lit.frame) : @"none"];
     for (NSView *i in titles.subviews) [span appendString:NSStringFromRect(i.frame)];
     if ([objc_getAssociatedObject(v, &kSpanKey) isEqual:span] && v.layer.contents) return;
     objc_setAssociatedObject(v, &kSpanKey, span, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -100,8 +107,9 @@ static void mb_overlay(NSView *v, NSView *titles) {
     int s = (int)MAX(1, round(scale)), w = (int)MAX(1, round(NSWidth(v.bounds) * s)), h = (int)MAX(1, round(NSHeight(v.bounds) * s));
     uint8_t *px = malloc((size_t)w * h * 4);
     for (int y = 0; y < h; y++) {
-        int up = (h - 1 - y) / s; uint8_t g = up < 10 ? kSLFoot[9 - up] : 255; const uint8_t *t = kSLTab[up < 22 ? 21 - up : 0];
-        int x0 = lit ? (int)(NSMinX(lit.frame) * s) : w, x1 = lit ? (int)(NSMaxX(lit.frame) * s) : w;
+        int up = (h - 1 - y) / s; BOOL bezel = top > 0 && up >= kSLBar;
+        uint8_t g = bezel ? 0 : up < 10 ? kSLFoot[9 - up] : 255; const uint8_t *t = kSLTab[up < 22 ? 21 - up : 0];
+        int x0 = lit && !bezel ? (int)(NSMinX(lit.frame) * s) : w, x1 = lit && !bezel ? (int)(NSMaxX(lit.frame) * s) : w;
         for (int x = 0; x < w; x++) { uint8_t *p = px + ((size_t)y * w + x) * 4; BOOL in = x >= x0 && x < x1;
             p[0] = in ? t[0] : g; p[1] = in ? t[1] : g; p[2] = in ? t[2] : g; p[3] = 255; }
     }
@@ -116,7 +124,7 @@ static void mb_overlay(NSView *v, NSView *titles) {
         if (apple) {
             NSImage *a = mb_art(on ? @"menubar-apple-selected" : @"menubar-apple");
             CGImageRef ci = [a CGImageForProposedRect:NULL context:nil hints:nil];
-            if (ci) CGContextDrawImage(c, CGRectMake(round(NSMidX(i.frame) - 11), round(H / 2 - 11), 22, 22), ci);
+            if (ci) CGContextDrawImage(c, CGRectMake(round(NSMidX(i.frame) - 11), round((H - top) / 2 - 11), 22, 22), ci);
             continue;
         }
         NSString *t = [i respondsToSelector:ts] ? ((id (*)(id, SEL))objc_msgSend)(i, ts) : nil;
@@ -172,6 +180,19 @@ static void mb_apple_image(id rep) {
         changed = YES;
     }
     if (changed && [rep respondsToSelector:lm]) { ((void (*)(id, SEL))objc_msgSend)(rep, lm); static int n; if (n++ < 2) mb_log(@"apple image refreshed"); }
+}
+static CGFloat mb_window_headroom(NSWindow *w) {
+    SEL mh = NSSelectorFromString(@"menuBarHeight");
+    return [w respondsToSelector:mh] ? mb_headroom(((CGFloat (*)(id, SEL))objc_msgSend)(w, mh)) : 0;
+}
+static void mb_item_band(NSWindow *w) {
+    SEL ic = NSSelectorFromString(@"itemContentView");
+    NSView *icv = [w respondsToSelector:ic] ? ((id (*)(id, SEL))objc_msgSend)(w, ic) : nil;
+    for (NSLayoutConstraint *c in w.contentView.constraints)
+        if (icv && c.firstItem == icv && c.secondItem == w.contentView && c.firstAttribute == NSLayoutAttributeCenterY && c.secondAttribute == NSLayoutAttributeCenterY) {
+            CGFloat dy = mb_window_headroom(w) / 2;
+            if (c.constant != dy) c.constant = dy;
+        }
 }
 
 static const CGFloat kSLMenuRow = 18, kSLMenuSeparator = 12, kSLMenuPad = 4, kSLMenuFont = 14;
@@ -1106,9 +1127,33 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
             if (!blank) { blank = [NSImage imageWithSize:NSMakeSize(22, 22) flipped:NO drawingHandler:^BOOL(NSRect r) { return YES; }]; blank.template = NO; }
             return blank;
         }, &imageOrig);
+        static IMP barHeightOrig, selectedOrig, titleRectOrig;
+        BOOL items = mb_hook(NSClassFromString(@"NSStatusBarWindow"), NSSelectorFromString(@"setMenuBarHeight:"), "v24@0:8d16", ^(NSWindow *me, CGFloat h) {
+            ((void (*)(id, SEL, CGFloat))barHeightOrig)(me, NSSelectorFromString(@"setMenuBarHeight:"), h);
+            mb_item_band(me);
+        }, &barHeightOrig);
+        BOOL selected = mb_hook(NSStatusItem.class, NSSelectorFromString(@"_setSelectedContentFrame:"), "v48@0:8{CGRect={CGPoint=dd}{CGSize=dd}}16", ^(NSStatusItem *me, NSRect r) {
+            CGFloat top = mb_window_headroom(((id (*)(id, SEL))objc_msgSend)(me, NSSelectorFromString(@"_window")));
+            if (top > 0 && !NSIsEmptyRect(r)) r = NSIntersectionRect(r, NSMakeRect(NSMinX(r), top, NSWidth(r), kSLBar));
+            ((void (*)(id, SEL, NSRect))selectedOrig)(me, NSSelectorFromString(@"_setSelectedContentFrame:"), r);
+        }, &selectedOrig);
+        BOOL itemTitles = mb_hook(NSClassFromString(@"NSStatusBarButtonCell"), @selector(titleRectForBounds:), "{CGRect={CGPoint=dd}{CGSize=dd}}48@0:8{CGRect={CGPoint=dd}{CGSize=dd}}16", ^NSRect(NSCell *me, NSRect b) {
+            NSRect r = ((NSRect (*)(id, SEL, NSRect))titleRectOrig)(me, @selector(titleRectForBounds:), b);
+            NSView *v = me.controlView; CGFloat H = NSHeight(v.window.frame), top = mb_headroom(H);
+            if (top <= 0) return r;
+            NSRect w = [v convertRect:r toView:nil];
+            w.origin.y -= top - ceil((H - 24) / 2);
+            return [v convertRect:w fromView:nil];
+        }, &titleRectOrig);
+        void (^band)(void) = ^{
+            SEL si = NSSelectorFromString(@"_statusItems");
+            if (items && [NSStatusBar.systemStatusBar respondsToSelector:si]) for (NSStatusItem *it in ((id (*)(id, SEL))objc_msgSend)(NSStatusBar.systemStatusBar, si))
+                mb_item_band(((id (*)(id, SEL))objc_msgSend)(it, NSSelectorFromString(@"_window")));
+        };
+        band();
         mb_off = NO;
         BOOL menus = !tps_skip("menus") && mb_menus_install(), help = !tps_skip("help") && mb_help_install();
-        mb_log([NSString stringWithFormat:@"install: bar %d opaque %d titles %d ctfont %d font %d/%d/%d apple %d/%d untitled %d highlight %d pill %d menus %d help %d", root, opaque, titles, font, drawFont, measureFont, sized, apple, appleDraw, untitled, hi, pillHook, menus, help]);
+        mb_log([NSString stringWithFormat:@"install: bar %d opaque %d titles %d ctfont %d font %d/%d/%d apple %d/%d untitled %d highlight %d pill %d menus %d help %d notch items %d/%d/%d", root, opaque, titles, font, drawFont, measureFont, sized, apple, appleDraw, untitled, hi, pillHook, menus, help, items, selected, itemTitles]);
         SEL is = NSSelectorFromString(@"_menuBarImpl"), es = NSSelectorFromString(@"forEachRepresentationViewDo:");
         id impl = [NSApp.mainMenu respondsToSelector:is] ? ((id (*)(id, SEL))objc_msgSend)(NSApp.mainMenu, is) : nil;
         void (^repaint)(NSString *) = ^(NSString *why) {
@@ -1121,6 +1166,7 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
         repaint(@"load");
         for (int k = 0; k < 8; k++) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((k + 1) * 0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ repaint([NSString stringWithFormat:@"%.1fs", (k + 1) * 0.5]); });
         [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { repaint(@"active"); }];
+        [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil queue:nil usingBlock:^(NSNotification *n) { band(); repaint(@"screens"); }];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
             if ([impl respondsToSelector:es]) ((void (*)(id, SEL, void (^)(id)))objc_msgSend)(impl, es, ^(id r) {
                 NSArray *views = nil; @try { views = [r valueForKey:@"_backingViews"]; } @catch (__unused NSException *e) {}
