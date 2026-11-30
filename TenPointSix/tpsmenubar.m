@@ -33,21 +33,6 @@ static CTFontRef mb_ct(CTFontDescriptorRef d, CGFloat size, const CGAffineTransf
 static void mb_log(NSString *s) { NSLog(@"tpsmenubar %@", s); }
 
 static const uint8_t kSLFoot[10] = {251, 246, 242, 238, 233, 229, 224, 219, 214, 76};
-static id mb_bar(CGFloat pt, CGFloat scale) {
-    static NSMutableDictionary *cache;
-    if (!cache) cache = [NSMutableDictionary dictionary];
-    NSString *key = [NSString stringWithFormat:@"%g@%g", pt, scale];
-    if (cache[key]) return cache[key];
-    int s = (int)MAX(1, round(scale)), h = (int)round(MAX(pt, 10) * s);
-    uint8_t *px = malloc((size_t)h * 4);
-    for (int y = 0; y < h; y++) { int up = (h - 1 - y) / s; uint8_t v = up < 10 ? kSLFoot[9 - up] : 255; px[y * 4] = px[y * 4 + 1] = px[y * 4 + 2] = v; px[y * 4 + 3] = 255; }
-    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGContextRef c = CGBitmapContextCreate(px, 1, h, 8, 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
-    CGImageRef img = CGBitmapContextCreateImage(c);
-    CGContextRelease(c); CGColorSpaceRelease(cs); free(px);
-    cache[key] = (__bridge_transfer id)img;
-    return cache[key];
-}
 static NSImage *mb_art(NSString *name) {
     static NSBundle *b;
     if (!b) b = [NSBundle bundleWithPath:@"/private/var/ammonia/core/tweaks/TenPointSix.bundle"];
@@ -84,7 +69,6 @@ static void mb_pill(NSView *pill, BOOL menu) {
     [L addSublayer:tab];
 }
 BOOL tps_skip(const char *module);
-BOOL tps_service_ok(void);
 static BOOL mb_off;
 static BOOL mb_hook(Class cls, SEL sel, const char *types, id block, IMP *orig) {
     if (mb_off) return NO;
@@ -95,17 +79,6 @@ static BOOL mb_hook(Class cls, SEL sel, const char *types, id block, IMP *orig) 
     return YES;
 }
 
-static void mb_paint_views(NSArray *views) {
-    for (NSView *v in views) {
-        if (![v isKindOfClass:NSView.class] || NSHeight(v.bounds) < 1) continue;
-        CGFloat scale = v.window.backingScaleFactor ?: NSScreen.mainScreen.backingScaleFactor ?: 2;
-        id img = mb_bar(NSHeight(v.bounds), scale);
-        if (v.layer.contents == img) continue;
-        v.layer.contents = img;
-        v.layer.contentsGravity = kCAGravityResize;
-        v.layer.contentsScale = scale;
-    }
-}
 static NSHashTable *mb_overlays;
 static void mb_overlay(NSView *v, NSView *titles) {
     if (![v isKindOfClass:NSView.class]) return;
@@ -184,8 +157,7 @@ static void mb_paint(id rep) {
             [d appendFormat:@" [%s %@ items %lu hidden %d superlayer %s]", object_getClassName(v), NSStringFromRect(v.frame), (unsigned long)items, v.hidden, object_getClassName(v.layer.superlayer)]; }
         mb_log(d);
     }
-    if (views.count) mb_paint_views(@[views.firstObject]);
-    for (NSUInteger i = 1; i < views.count; i++) mb_overlay(views[i], views.firstObject);
+    for (NSView *v in views) mb_overlay(v, views.firstObject);
 }
 static void mb_apple_image(id rep) {
     static char kImaged;
@@ -1019,6 +991,22 @@ static BOOL mb_cc_install(void) {
     return t && d && hv && hl;
 }
 
+static NSAppearance *mb_light(NSAppearance *a) {
+    return [[a bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqualToString:NSAppearanceNameDarkAqua] ? [NSAppearance appearanceNamed:NSAppearanceNameAqua] : a;
+}
+void light_install(void) {
+    NSString *bid = NSBundle.mainBundle.bundleIdentifier;
+    BOOL service = [@[@"com.apple.dock.helper", @"com.apple.dock.extra", @"com.apple.quicklook.QuickLookUIService", @"com.apple.appkit.xpc.openAndSavePanelService"] containsObject:bid];
+    if ((!service && ![NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) || [bid isEqualToString:@"com.apple.dock"] || tps_skip("light")) return;
+    static IMP appOrig, itemOrig;
+    BOOL sys = mb_hook(object_getClass(NSClassFromString(@"NSMenuBarPresentationInstance")), NSSelectorFromString(@"_isDarkModeEnabled"), "B16@0:8", ^BOOL(id me) { return NO; }, NULL);
+    BOOL app = mb_hook(NSApplication.class, @selector(setAppearance:), "v24@0:8@16", ^(id me, NSAppearance *a) {
+        ((void (*)(id, SEL, id))appOrig)(me, @selector(setAppearance:), mb_light(a)); }, &appOrig);
+    BOOL items = mb_hook(NSStatusItem.class, @selector(setAppearance:), "v24@0:8@16", ^(id me, NSAppearance *a) {
+        ((void (*)(id, SEL, id))itemOrig)(me, @selector(setAppearance:), mb_light(a)); }, &itemOrig);
+    dispatch_async(dispatch_get_main_queue(), ^{ mb_log([NSString stringWithFormat:@"light: system %d app %d status items %d", sys, app, items]); });
+}
+
 void spotlight_install(void);
 __attribute__((constructor)) static void tpsmenubar_load(void) {
     if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 15) return;
@@ -1026,7 +1014,6 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
     BOOL deployed = self_info.dli_fname && strstr(self_info.dli_fname, "/ammonia/");
     if (deployed && access("/tmp/tenpointsix.off", F_OK) == 0) return;
     if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.appkit.xpc.openAndSavePanelService"]) {
-        if (!tps_service_ok()) return;
         if (!tps_skip("menus")) dispatch_async(dispatch_get_main_queue(), ^{ mb_log([NSString stringWithFormat:@"install: panel menus %d pill %d", mb_menus_install(), mb_pill_install()]); });
         return;
     }

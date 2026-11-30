@@ -21,6 +21,7 @@ void docktiles_install(void);
 void qlpdf_install(void);
 void qlbuttons_install(void);
 void dockmenu_install(void);
+void osd_install(void);
 
 NSArray<NSURL *> *tps_browser_selected_urls(id browserViewController);
 void tps_dump_window(NSWindow *w);

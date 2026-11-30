@@ -2527,8 +2527,8 @@ void bottombar_install(void) {
 static const CGFloat kRow = 20, kGroupGap = 5, kIconX = 23, kTextX = 41, kHeaderTextX = 18, kLabelTop = 1.5;
 
 static BOOL sb_in_service;
-static BOOL sp_ours(id p, const char *how);
-static BOOL sb_window(NSWindow *w) { return sb_in_service ? [w respondsToSelector:@selector(isExpanded)] && sp_ours(w, "window") : [tb_kind(w) isEqualToString:@"unified"]; }
+static BOOL sp_fin(id p, const char *how);
+static BOOL sb_window(NSWindow *w) { return sb_in_service ? [w respondsToSelector:@selector(isExpanded)] && sp_fin(w, "window") : [tb_kind(w) isEqualToString:@"unified"]; }
 static BOOL sb_is(id o, const char *cls) { Class c = objc_getClass(cls); return c && [o isKindOfClass:c]; }
 static BOOL sb_outline_view(id v) { return sb_is(v, "TSidebarView") || sb_is(v, "FI_TSidebarView"); }
 static BOOL sb_item_cell(id v) { return sb_is(v, "TSidebarItemCell") || sb_is(v, "FI_TSidebarItemCell"); }
@@ -7489,11 +7489,7 @@ void connectto_install(void) {
 
 #pragma mark - savepanel
 
-static char kSPPanelKey, kSPFinderKey, kSPModeKey, kSPSavedKey, kSPTouchedKey, kSPOursKey, kSPDumpKey, kSPExpKey, kSPConsKey, kSPSizedKey, kSPFusedKey;
-static BOOL sp_harness;
-static BOOL sp_off;
-enum { SP_NONE, SP_SAVESEARCH, SP_SAVE, SP_OPEN };
-const char *tps_client_id(void);
+static char kSPPanelKey, kSPFinderKey, kSPSavedKey, kSPTouchedKey, kSPOursKey, kSPDumpKey, kSPExpKey, kSPConsKey, kSPSizedKey;
 
 static NSView *sp_content(NSView *v) {
     static Class c;
@@ -7506,7 +7502,7 @@ static id sp_find_panel(NSView *cv, const char **how) {
     if (!remote) { remote = objc_getClass("NSRemoteSavePanel"); service = objc_getClass("NSOpenAndSavePanelService"); }
     id p = [(TPSWeakBox *)objc_getAssociatedObject(cv, &kSPPanelKey) obj];
     if (p) { *how = "tag"; return p; }
-    Class local = sp_harness ? objc_getClass("NSLocalSavePanel") : nil;
+    Class local = getenv("TPS_SAVEPANEL_HARNESS") ? objc_getClass("NSLocalSavePanel") : nil;
     NSResponder *r = cv.nextResponder;
     for (int i = 0; r && i < 12; r = r.nextResponder, i++) {
         if ((remote && [r isKindOfClass:remote]) || (local && [r isKindOfClass:local])) { *how = "responder"; return r; }
@@ -7515,34 +7511,38 @@ static id sp_find_panel(NSView *cv, const char **how) {
     *how = "none";
     return nil;
 }
-static int sp_mode(id p, const char *how) {
-    if (!p || sp_off) return SP_NONE;
-    NSNumber *m = objc_getAssociatedObject(p, &kSPModeKey);
-    if (m) return m.intValue;
-    static Class rs, ro, ls, lo;
-    if (!rs) { rs = objc_getClass("NSRemoteSavePanel"); ro = objc_getClass("NSRemoteOpenPanel"); ls = sp_harness ? objc_getClass("NSLocalSavePanel") : nil; lo = sp_harness ? objc_getClass("NSLocalOpenPanel") : nil; }
-    BOOL open = (ro && [p isKindOfClass:ro]) || (lo && [p isKindOfClass:lo]), save = !open && ((rs && [p isKindOfClass:rs]) || (ls && [p isKindOfClass:ls]));
-    BOOL dark = (open || save) && [p isKindOfClass:NSWindow.class]
-             && [[[(NSWindow *)p effectiveAppearance] bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqualToString:NSAppearanceNameDarkAqua];
-    const char *client = tps_client_id();
-    int mode = dark || !(open || save) ? SP_NONE : open ? SP_OPEN : client && !strcmp(client, "com.apple.finder") ? SP_SAVESEARCH : SP_SAVE;
-    objc_setAssociatedObject(p, &kSPModeKey, @(mode), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (mode == SP_SAVESEARCH) objc_setAssociatedObject(p, &kSPFinderKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (mode || dark) tps_logf([NSString stringWithFormat:@"savepanel: panel %@ mode %d%s client %s via %s", [p class], mode, dark ? " (dark: stock)" : "", client ?: "?", how]);
-    return mode;
+static int sp_pid(id p) {
+    Class remote = objc_getClass("NSRemoteSavePanel");
+    Ivar iv = remote ? class_getInstanceVariable(remote, "_remotePID") : NULL;
+    if (!iv || strcmp(ivar_getTypeEncoding(iv) ?: "", "i") || ![p isKindOfClass:remote]) return -1;
+    return *(int *)((char *)(__bridge void *)p + ivar_getOffset(iv));
 }
-static BOOL sp_ours(id p, const char *how) { return sp_mode(p, how) != SP_NONE; }
-static BOOL sp_savesearch(id p) { sp_mode(p, "check"); return [objc_getAssociatedObject(p, &kSPFinderKey) boolValue]; }
+static BOOL sp_finder_client(id p) {
+    if (getenv("TPS_SAVEPANEL_HARNESS") && iw_is(p, "NSLocalSavePanel")) return YES;
+    char path[PROC_PIDPATHINFO_MAXSIZE];
+    int pid = sp_pid(p);
+    return pid > 0 && proc_pidpath(pid, path, sizeof path) > 0 && !strcmp(path, "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder");
+}
+static BOOL sp_fin(id p, const char *how) {
+    if (!p || iw_is(p, "NSRemoteOpenPanel") || iw_is(p, "NSLocalOpenPanel") || ![p respondsToSelector:@selector(isExpanded)]) return NO;
+    NSNumber *ok = objc_getAssociatedObject(p, &kSPFinderKey);
+    if (ok) return ok.boolValue;
+    if (sp_pid(p) <= 0 && !(getenv("TPS_SAVEPANEL_HARNESS") && iw_is(p, "NSLocalSavePanel"))) return NO;
+    ok = @(sp_finder_client(p));
+    objc_setAssociatedObject(p, &kSPFinderKey, ok, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (ok.boolValue) tps_logf([NSString stringWithFormat:@"savepanel: Finder's panel %@ via %s", [p class], how]);
+    return ok.boolValue;
+}
 static id sp_panel(NSView *v) {
     NSView *cv = sp_content(v);
-    const char *how = "none";
+    const char *how;
     id p = cv ? sp_find_panel(cv, &how) : nil;
-    return sp_ours(p, how) ? p : nil;
+    return sp_fin(p, how) ? p : nil;
 }
 static BOOL sp_fwin(NSView *v) {
     NSWindow *w = v.window;
     if (!w) return NO;
-    return [w respondsToSelector:@selector(isExpanded)] ? sp_ours(w, "window") : sp_panel(v) != nil;
+    return [w respondsToSelector:@selector(isExpanded)] ? sp_fin(w, "window") : sp_panel(v) != nil;
 }
 static int sp_kind(NSView *v) {
     NSString *i = v.identifier;
@@ -7554,32 +7554,6 @@ static void sp_cols(NSString *name, CGFloat sx, CGFloat sw, NSRect dst) {
     NSImage *img = [TPSCarousel pixelArt:name];
     [img drawInRect:dst fromRect:NSMakeRect(sx, 0, sw, img.size.height) operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES
               hints:@{NSImageHintInterpolation: @(NSImageInterpolationNone)}];
-}
-static void sp_popup_draw(NSPopUpButtonCell *c, NSRect f, BOOL flipped, BOOL key) {
-    CGFloat x0 = NSMinX(f), x1 = NSMaxX(f), y = flipped ? NSMaxY(f) - 25 : NSMinY(f);
-    NSString *cap = c.isHighlighted ? @"savepanel-popup-cap-pressed" : key ? @"savepanel-popup-cap" : @"savepanel-popup-cap-inactive";
-    sp_cols(@"savepanel-popup-body", 0, 8, NSMakeRect(x0, y, 8, 25));
-    sp_cols(@"savepanel-popup-body", 8, 1, NSMakeRect(x0 + 8, y, x1 - 23 - x0 - 8, 25));
-    sp_cols(cap, 3, 1, NSMakeRect(x1 - 24, y, 1, 25));
-    sp_cols(cap, 6, 23, NSMakeRect(x1 - 23, y, 23, 25));
-    CGFloat top = flipped ? y : NSMaxY(f), dir = flipped ? 1 : -1;
-    NSImage *icon = c.selectedItem.image ?: c.image;
-    if (icon) [icon drawInRect:NSMakeRect(x0 + 11, flipped ? top + 2 : top - 18, 16, 16) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:c.isEnabled ? 1 : 0.5 respectFlipped:YES hints:nil];
-    NSDictionary *at = @{NSFontAttributeName: iw_lucida(13, NO), NSForegroundColorAttributeName: c.isEnabled ? NSColor.blackColor : iw_gray(128)};
-    [NSGraphicsContext saveGraphicsState];
-    NSRectClip(NSMakeRect(x0 + 31, NSMinY(f), MAX(0, x1 - 24 - x0 - 31), NSHeight(f)));
-    [c.title drawWithRect:NSMakeRect(x0 + 31, top + dir * 16, x1 - x0, 0) options:0 attributes:at context:nil];
-    [NSGraphicsContext restoreGraphicsState];
-}
-static void ss_checkbox_draw(NSButtonCell *c, NSRect f, BOOL flipped, BOOL key) {
-    BOOL on = c.state != NSControlStateValueOff;
-    NSString *a = !c.isEnabled ? (on ? @"checkbox-regular-on-disabled" : @"checkbox-regular-off-disabled")
-                : c.isHighlighted ? (on ? @"checkbox-regular-on-pressed" : @"checkbox-regular-off-pressed")
-                : on ? (key ? @"checkbox-regular-on" : @"checkbox-regular-on-inactive") : @"checkbox-regular-off";
-    NSRect art = NSMakeRect(NSMinX(f), NSMinY(f) + floor((NSHeight(f) - 18) / 2), 18, 18);
-    iw_art(a, art, 1);
-    NSDictionary *at = @{NSFontAttributeName: iw_lucida(13, NO), NSForegroundColorAttributeName: c.isEnabled ? NSColor.blackColor : iw_gray(128)};
-    [c.title drawWithRect:NSMakeRect(NSMinX(art) + 20, flipped ? NSMinY(art) + 14 : NSMaxY(art) - 14, NSMaxX(f) - NSMinX(art) - 20, 0) options:0 attributes:at context:nil];
 }
 static BOOL sp_search(NSView *v) { return [v.superview.identifier isEqualToString:@"TopBar"] && sp_panel(v); }
 
@@ -7711,7 +7685,6 @@ static void sp_undo(NSView *cv) {
 }
 
 static BOOL sp_on(id p, BOOL *exp) {
-    if (sp_mode(p, "on") == SP_OPEN) { *exp = YES; return YES; }
     SEL an = sel_registerName("_animatingExpandCollapse");
     *exp = ((BOOL (*)(id, SEL))objc_msgSend)(p, @selector(isExpanded));
     return *exp && !([p respondsToSelector:an] && ((BOOL (*)(id, SEL))objc_msgSend)(p, an));
@@ -7950,7 +7923,7 @@ static void sp_navrow(NSView *cv, NSMutableDictionary<NSString *, NSView *> *our
 
 static void sp_style(NSView *cv) {
     NSMutableDictionary<NSString *, NSView *> *ours = objc_getAssociatedObject(cv, &kSPOursKey);
-    id p = objc_getAssociatedObject(cv, &kSPFusedKey) ? nil : sp_panel(cv);
+    id p = sp_panel(cv);
     if (!p) {
         sp_exp_off(cv);
         sp_undo(cv);
@@ -7958,14 +7931,14 @@ static void sp_style(NSView *cv) {
         return;
     }
     if (!ours) { ours = [NSMutableDictionary dictionary]; objc_setAssociatedObject(cv, &kSPOursKey, ours, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-    BOOL exp, on = sp_on(p, &exp), lay = on && sp_savesearch(p);
+    BOOL exp, on = sp_on(p, &exp);
     static Class kc[5], bvc;
     static NSString *kn[5] = {@"FI_TSidebarScrollView", @"FI_TSuggestionsSearchField", @"FIArrangeByPopUp", @"FI_TSegmentedControl", @"FIViewOptionsPopUp"};
     if (!bvc) { for (int i = 0; i < 5; i++) kc[i] = objc_getClass(kn[i].UTF8String); bvc = objc_getClass("FI_TBrowserViewContainerController"); }
     NSMutableDictionary<NSString *, NSView *> *ids = [NSMutableDictionary dictionary], *cls = [NSMutableDictionary dictionary];
     iw_walk(cv, ^(NSView *v) {
         if (v.identifier.length && !ids[v.identifier]) ids[v.identifier] = v;
-        if (!lay) return;
+        if (!on) return;
         for (int i = 0; i < 5; i++) if (kc[i] && !cls[kn[i]] && [v isKindOfClass:kc[i]]) cls[kn[i]] = v;
         if (bvc && !cls[@"bc"] && [v.nextResponder isKindOfClass:bvc]) cls[@"bc"] = v;
     });
@@ -8021,7 +7994,7 @@ static void sp_style(NSView *cv) {
     for (NSUInteger i = 0; i < ovk.count; i++) {
         TPSSPFill *f = (TPSSPFill *)ours[ovk[i]];
         BOOL holds = acc && [acc isDescendantOf:f.superview];
-        int nav = lay ? (int)i + 1 : 0;
+        int nav = on ? (int)i + 1 : 0;
         if (f.boxAcc != (holds ? acc : nil)) f.boxAcc = holds ? acc : nil;
         if (f.nav != nav) { f.nav = nav; f.needsDisplay = YES; }
         if (holds) f.needsDisplay = YES;
@@ -8047,8 +8020,8 @@ static void sp_style(NSView *cv) {
         sp_kv(cv, SP_ID(NSStackView, @"Where Buttons"), @"detachesHiddenViews", @(exp));
         sp_kv(cv, orig, @"hidden", @YES);
     }
-    sp_exp(cv, p, ids, cls, exp, lay);
-    sp_navrow(cv, ours, ids[@"TopBar"], cls[@"FIViewOptionsPopUp"], lay);
+    sp_exp(cv, p, ids, cls, exp, on);
+    sp_navrow(cv, ours, ids[@"TopBar"], cls[@"FIViewOptionsPopUp"], on);
     #undef SP_ID
 }
 
@@ -8057,12 +8030,15 @@ static void sp_dump(NSView *cv) {
     objc_setAssociatedObject(cv, &kSPDumpKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     const char *how;
     id p = sp_find_panel(cv, &how);
-    if (!sp_savesearch(p)) return;
+    int pid = sp_pid(p);
+    char path[PROC_PIDPATHINFO_MAXSIZE] = "";
+    if (pid > 0 && proc_pidpath(pid, path, sizeof path) <= 0) strcpy(path, "?");
+    if (pid > 0 && strcmp(path, "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder") && strcmp(path, "?")) return;
     NSMutableString *chain = [NSMutableString string];
     for (NSResponder *r = cv.nextResponder; r && chain.length < 600; r = r.nextResponder) [chain appendFormat:@" > %@", r.class];
     BOOL exp = [p respondsToSelector:@selector(isExpanded)] && ((BOOL (*)(id, SEL))objc_msgSend)(p, @selector(isExpanded));
-    tps_logf([NSString stringWithFormat:@"savepanel: dump panel %@ via %s expanded %d client %s gate %d | window %@ key %d appActive %d | panel %@ cv %@ | chain%@",
-              [p class], how, exp, tps_client_id() ?: "?", sp_panel(cv) != nil, cv.window.class, cv.window.isKeyWindow, NSApp.isActive,
+    tps_logf([NSString stringWithFormat:@"savepanel: dump panel %@ via %s expanded %d pid %d %s gate %d | window %@ key %d appActive %d | panel %@ cv %@ | chain%@",
+              [p class], how, exp, pid, path, sp_panel(cv) != nil, cv.window.class, cv.window.isKeyWindow, NSApp.isActive,
               [p isKindOfClass:NSWindow.class] ? NSStringFromRect([(NSWindow *)p frame]) : @"-", NSStringFromRect(cv.frame), chain]);
     if (cv.window) tps_dump_window(cv.window);
 }
@@ -8082,14 +8058,12 @@ static void sp_sgt_install(void) {
     if (busy) return;
     busy = YES;
     @try { sp_sgt_install(); } @catch (NSException *e) { tps_logf([@"install: savepanel SGTSearchFieldCell threw " stringByAppendingString:e.reason ?: @"?"]); }
-    static CFTimeInterval ring[1000];
-    static NSUInteger n;
-    CFTimeInterval now = CACurrentMediaTime(), then = ring[n % 1000];
-    ring[n++ % 1000] = now;
-    if (then > 0 && now - then < 2 && !objc_getAssociatedObject(self, &kSPFusedKey)) {
-        objc_setAssociatedObject(self, &kSPFusedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        tps_log("savepanel: 1000 layout passes inside 2 s: fuse, our layout off this panel");
-    }
+    static NSUInteger passes;
+    static CFAbsoluteTime last;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - last > 1) passes = 0;
+    last = now;
+    if (++passes == 1000) tps_log("savepanel: 1000 layout passes without a 1-s pause (a relayout loop?)");
     @try { sp_style(self); sp_dump(self); } @catch (NSException *e) { tps_logf([@"savepanel: style threw " stringByAppendingString:e.reason ?: @"?"]); }
     busy = NO;
 }
@@ -8101,7 +8075,7 @@ static NSView *sp_cv_of(NSWindow *w) {
     return cv;
 }
 static void sp_anim_end(NSWindow *w) {
-    if (sp_ours(w, "anim")) sp_cv_of(w).needsLayout = YES;
+    if ([objc_getAssociatedObject(w, &kSPFinderKey) boolValue]) sp_cv_of(w).needsLayout = YES;
 }
 @interface TPS_NSRemoteSavePanel_sp : NSPanel @end
 @implementation TPS_NSRemoteSavePanel_sp
@@ -8114,12 +8088,12 @@ static void sp_anim_end(NSWindow *w) {
     objc_setAssociatedObject(cv, &kSPPanelKey, b, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 - (void)_markExpandAnimationEnd { ZKOrig(void); sp_anim_end(self); }
-- (void)_writeExpandedFrameSize { if (!sp_ours(self, "write")) ZKOrig(void); }
+- (void)_writeExpandedFrameSize { if (![objc_getAssociatedObject(self, &kSPFinderKey) boolValue]) ZKOrig(void); }
 @end
 @interface TPS_NSLocalSavePanel_sp : NSPanel @end
 @implementation TPS_NSLocalSavePanel_sp
 - (void)_markExpandAnimationEnd { ZKOrig(void); sp_anim_end(self); }
-- (void)_writeExpandedFrameSize { if (!sp_ours(self, "write")) ZKOrig(void); }
+- (void)_writeExpandedFrameSize { if (![objc_getAssociatedObject(self, &kSPFinderKey) boolValue]) ZKOrig(void); }
 @end
 
 @interface TPS_NSButtonCell_sp : NSButtonCell @end
@@ -8140,7 +8114,20 @@ static void sp_anim_end(NSWindow *w) {
 - (BOOL)_needRedrawOnWindowChangedKeyState { return sp_kind(self.controlView) == 2 ? YES : ZKOrig(BOOL); }
 - (void)drawWithFrame:(NSRect)f inView:(NSView *)v {
     if (sp_kind(v) != 2) return ZKOrig(void, f, v);
-    sp_popup_draw(self, f, v.isFlipped, sp_key(v));
+    CGFloat x0 = NSMinX(f), x1 = NSMaxX(f), y = v.isFlipped ? NSMaxY(f) - 25 : NSMinY(f);
+    NSString *cap = self.isHighlighted ? @"savepanel-popup-cap-pressed" : sp_key(v) ? @"savepanel-popup-cap" : @"savepanel-popup-cap-inactive";
+    sp_cols(@"savepanel-popup-body", 0, 8, NSMakeRect(x0, y, 8, 25));
+    sp_cols(@"savepanel-popup-body", 8, 1, NSMakeRect(x0 + 8, y, x1 - 23 - x0 - 8, 25));
+    sp_cols(cap, 3, 1, NSMakeRect(x1 - 24, y, 1, 25));
+    sp_cols(cap, 6, 23, NSMakeRect(x1 - 23, y, 23, 25));
+    CGFloat top = v.isFlipped ? y : NSMaxY(f), dir = v.isFlipped ? 1 : -1;
+    NSImage *icon = self.selectedItem.image ?: self.image;
+    if (icon) [icon drawInRect:NSMakeRect(x0 + 11, v.isFlipped ? top + 2 : top - 18, 16, 16) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:self.isEnabled ? 1 : 0.5 respectFlipped:YES hints:nil];
+    NSDictionary *at = @{NSFontAttributeName: iw_lucida(13, NO), NSForegroundColorAttributeName: self.isEnabled ? NSColor.blackColor : iw_gray(128)};
+    [NSGraphicsContext saveGraphicsState];
+    NSRectClip(NSMakeRect(x0 + 31, NSMinY(f), MAX(0, x1 - 24 - x0 - 31), NSHeight(f)));
+    [self.title drawWithRect:NSMakeRect(x0 + 31, top + dir * 16, x1 - x0, 0) options:0 attributes:at context:nil];
+    [NSGraphicsContext restoreGraphicsState];
 }
 @end
 @interface TPS_NSTextFieldCell_sp : NSTextFieldCell @end
@@ -8219,7 +8206,7 @@ static BOOL sb_fk_devfirst;
 @interface TPS_FI_TSidebarSplitViewController_sp : NSSplitViewController @end
 @implementation TPS_FI_TSidebarSplitViewController_sp
 - (void)saveSidebarColumnWidthToDisk:(double)w didUserResizeSidebar:(BOOL)user {
-    if (sp_savesearch(self.viewIfLoaded.window)) objc_setAssociatedObject(self, &kSPFinderKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (sb_window(self.viewIfLoaded.window)) objc_setAssociatedObject(self, &kSPFinderKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (![objc_getAssociatedObject(self, &kSPFinderKey) boolValue]) ZKOrig(void, w, user);
 }
 @end
@@ -8260,11 +8247,18 @@ static void sp_sidebar_install(void) {
     tps_logf(m);
 }
 
+static BOOL sp_finder_process(void) {
+    if (getenv("TPS_SAVEPANEL_HARNESS")) return YES;
+    pid_t (*rp)(pid_t) = (pid_t (*)(pid_t))dlsym(RTLD_DEFAULT, "responsibility_get_pid_responsible_for_pid");
+    char path[PROC_PIDPATHINFO_MAXSIZE];
+    pid_t r = rp ? rp(getpid()) : -1;
+    return r > 0 && proc_pidpath(r, path, sizeof path) > 0 && !strcmp(path, "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder");
+}
+
 void savepanel_install(void) {
     static BOOL done;
     if (done) return;
     done = YES;
-    sp_harness = getenv("TPS_SAVEPANEL_HARNESS") != NULL;
     const char *need[] = {"NSOpenAndSavePanelContentView", "NSRemoteSavePanel"};
     for (int i = 0; i < 2; i++) if (!objc_getClass(need[i])) { tps_logf([NSString stringWithFormat:@"install: savepanel FAILED (no %s)", need[i]]); return; }
     BOOL ok = ZKSwizzle(TPS_NSOpenAndSavePanelContentView_sp, NSOpenAndSavePanelContentView);
@@ -8274,9 +8268,9 @@ void savepanel_install(void) {
     ok &= ZKSwizzle(TPS_NSTextFieldCell_sp, NSTextFieldCell);
     ok &= ZKSwizzle(TPS_NSButton_sp, NSButton);
     ok &= ZKSwizzle(TPS_NSTextField_sp, NSTextField);
-    if (sp_harness && objc_getClass("NSLocalSavePanel")) ok &= ZKSwizzle(TPS_NSLocalSavePanel_sp, NSLocalSavePanel);
-    tps_log(ok ? "install: savepanel OK" : "install: savepanel FAILED (a swizzle): every panel stock");
-    if (!ok) { sp_off = YES; return; }
+    if (getenv("TPS_SAVEPANEL_HARNESS") && objc_getClass("NSLocalSavePanel")) ok &= ZKSwizzle(TPS_NSLocalSavePanel_sp, NSLocalSavePanel);
+    tps_log(ok ? "install: savepanel OK" : "install: savepanel FAILED (a swizzle)");
+    if (!sp_finder_process()) { tps_log("install: savepanel browser/sidebar/navrow skipped (not Finder's instance)"); return; }
     @try { sp_browser_install(); } @catch (NSException *e) { tps_logf([@"install: savepanel browser threw " stringByAppendingString:e.reason ?: @"?"]); }
     @try { sp_sidebar_install(); } @catch (NSException *e) { tps_logf([@"install: savepanel sidebar threw " stringByAppendingString:e.reason ?: @"?"]); }
     @try {
@@ -8325,7 +8319,14 @@ static BOOL ss_key(NSView *v) { NSWindow *w = v.window.parentWindow ?: v.window;
         for (NSNotificationName n in @[NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification])
             [NSNotificationCenter.defaultCenter addObserver:v selector:@selector(tps_ssKeyChanged:) name:n object:pw];
     }
-    ss_checkbox_draw(self, f, v.isFlipped, ss_key(v));
+    BOOL on = self.state != NSControlStateValueOff;
+    NSString *a = !self.isEnabled ? (on ? @"checkbox-regular-on-disabled" : @"checkbox-regular-off-disabled")
+                : self.isHighlighted ? (on ? @"checkbox-regular-on-pressed" : @"checkbox-regular-off-pressed")
+                : on ? (ss_key(v) ? @"checkbox-regular-on" : @"checkbox-regular-on-inactive") : @"checkbox-regular-off";
+    NSRect art = NSMakeRect(NSMinX(f), NSMinY(f) + floor((NSHeight(f) - 18) / 2), 18, 18);
+    iw_art(a, art, 1);
+    NSDictionary *at = @{NSFontAttributeName: iw_lucida(13, NO), NSForegroundColorAttributeName: self.isEnabled ? NSColor.blackColor : iw_gray(128)};
+    [self.title drawWithRect:NSMakeRect(NSMinX(art) + 20, v.isFlipped ? NSMinY(art) + 14 : NSMaxY(art) - 14, NSMaxX(f) - NSMinX(art) - 20, 0) options:0 attributes:at context:nil];
 }
 @end
 @interface TPS_NSButton_savesheet : NSButton @end
@@ -9059,4 +9060,290 @@ void stacks_install(void) {
         NSLog(@"tpsstacks: hover label %@", ZKSwizzle(TPS_DockHover, DOCKLabelLayer) ? @"hooked" : @"FAILED");
     } @catch (NSException *e) { NSLog(@"tpsstacks: install threw %@: %@", e.name, e.reason); return; }
     NSLog(@"tpsstacks: hooked (darkDock scoped to stacks)");
+}
+
+#pragma mark - osd
+
+typedef struct { long long type; unsigned filled, total; BOOL locked, chiclets, valid; } OSDShow;
+typedef struct { const char *glyph, *overlay; BOOL dim, meter; } OSDKind;
+static OSDShow osd_now;
+static const NSSize kOSDSL = {211, 206}, kOSDStock = {200, 200};
+static char kOSDView, kOSDMask;
+static BOOL osd_sl_size(NSSize z) { return z.height == kOSDSL.height && (z.width == kOSDSL.width || z.width == kOSDSL.width + 1); }
+
+static BOOL osd_kind(long long t, OSDKind *k) {
+    switch (t) {
+        case 1: case 2: case 7: case 8: *k = (OSDKind){"brightness", NULL, NO, YES}; return YES;
+        case 3: case 5: case 23: *k = (OSDKind){"volume", NULL, NO, YES}; return YES;
+        case 4: *k = (OSDKind){"mute", NULL, NO, YES}; return YES;
+        case 16: *k = (OSDKind){"mute", NULL, NO, NO}; return YES;
+        case 17: *k = (OSDKind){"volume", NULL, NO, NO}; return YES;
+        case 21: *k = (OSDKind){"mute", "cantmute", YES, YES}; return YES;
+        case 22: *k = (OSDKind){"volume", "cantvol", YES, YES}; return YES;
+        case 11: case 25: *k = (OSDKind){"kbright", NULL, NO, YES}; return YES;
+        case 12: case 26: *k = (OSDKind){"kbrightoff", NULL, NO, YES}; return YES;
+        case 13: case 27: *k = (OSDKind){"kbright", "kbrightsat", YES, YES}; return YES;
+        case 14: case 28: *k = (OSDKind){"kbrightoff", "kbrightoffsat", YES, YES}; return YES;
+        case 6: *k = (OSDKind){"eject", NULL, NO, NO}; return YES;
+        case 15: *k = (OSDKind){"ajar", NULL, NO, NO}; return YES;
+        default: return NO;
+    }
+}
+
+static CGPDFPageRef osd_page(const char *name) {
+    static NSMutableDictionary *docs;
+    if (!docs) docs = [NSMutableDictionary new];
+    NSString *n = @(name);
+    id d = docs[n];
+    if (!d) {
+        NSURL *u = [NSURL fileURLWithPath:[NSString stringWithFormat:@"%@/osd-%@.pdf", st_art_dir(), n]];
+        CGPDFDocumentRef doc = CGPDFDocumentCreateWithURL((__bridge CFURLRef)u);
+        static BOOL told;
+        if (!doc) { if (!told) NSLog(@"tpsosd: art %@ unreadable: Sequoia's bezel", u.path); told = YES; return NULL; }
+        docs[n] = d = (__bridge_transfer id)doc;
+    }
+    return CGPDFDocumentGetPage((__bridge CGPDFDocumentRef)d, 1);
+}
+
+static void osd_pdf(CGContextRef c, CGPDFPageRef p, CGFloat x, CGFloat y, CGFloat s) {
+    CGContextSaveGState(c);
+    CGContextTranslateCTM(c, x * s, y * s);
+    CGContextScaleCTM(c, s, s);
+    CGContextDrawPDFPage(c, p);
+    CGContextRestoreGState(c);
+}
+
+static void osd_round(CGContextRef c, CGRect r, CGFloat rad) {
+    CGFloat w = r.size.width / rad, h = r.size.height / rad;
+    CGContextSaveGState(c);
+    CGContextTranslateCTM(c, r.origin.x, r.origin.y);
+    CGContextScaleCTM(c, rad, rad);
+    CGContextBeginPath(c);
+    CGContextMoveToPoint(c, w, h * 0.5);
+    CGContextAddArcToPoint(c, w, h, w * 0.5, h, 1);
+    CGContextAddArcToPoint(c, 0, h, 0, h * 0.5, 1);
+    CGContextAddArcToPoint(c, 0, 0, w * 0.5, 0, 1);
+    CGContextAddArcToPoint(c, w, 0, w, h * 0.5, 1);
+    CGContextClosePath(c);
+    CGContextRestoreGState(c);
+    CGContextFillPath(c);
+}
+
+static CGRect osd_seg(int i, CGFloat s) { return CGRectMake((34 + 9 * i) * s, 28 * s, 7 * s, 9 * s); }
+
+static void osd_bar(CGContextRef c, unsigned value, unsigned max, CGFloat s, CGColorRef sh) {
+    CGRect bg = CGRectMake(32 * s, 24 * s, 146 * s, 17 * s);
+    CGContextClearRect(c, bg);
+    CGContextSetRGBFillColor(c, 0, 0, 0, 0.15);
+    CGContextFillRect(c, bg);
+    float v = (float)value / max * 16.f, frac = 0;
+    int full = 16, empty = 0;
+    if (v <= 16) { full = (int)floorf(v); frac = v - floorf(v); empty = 16 - (int)ceilf(v); }
+    CGContextSaveGState(c);
+    CGContextSetRGBFillColor(c, 1, 1, 1, 1);
+    CGContextSetShadowWithColor(c, CGSizeMake(0, -s), 2 * s, sh);
+    for (int i = 0; i < full; i++) CGContextFillRect(c, osd_seg(i, s));
+    CGContextRestoreGState(c);
+    if (frac > 0) {
+        CGRect r = osd_seg(full, s);
+        CGContextSaveGState(c);
+        CGContextSetRGBFillColor(c, 0, 0, 0, 0.58);
+        CGContextClearRect(c, r);
+        CGContextFillRect(c, r);
+        r.size.width = floor(frac * 7) * s;
+        CGContextSetRGBFillColor(c, 1, 1, 1, 1);
+        CGContextSetShadowWithColor(c, CGSizeMake(0, -s), 2 * s, sh);
+        CGContextFillRect(c, r);
+        CGContextRestoreGState(c);
+    }
+    CGContextSetRGBFillColor(c, 0, 0, 0, 0.58);
+    for (int i = 15; i > 15 - empty; i--) { CGContextClearRect(c, osd_seg(i, s)); CGContextFillRect(c, osd_seg(i, s)); }
+}
+
+static CGImageRef osd_image(OSDKind k, BOOL locked, unsigned filled, unsigned total, CGFloat s) {
+    CGPDFPageRef glyph = osd_page(k.glyph), over = k.overlay ? osd_page(k.overlay) : NULL, lock = locked ? osd_page("lock") : NULL;
+    if (!glyph || (k.overlay && !over) || (locked && !lock)) return NULL;
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef c = CGBitmapContextCreate(NULL, (size_t)lround(211 * s), (size_t)lround(206 * s), 8, 0, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(cs);
+    if (!c) return NULL;
+    CGColorRef sh = CGColorCreateSRGB(0, 0, 0, 0.55);
+    CGRect plate = CGRectMake(0, 0, 212 * s, 207 * s);
+    CGContextSaveGState(c);
+    CGContextSetRGBFillColor(c, 0, 0, 0, 0.15);
+    osd_round(c, plate, 25 * s);
+    CGContextSetShadowWithColor(c, CGSizeMake(0, -s), 2 * s, sh);
+    if (k.dim) {
+        size_t w = (size_t)plate.size.width, h = (size_t)plate.size.height;
+        CGContextRef m = CGBitmapContextCreate(NULL, w, h, 8, w, NULL, (CGBitmapInfo)kCGImageAlphaOnly);
+        if (m) {
+            CGContextScaleCTM(m, s, s);
+            CGContextDrawPDFPage(m, glyph);
+            CGImageRef a = CGBitmapContextCreateImage(m);
+            CGFloat decode[2] = {1, 0};
+            CGImageRef mask = a ? CGImageMaskCreate(w, h, 8, 8, CGBitmapContextGetBytesPerRow(m), CGImageGetDataProvider(a), decode, false) : NULL;
+            CGContextSaveGState(c);
+            CGContextSetRGBFillColor(c, 0, 0, 0, 0.15);
+            if (mask) CGContextDrawImage(c, plate, mask);
+            CGContextRestoreGState(c);
+            CGImageRelease(mask); CGImageRelease(a); CGContextRelease(m);
+        }
+    } else osd_pdf(c, glyph, 0, 0, s);
+    if (over) osd_pdf(c, over, 0, 0, s);
+    CGContextRestoreGState(c);
+    if (lock) {
+        CGColorRef sh6 = CGColorCreateSRGB(0, 0, 0, 0.6);
+        CGContextSaveGState(c);
+        CGContextSetShadowWithColor(c, CGSizeMake(0, -s), s, sh6);
+        osd_pdf(c, lock, 96, 2, s);
+        CGContextRestoreGState(c);
+        CGColorRelease(sh6);
+    }
+    if (total) osd_bar(c, filled, total, s, sh);
+    CGColorRelease(sh);
+    CGImageRef img = CGBitmapContextCreateImage(c);
+    CGContextRelease(c);
+    return img;
+}
+
+static NSRect osd_frame(NSWindow *w, BOOL sl) {
+    CGFloat W = sl ? kOSDSL.width : kOSDStock.width, H = sl ? kOSDSL.height : kOSDStock.height, k = w.backingScaleFactor > 0 ? w.backingScaleFactor : 1;
+    NSRect f = w.frame;
+    if (!w.screen) return NSMakeRect(floor((NSMidX(f) - W / 2) * k) / k, NSMinY(f), W, H);
+    NSRect s = w.screen.frame;
+    return NSMakeRect(NSMinX(s) + (sl ? floor((NSWidth(s) - W) / 2 * k) / k : MAX((NSWidth(s) - W) / 2, 0)), NSMinY(s) + 140, W, H);
+}
+
+static NSImage *osd_clear(void) {
+    static NSImage *clear;
+    if (!clear) clear = [NSImage imageWithSize:NSMakeSize(1, 1) flipped:NO drawingHandler:^BOOL(NSRect r) { return YES; }];
+    return clear;
+}
+
+@interface TPSOSDView : NSView
+@property (strong) id art;
+@end
+@implementation TPSOSDView
+- (BOOL)wantsUpdateLayer { return YES; }
+- (void)updateLayer { self.layer.contents = self.art; }
+- (NSView *)hitTest:(NSPoint)p { return nil; }
+@end
+
+static void osd_log(NSString *s) {
+    static NSString *last;
+    if (![s isEqualToString:last]) { last = s; NSLog(@"tpsosd: %@", s); }
+}
+
+static NSVisualEffectView *osd_effect(NSWindow *w) { return [w.contentView isKindOfClass:NSVisualEffectView.class] ? (NSVisualEffectView *)w.contentView : nil; }
+
+static void osd_unstyle(NSWindow *w) {
+    NSVisualEffectView *e = osd_effect(w);
+    if (e.maskImage != osd_clear()) return;
+    [objc_getAssociatedObject(w, &kOSDView) removeFromSuperview];
+    for (NSView *v in e.subviews) v.hidden = NO;
+    id m = objc_getAssociatedObject(w, &kOSDMask);
+    e.maskImage = m == NSNull.null ? nil : m;
+    NSSize was = w.frame.size;
+    if (!osd_sl_size(was)) return;
+    [w setFrame:osd_frame(w, NO) display:NO];
+    for (NSView *v in e.subviews) if (NSEqualSizes(v.frame.size, was)) {
+        v.frame = e.bounds;
+        for (NSView *o in v.subviews) if (NSEqualSizes(o.frame.size, was)) o.frame = v.bounds;
+    }
+}
+
+static void osd_apply(NSWindow *w) {
+    NSVisualEffectView *e = osd_effect(w);
+    NSSize z = w.frame.size;
+    CGFloat s = w.backingScaleFactor > 0 ? w.backingScaleFactor : 2;
+    OSDKind k;
+    BOOL ours = e && (NSEqualSizes(z, kOSDStock) || osd_sl_size(z)) && osd_now.valid && osd_kind(osd_now.type, &k);
+    CGImageRef img = NULL;
+    if (ours) {
+        unsigned f = osd_now.filled, n = osd_now.chiclets && k.meter ? osd_now.total : 0;
+        if (n && osd_now.type != 5 && osd_now.type != 23) { f = osd_now.type == 21 ? 16 : (unsigned)lrintf((float)f / n * 16); n = 16; }
+        img = osd_image(k, osd_now.locked, f, n, s);
+    }
+    osd_log(osd_now.valid ? [NSString stringWithFormat:@"type %lld %s -> %s", osd_now.type, osd_now.chiclets ? "meter" : "plain", img ? k.glyph : "Sequoia's"] : @"no XPC kind (text, path, remote) -> Sequoia's");
+    if (!img) { osd_unstyle(w); return; }
+    TPSOSDView *mine = objc_getAssociatedObject(w, &kOSDView);
+    if (!mine) {
+        mine = [[TPSOSDView alloc] initWithFrame:e.bounds];
+        mine.wantsLayer = YES;
+        objc_setAssociatedObject(w, &kOSDView, mine, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (e.maskImage != osd_clear()) {
+        objc_setAssociatedObject(w, &kOSDMask, e.maskImage ?: NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        e.maskImage = osd_clear();
+    }
+    NSRect f = osd_frame(w, YES), g = f;
+    g.origin.x = floor(NSMinX(f));
+    if (NSMinX(f) > NSMinX(g)) g.size.width += 1;
+    if (!NSEqualRects(w.frame, g)) [w setFrame:g display:NO];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (NSView *v in e.subviews) if (v != mine && !v.hidden) v.hidden = YES;
+    if (e.subviews.lastObject != mine) [e addSubview:mine positioned:NSWindowAbove relativeTo:nil];
+    mine.frame = NSMakeRect(NSMinX(f) - NSMinX(g), 0, kOSDSL.width, kOSDSL.height);
+    mine.art = (__bridge_transfer id)img;
+    mine.layer.contentsScale = s;
+    mine.layer.contents = mine.art;
+    [CATransaction commit];
+}
+
+@interface TPS_OSDRoundWindow : NSWindow @end
+@implementation TPS_OSDRoundWindow
+- (void)makeKeyAndOrderFront:(id)sender {
+    @try { osd_apply(self); } @catch (NSException *x) { NSLog(@"tpsosd: apply threw %@: %@", x.name, x.reason); }
+    ZKOrig(void, sender);
+}
+- (id)_cornerMask {
+    return osd_effect(self).maskImage == osd_clear() ? nil : ZKOrig(id);
+}
+- (void)orderOut:(id)sender {
+    ZKOrig(void, sender);
+    @try { osd_unstyle(self); } @catch (NSException *x) { NSLog(@"tpsosd: unstyle threw %@: %@", x.name, x.reason); }
+}
+@end
+
+static void osd_mark(OSDShow s) { dispatch_async(dispatch_get_main_queue(), ^{ osd_now = s; }); }
+static void osd_unmark(void) { dispatch_async(dispatch_get_main_queue(), ^{ osd_now.valid = NO; }); }
+
+@interface TPS_OSDUIHelper : NSObject @end
+@implementation TPS_OSDUIHelper
+- (void)showImage:(long long)t onDisplayID:(unsigned int)d priority:(unsigned int)p msecUntilFade:(unsigned int)ms filledChiclets:(unsigned int)f totalChiclets:(unsigned int)n locked:(BOOL)l {
+    osd_mark((OSDShow){t, f, n, l, YES, YES});
+    ZKOrig(void, t, d, p, ms, f, n, l);
+    osd_unmark();
+}
+- (void)showImage:(long long)t onDisplayID:(unsigned int)d priority:(unsigned int)p msecUntilFade:(unsigned int)ms {
+    osd_mark((OSDShow){t, 0, 0, NO, NO, YES});
+    ZKOrig(void, t, d, p, ms);
+    osd_unmark();
+}
+@end
+
+void osd_install(void) {
+    Class win = objc_getClass("_TtC11OSDUIHelper14OSDRoundWindow"), xpc = objc_getClass("_TtC11OSDUIHelper11OSDUIHelper");
+    struct { Class c; const char *sel, *enc; } need[] = {
+        {win, "makeKeyAndOrderFront:", "v24@0:8@16"}, {win, "orderOut:", "v24@0:8@16"}, {win, "_cornerMask", "@16@0:8"},
+        {xpc, "showImage:onDisplayID:priority:msecUntilFade:filledChiclets:totalChiclets:locked:", "v48@0:8q16I24I28I32I36I40B44"},
+        {xpc, "showImage:onDisplayID:priority:msecUntilFade:", "v36@0:8q16I24I28I32"},
+    };
+    for (size_t i = 0; i < sizeof need / sizeof *need; i++) {
+        Method m = need[i].c ? class_getInstanceMethod(need[i].c, sel_registerName(need[i].sel)) : NULL;
+        const char *t = m ? method_getTypeEncoding(m) : NULL;
+        if (!t || strcmp(t, need[i].enc)) {
+            NSLog(@"tpsosd: %s %s is %s (want %s), not hooking", need[i].c ? class_getName(need[i].c) : "(no class)", need[i].sel, t ?: "missing", need[i].enc);
+            return;
+        }
+    }
+    static const char *art[] = {"volume", "mute", "brightness", "lock", "cantvol", "cantmute", "kbright", "kbrightoff", "kbrightsat", "kbrightoffsat", "eject", "ajar"};
+    int got = 0;
+    for (size_t i = 0; i < sizeof art / sizeof *art; i++) got += osd_page(art[i]) != NULL;
+    if (got < (int)(sizeof art / sizeof *art)) { NSLog(@"tpsosd: art %d/%zu in %@, not hooking", got, sizeof art / sizeof *art, st_art_dir()); return; }
+    @try {
+        BOOL w = ZKSwizzle(TPS_OSDRoundWindow, _TtC11OSDUIHelper14OSDRoundWindow), x = w && ZKSwizzle(TPS_OSDUIHelper, _TtC11OSDUIHelper11OSDUIHelper);
+        NSLog(@"tpsosd: window %s, xpc %s, art %d/%zu in %@", w ? "hooked" : "FAILED", x ? "hooked" : "FAILED", got, sizeof art / sizeof *art, st_art_dir());
+    } @catch (NSException *e) { NSLog(@"tpsosd: install threw %@: %@", e.name, e.reason); }
 }
