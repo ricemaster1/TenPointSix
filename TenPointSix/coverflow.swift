@@ -305,7 +305,12 @@ final class TPSLabelRowView: NSTableRowView {
         draw(self, convert(r, from: ov), n)
     }
     override func drawBackground(in r: NSRect) { super.drawBackground(in: r); if !isSelected { label(disc: false) } }
-    override func drawSelection(in r: NSRect) { super.drawSelection(in: r); label(disc: true) }
+    override func drawSelection(in r: NSRect) {
+        let c: UInt32 = isEmphasized ? 0x3875d7 : 0xd4d4d4, h = min(18, bounds.height)
+        NSColor(srgbRed: CGFloat(c >> 16) / 255, green: CGFloat(c >> 8 & 255) / 255, blue: CGFloat(c & 255) / 255, alpha: 1).setFill()
+        NSRect(x: 0, y: isFlipped ? 0 : bounds.height - h, width: bounds.width, height: h).fill()
+        label(disc: true)
+    }
 }
 func tpsDragWriter(for url: URL) -> NSPasteboardWriting { tpsFinderWriter?(url) ?? tpsPasteboardItem(for: url) }
 
@@ -949,7 +954,8 @@ final class TPSScrubberView: NSView {
 }
 
 @objc(TPSDisclosureButton) public final class TPSDisclosureButton: NSButton {
-    private var isExpanded = false, animStart: Date?
+    private static let beat = 0.035
+    private var isExpanded = false, animStart: CFTimeInterval?
     private var animTimer: Timer?
     var isPressed = false {
         didSet { if isPressed != oldValue { needsDisplay = true } }
@@ -960,11 +966,11 @@ final class TPSScrubberView: NSView {
 
     @objc public func animateToggle(to expanded: Bool) {
         isExpanded = expanded
-        animStart = Date()
+        animStart = CACurrentMediaTime()
         animTimer?.invalidate()
         animTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] t in
             guard let s = self else { t.invalidate(); return }
-            if Date().timeIntervalSince(s.animStart ?? Date()) >= 0.12 { t.invalidate(); s.animTimer = nil }
+            if CACurrentMediaTime() - (s.animStart ?? 0) >= 5 * Self.beat { t.invalidate(); s.animTimer = nil; s.animStart = nil }
             s.needsDisplay = true
         }
         needsDisplay = true
@@ -990,22 +996,21 @@ final class TPSScrubberView: NSView {
             }
             v = cur.superview
         }
-        var a: CGFloat = expanded ? .pi / 2 : 0
+        var shape = expanded ? "open" : "close", pressed = isPressed
         if let start = animStart {
-            let t = min(1, max(0, Date().timeIntervalSince(start) / 0.12))
-            a = expanded ? t * (.pi / 2) : (1 - t) * (.pi / 2)
+            let k = Int((CACurrentMediaTime() - start) / Self.beat)
+            pressed = pressed || k < 5
+            if k < 3 { shape = "tween\(expanded ? k + 1 : 3 - k)" }
         }
-        let color: NSColor = isPressed ? NSColor(srgbRed: 70/255, green: 78/255, blue: 90/255, alpha: 1)
-                          : (selected && emphasized) ? .white
-                          : NSColor(srgbRed: 152/255.0, green: 152/255.0, blue: 152/255.0, alpha: 1)
-        let s: CGFloat = 1.5, cx = bounds.midX, cy = bounds.midY, w = 5 * s, h = 7 * s
-        let p = NSBezierPath()
-        p.move(to: NSPoint(x: cx - w/2, y: cy + h/2)); p.line(to: NSPoint(x: cx - w/2, y: cy - h/2)); p.line(to: NSPoint(x: cx + w/2, y: cy))
-        p.close()
-        let rot = NSAffineTransform()
-        rot.translateX(by: cx, yBy: cy); rot.rotate(byRadians: a); rot.translateX(by: -cx, yBy: -cy)
-        p.transform(using: rot as AffineTransform)
-        color.setFill(); p.fill()
+        let white = selected && emphasized, tween = shape.hasPrefix("tween")
+        let name = "disclosure-" + (pressed && tween ? "pressed-" : "") + shape + (pressed && !tween ? "-pressed" : "") + (white ? "-white" : "")
+        guard let img = TPSCarousel.pixelArt(name), let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let r = NSRect(x: floor(bounds.midX - 6.5), y: floor(bounds.midY - 6.5), width: 13, height: 13)
+        let tint = !white && !pressed
+        if tint { ctx.beginTransparencyLayer(auxiliaryInfo: nil) }
+        img.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true,
+                 hints: [.interpolation: NSImageInterpolation.none.rawValue])
+        if tint { NSColor(srgbRed: 152/255.0, green: 152/255.0, blue: 152/255.0, alpha: 1).setFill(); r.fill(using: .sourceAtop); ctx.endTransparencyLayer() }
     }
 }
 

@@ -10,7 +10,7 @@
 @interface NSObject (TPSIcnsIcon) - (instancetype)initWithContentOfURL:(NSURL *)url; - (instancetype)initWithIcnsData:(NSData *)data; @end
 BOOL tps_skip(const char *module);
 
-static NSDictionary *di_ext, *di_uti, *di_app, *di_badge;
+static NSDictionary *di_ext, *di_uti, *di_app, *di_badge, *di_vol;
 static NSString *di_dir;
 static NSMutableDictionary *di_icons;
 static os_unfair_lock di_lock = OS_UNFAIR_LOCK_INIT;
@@ -93,9 +93,23 @@ static id di_icns(NSString *file, NSArray *badges, NSString *kind, NSString *key
     os_unfair_lock_unlock(&di_lock);
     return sl;
 }
+static id di_volume_of(id icon) {
+    static char k;
+    id v = objc_getAssociatedObject(icon, &k);
+    if (!v) {
+        NSURL *u = ((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("url"));
+        NSNumber *vol = nil;
+        [u getResourceValue:&vol forKey:NSURLIsVolumeKey error:NULL];
+        Class icns = objc_getClass("ISIcns"); SEL load = sel_registerName("icnsWithContentsOfURL:");
+        if (vol.boolValue && [icns respondsToSelector:load] && !((id (*)(id, SEL, id))objc_msgSend)(icns, load, u))
+            v = ((id (*)(id, SEL, id))objc_msgSend)(objc_getClass("ISVolumeIcon"), sel_registerName("concreteIconForVolumeURL:"), u);
+        objc_setAssociatedObject(icon, &k, v ?: NSNull.null, OBJC_ASSOCIATION_RETAIN);
+    }
+    return v == NSNull.null ? nil : v;
+}
 static id di_sl(id icon) {
-    static Class tagC, typeC, folderC, bundleC, bidC, identC, decoC, aliasC;
-    if (!tagC) { tagC = objc_getClass("ISTagIcon"); typeC = objc_getClass("ISTypeIcon"); folderC = objc_getClass("ISGenericFolderIcon"); bundleC = objc_getClass("ISBundleIcon"); bidC = objc_getClass("ISBundleIdentifierIcon"); identC = objc_getClass("ISApplicationIdentityIcon"); decoC = objc_getClass("ISDecoratedIcon"); aliasC = objc_getClass("ISAliasIcon"); }
+    static Class tagC, typeC, folderC, bundleC, bidC, identC, decoC, aliasC, volC, customC, deviceC;
+    if (!tagC) { tagC = objc_getClass("ISTagIcon"); typeC = objc_getClass("ISTypeIcon"); folderC = objc_getClass("ISGenericFolderIcon"); bundleC = objc_getClass("ISBundleIcon"); bidC = objc_getClass("ISBundleIdentifierIcon"); identC = objc_getClass("ISApplicationIdentityIcon"); decoC = objc_getClass("ISDecoratedIcon"); aliasC = objc_getClass("ISAliasIcon"); volC = objc_getClass("ISVolumeIcon"); customC = objc_getClass("ISCustomIcon"); deviceC = objc_getClass("ISCurrentDeviceIcon"); }
     NSMutableArray *badges = nil;
     Class c = object_getClass(icon);
     for (int depth = 0; depth < 4 && icon && (c == decoC || c == aliasC); depth++, c = object_getClass(icon)) {
@@ -111,6 +125,13 @@ static id di_sl(id icon) {
         icon = ((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("icon"));
     }
     NSString *file = nil, *key = nil;
+    if (c == customC) { if (!(icon = di_volume_of(icon))) return nil; c = object_getClass(icon); }
+    if (c == volC) {
+        NSString *kext = ((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("kextBundleIdentifier")), *name = ((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("kextIconName"));
+        key = kext && name ? [NSString stringWithFormat:@"%@/%@", kext, name] : NSFileTypeForHFSTypeCode(((unsigned (*)(id, SEL))objc_msgSend)(icon, sel_registerName("typeCode")));
+        return di_vol[key] ? di_icns(di_vol[key], badges, @"volume", key) : nil;
+    }
+    if (c == deviceC) return di_vol[@"device"] ? di_icns(di_vol[@"device"], badges, @"volume", @"device") : nil;
     if (c == tagC) {
         NSString *cls = ((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("tagClass"));
         if ([cls isEqual:@"com.apple.ostype"]) {
@@ -188,10 +209,14 @@ void docicons_install(void) {
     di_ext = map[@"ext"]; di_uti = map[@"uti"]; di_app = map[@"app"] ?: @{};
     di_badge = @{@"com.apple.icon-decoration.badge.locked": @"doc-CoreTypes-LockedBadgeIcon.icns", @"com.apple.icon-decoration.system.alias": @"doc-CoreTypes-AliasBadgeIcon.icns",
                  @"com.apple.icon-decoration.badge.private-folder": @"doc-CoreTypes-PrivateFolderBadgeIcon.icns", @"com.apple.icon-decoration.badge.drop-folder": @"doc-CoreTypes-DropFolderBadgeIcon.icns"};
+    di_vol = @{@"com.apple.iokit.IOStorageFamily/Internal": @"doc-IOStorageFamily-Internal.icns", @"com.apple.iokit.IOStorageFamily/External": @"doc-IOStorageFamily-External.icns",
+               @"com.apple.iokit.IOStorageFamily/Removable": @"doc-IOStorageFamily-Removable.icns", @"com.apple.iokit.IOCDStorageFamily/CD": @"doc-IOCDStorageFamily-CD.icns",
+               @"com.apple.iokit.IOCDStorageFamily/CD-R": @"doc-IOCDStorageFamily-CD-R.icns", @"com.apple.iokit.IOCDStorageFamily/CD-RW": @"doc-IOCDStorageFamily-CD-RW.icns",
+               @"'srvr'": @"doc-CoreTypes-GenericFileServerIcon.icns", @"device": @"doc-CoreTypes-com.apple.macbookpro-15-unibody.icns"};
     di_icons = [NSMutableDictionary new];
     @try { ZKSwizzle(TPS_DocIcon, ISConcreteIcon); ZKSwizzle(TPS_DocIconFactory, ISIconFactory); }
     @catch (NSException *e) { NSLog(@"tpsdocicons: install threw %@: %@", e.name, e.reason); return; }
-    NSLog(@"tpsdocicons: hooked (%lu extensions, %lu UTIs, %lu apps, %lu badges)", (unsigned long)di_ext.count, (unsigned long)di_uti.count, (unsigned long)di_app.count, (unsigned long)di_badge.count);
+    NSLog(@"tpsdocicons: hooked (%lu extensions, %lu UTIs, %lu apps, %lu badges, %lu volumes)", (unsigned long)di_ext.count, (unsigned long)di_uti.count, (unsigned long)di_app.count, (unsigned long)di_badge.count, (unsigned long)di_vol.count);
 }
 
 static CGImageRef dt_generic_art(size_t w, size_t h) {

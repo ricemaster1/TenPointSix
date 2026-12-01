@@ -1430,6 +1430,8 @@
 		<string>doc-AddressBook-vCard.icns</string>
 		<key>public.voice-audio</key>
 		<string>doc-QuickTimePlayer-Audio.icns</string>
+		<key>public.volume</key>
+		<string>doc-IOStorageFamily-Internal.icns</string>
 		<key>public.xbitmap-image</key>
 		<string>doc-Preview-XBM.icns</string>
 		<key>public.xhtml</key>
