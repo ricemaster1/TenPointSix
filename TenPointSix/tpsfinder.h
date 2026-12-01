@@ -14,6 +14,7 @@ void scopebar_install(void);
 void connecting_install(void);
 void connectto_install(void);
 void savesheet_install(void);
+void labels_install(void);
 void savepanel_install(void);
 void aboutmac_install(void);
 void stacks_install(void);

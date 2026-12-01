@@ -11,6 +11,7 @@
 void docicons_install(void);
 void docthumbs_install(void);
 void light_install(void);
+void caret_install(void);
 
 BOOL tps_skip(const char *module) {
     static char buf[4096];
@@ -59,6 +60,8 @@ static void tenpointsix_load(void) {
         @try {
             if (access("/tmp/tenpointsix.off", F_OK) == 0 || !tps_os15()) return;
             light_install();
+            if (([NSBundle.mainBundle.bundlePath hasSuffix:@".app"] || [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.appkit.xpc.openAndSavePanelService"]) && !tps_skip("caret"))
+                caret_install();
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.SystemProfiler"]) { aboutmac_install(); return; }
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock"]) { stacks_install(); docicons_install(); docthumbs_install(); return; }
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock.helper"]) { if (!tps_skip("dockmenu")) dockmenu_install(); return; }
@@ -94,6 +97,7 @@ static void tenpointsix_load(void) {
             TPS_MODULE(connecting);
             TPS_MODULE(connectto);
             TPS_MODULE(savesheet);
+            TPS_MODULE(labels);
             #undef TPS_MODULE
         } @catch (__unused NSException *e) {}
     }

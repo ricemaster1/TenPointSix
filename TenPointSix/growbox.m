@@ -9,6 +9,7 @@
 
 static const CGFloat kGrip = 15;
 static const CGFloat kCorner = 4;
+static const CGFloat kQLCorner = 6.5;
 
 static BOOL gb_ours(NSWindow *w) { return tb_kind(w) && (w.styleMask & NSWindowStyleMaskResizable); }
 static BOOL gb_ql(NSWindow *w) {
@@ -180,7 +181,7 @@ static void gb_adopt(NSScrollView *sv) {
     if (!sl) {
         sl = [NSImage imageWithSize:m.size flipped:NO drawingHandler:^BOOL(NSRect r) {
             [NSColor.blackColor setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:r xRadius:kCorner yRadius:kCorner] fill];
+            [[NSBezierPath bezierPathWithRoundedRect:r xRadius:kQLCorner yRadius:kQLCorner] fill];
             return YES;
         }];
         sl.capInsets = m.capInsets;

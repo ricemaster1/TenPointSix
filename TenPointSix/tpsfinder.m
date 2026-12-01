@@ -1937,7 +1937,7 @@ static BOOL ip_blue(NSButtonCell *c) {
     if (!c.controlView) return NO;
     if (objc_getAssociatedObject(c.controlView, &kIpBlue)) return YES;
     NSWindow *w = c.controlView.window;
-    if (!iw_criteria_sheet(w) && !al_sheet(w)) return NO;
+    if (!ip_window(w) && !iw_criteria_sheet(w) && !al_sheet(w)) return NO;
     return (NSCell *)w.defaultButtonCell == (NSCell *)c || [c.keyEquivalent isEqualToString:@"\r"];
 }
 static void ip_cell_button(NSButton *b) {
@@ -2058,7 +2058,6 @@ static void ip_style(NSWindow *w) {
     if (![w.backgroundColor isEqual:iw_gray(237)]) w.backgroundColor = iw_gray(237);
     if (!ip_window(w)) { ip_newperson(w); return; }
     ip_geometry(w);
-    __block NSButton *left = nil;
     ip_walk(w.contentView, ^(NSView *v) {
         if ([v isKindOfClass:NSTableView.class]) {
             NSTableView *tv = (NSTableView *)v;
@@ -2090,12 +2089,9 @@ static void ip_style(NSWindow *w) {
             NSSearchField *f = (NSSearchField *)v;
             if (![f.font.fontName hasPrefix:@"Lucida"]) f.font = iw_lucida(13, NO);
         } else if ([v isKindOfClass:NSButton.class] && ((NSButton *)v).bezelStyle == NSBezelStyleRounded) {
-            NSButton *b = (NSButton *)v;
-            ip_cell_button(b);
-            if (!left || NSMinX(b.frame) < NSMinX(left.frame)) left = b;
+            ip_cell_button((NSButton *)v);
         } else if ([v isKindOfClass:NSButton.class] && ((NSButton *)v).bezelStyle == NSBezelStyleHelpButton) ip_cell_button((NSButton *)v);
     });
-    if (left) ip_mark_blue(left);
 }
 static char kAlSL;
 static BOOL al_sheet(NSWindow *w) {
@@ -2218,6 +2214,30 @@ static void ip_present(id self, SEL _cmd, NSWindow *w, NSWindow *parent, id h) {
     [w center];
     [w makeKeyAndOrderFront:nil];
 }
+static BOOL ip_blocks(NSWindow *w) {
+    NSWindow *p = ip_live;
+    if (!p || !w || !p.isVisible || NSApp.modalWindow || w.worksWhenModal || w.level > NSFloatingWindowLevel) return NO;
+    for (NSWindow *x = w; x; x = x.parentWindow) if (ip_related(x)) return NO;
+    return YES;
+}
+static void ip_front(void) { dispatch_async(dispatch_get_main_queue(), ^{ [ip_live makeKeyAndOrderFront:nil]; }); }
+@interface TPS_NSApplication_info : NSApplication @end
+@implementation TPS_NSApplication_info
+- (void)sendEvent:(NSEvent *)e {
+    const NSEventMask down = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown,
+        rest = NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp | NSEventMaskOtherMouseUp | NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDragged | NSEventMaskScrollWheel;
+    NSEventMask m = ip_live ? NSEventMaskFromType(e.type) : 0;
+    if ((m & (down | rest)) && ip_blocks(e.window)) {
+        if (m & down) { NSBeep(); ip_front(); }
+        return;
+    }
+    ZKOrig(void, e);
+}
+@end
+@interface TPS_NSWindow_info : NSWindow @end
+@implementation TPS_NSWindow_info
+- (void)makeKeyWindow { if (ip_blocks(self)) { ip_front(); return; } ZKOrig(void); }
+@end
 static void ip_hook_picker(void) {
     static BOOL done;
     if (done) return;
@@ -2235,7 +2255,7 @@ static void ip_hook_picker(void) {
     ip_dismiss_orig = (void (*)(id, SEL, id, NSInteger))method_getImplementation(d);
     method_setImplementation(p, (IMP)ip_present);
     method_setImplementation(d, (IMP)ip_dismiss);
-    iw_log(@"identity picker: detached presentation installed (SL's own titled window, not a sheet, not app-modal)");
+    iw_log(@"identity picker: detached presentation installed (SL's own titled window, not a sheet; app-modal by refusal, not a modal loop)");
 }
 static void ip_image_added(const struct mach_header *mh, intptr_t slide) {
     Dl_info info;
@@ -2261,6 +2281,7 @@ static void ip_install(void) {
 
 void infowindow_install(void) {
     ip_install();
+    BOOL modal = ZKSwizzle(TPS_NSApplication_info, NSApplication) && ZKSwizzle(TPS_NSWindow_info, NSWindow);
     BOOL cell = ZKSwizzle(TPS_NSButtonCell_info, NSButtonCell) && ZKSwizzle(TPS_NSButton_info, NSButton);
     BOOL button = objc_getClass("TButton") && ZKSwizzle(TPS_TButton_info, TButton);
     BOOL stack = objc_getClass("TInfoWindowStackView") && ZKSwizzle(TPS_TInfoWindowStackView, TInfoWindowStackView);
@@ -2279,9 +2300,9 @@ void infowindow_install(void) {
     Method m = tag ? class_getClassMethod(tag, @selector(controller)) : NULL;
     BOOL header = m && simple && class_getClassMethod(simple, @selector(controller)) != m;
     if (header) method_setImplementation(m, imp_implementationWithBlock(^id(id cls) { return ((id (*)(id, SEL))objc_msgSend)(simple, @selector(controller)); }));
-    iw_log([NSString stringWithFormat:@"install: infowindow NSButtonCell %@ TButton %@ TInfoWindowStackView %@ comments %@ header %@ dates %@ rows %@ scroll %@ sl-images %@ sl-controls %@ picker-lines %@ alert %@",
+    iw_log([NSString stringWithFormat:@"install: infowindow NSButtonCell %@ TButton %@ TInfoWindowStackView %@ comments %@ header %@ dates %@ rows %@ scroll %@ sl-images %@ sl-controls %@ picker-lines %@ alert %@ picker-modal %@",
             cell ? @"OK" : @"FAILED", button ? @"OK" : @"FAILED", stack ? @"OK" : @"FAILED", comments ? @"OK" : @"FAILED", header ? @"OK" : @"FAILED",
-            dates ? @"OK" : @"FAILED", rows ? @"OK" : @"FAILED", scroll ? @"OK" : @"FAILED", images ? @"OK" : @"FAILED", controls ? @"OK" : @"FAILED", lines ? @"OK" : @"FAILED", alert ? @"OK" : @"FAILED"]);
+            dates ? @"OK" : @"FAILED", rows ? @"OK" : @"FAILED", scroll ? @"OK" : @"FAILED", images ? @"OK" : @"FAILED", controls ? @"OK" : @"FAILED", lines ? @"OK" : @"FAILED", alert ? @"OK" : @"FAILED", modal ? @"OK" : @"FAILED"]);
 }
 
 #pragma mark - bottombar
@@ -3783,14 +3804,6 @@ static void tl_search_soon(NSSearchField *f) {
 @interface TPS_NSSearchFieldCell_tl : NSSearchFieldCell @end
 @implementation TPS_NSSearchFieldCell_tl
 - (NSFocusRingType)focusRingType { return tl_search_ours(self.controlView) ? NSFocusRingTypeNone : ZKOrig(NSFocusRingType); }
-- (void)editWithFrame:(NSRect)f inView:(NSView *)v editor:(NSText *)t delegate:(id)d event:(NSEvent *)e {
-    ZKOrig(void, f, v, t, d, e);
-    if (tl_search_ours(v) && [t isKindOfClass:NSTextView.class]) ((NSTextView *)t).insertionPointColor = NSColor.blackColor;
-}
-- (void)selectWithFrame:(NSRect)f inView:(NSView *)v editor:(NSText *)t delegate:(id)d start:(NSInteger)st length:(NSInteger)l {
-    ZKOrig(void, f, v, t, d, st, l);
-    if (tl_search_ours(v) && [t isKindOfClass:NSTextView.class]) ((NSTextView *)t).insertionPointColor = NSColor.blackColor;
-}
 - (void)drawFocusRingMaskWithFrame:(NSRect)f inView:(NSView *)v { if (!tl_search_ours(v)) ZKOrig(void, f, v); }
 - (void)drawWithFrame:(NSRect)f inView:(NSView *)v {
     if (!tl_search_ours(v)) return ZKOrig(void, f, v);
@@ -6081,6 +6094,40 @@ static NSRect ql_fs_panel_frame(NSWindow *w, NSRect f) {
 }
 @end
 
+static NSView *ql_cover_pane(id ctl, NSWindow *panel, id item, NSURL **url) {
+    SEL a = NSSelectorFromString(@"activeViewController"), us = NSSelectorFromString(@"previewItemURL");
+    if (!ql_panel(panel) || ql_bool(panel, @"isInFullScreenMode") || ![ctl respondsToSelector:a] || ![item respondsToSelector:us]) return nil;
+    id vc = ((id (*)(id, SEL))objc_msgSend)(ctl, a);
+    NSView *host = [vc isKindOfClass:NSViewController.class] ? ((NSViewController *)vc).viewIfLoaded : nil;
+    *url = ((id (*)(id, SEL))objc_msgSend)(item, us);
+    return host.superview && [*url isKindOfClass:NSURL.class] ? tps_find_carousel(host.superview) : nil;
+}
+@interface TPS_TQLPreviewWindowController : NSObject @end
+@implementation TPS_TQLPreviewWindowController
+- (NSRect)previewPanel:(NSWindow *)p sourceFrameOnScreenForPreviewItem:(id)item {
+    NSURL *u = nil; NSView *car = ql_cover_pane(self, p, item, &u);
+    NSRect r = car ? [TPSCarousel coverZoomRect:car url:u] : NSZeroRect;
+    static int n;
+    if (car && n++ < 8) ql_log([NSString stringWithFormat:@"zoom: cover %@ for %@", NSStringFromRect(r), u.lastPathComponent]);
+    return NSIsEmptyRect(r) ? ZKOrig(NSRect, p, item) : r;
+}
+- (id)previewPanel:(NSWindow *)p transitionImageForPreviewItem:(id)item contentRect:(NSRect *)cr {
+    NSURL *u = nil; NSView *car = ql_cover_pane(self, p, item, &u);
+    NSImage *i = car ? [TPSCarousel coverZoomImage:car url:u] : nil;
+    if (!i) return ZKOrig(id, p, item, cr);
+    if (cr) *cr = (NSRect){NSZeroPoint, i.size};
+    return i;
+}
+@end
+static void ql_cover_zoom_install(void) {
+    Class c = objc_getClass("TQLPreviewWindowController");
+    Method f = c ? class_getInstanceMethod(c, NSSelectorFromString(@"previewPanel:sourceFrameOnScreenForPreviewItem:")) : NULL;
+    Method t = c ? class_getInstanceMethod(c, NSSelectorFromString(@"previewPanel:transitionImageForPreviewItem:contentRect:")) : NULL;
+    BOOL ok = f && t && !strcmp(method_getTypeEncoding(f), "{CGRect={CGPoint=dd}{CGSize=dd}}32@0:8@16@24")
+                     && !strcmp(method_getTypeEncoding(t), "@40@0:8@16@24^{CGRect={CGPoint=dd}{CGSize=dd}}32") && ZKSwizzle(TPS_TQLPreviewWindowController, TQLPreviewWindowController);
+    ql_log([NSString stringWithFormat:@"install: Cover Flow zoom %@ (%s / %s)", ok ? @"OK" : @"FAILED", f ? method_getTypeEncoding(f) : "missing", t ? method_getTypeEncoding(t) : "missing"]);
+}
+
 static char kSLKey;
 static NSWindow *ql_layer_window(CALayer *l) {
     for (CALayer *s = l; s; s = s.superlayer) if ([s.delegate isKindOfClass:NSView.class]) return ((NSView *)s.delegate).window;
@@ -6803,6 +6850,7 @@ void quicklook_install(void) {
     BOOL alias = ZKSwizzle(TPS_NSTextView_ql, NSTextView);
     ql_log([NSString stringWithFormat:@"install: text antialiasing off in QL %@", alias ? @"OK" : @"FAILED"]);
     qlbuttons_install();
+    ql_cover_zoom_install();
     ql_log([NSString stringWithFormat:@"install: page column %@, PDFs via PDFKit %@", qp_no_page_column() ? @"off" : @"STAYS", qp_one_renderer() ? @"yes" : @"NO"]);
     BOOL bundle = objc_getClass("QLImageAndTextDisplayBundle") && ZKSwizzle(TPS_QLImageAndTextDisplayBundle, QLImageAndTextDisplayBundle)
                && objc_getClass("QLCustomTextLayer") && ZKSwizzle(TPS_QLCustomTextLayer, QLCustomTextLayer);
@@ -6920,7 +6968,7 @@ static BOOL sc_draw(NSButtonCell *c, NSRect f, NSView *v) {
         BOOL flip = v.isFlipped;
         CGFloat top = floor((NSHeight(f) - 17) / 2);
         NSString *t = c.title;
-        BOOL minus = [t isEqualToString:@"-"] || [t isEqualToString:@"\u2212"] || [c.image.name isEqualToString:NSImageNameRemoveTemplate];
+        BOOL minus = [t isEqualToString:@"-"] || [t isEqualToString:@"\u2212"] || [c.image.name isEqualToString:NSImageNameRemoveTemplate] || (!t.length && c.state == NSControlStateValueOn);
         if (t.length && !minus) {
             NSRect pr = NSMakeRect(NSMinX(f), flip ? NSMinY(f) + top : NSMaxY(f) - top - 17, NSWidth(f), 17);
             sc_three([TPSCarousel pixelArt:@"scope-save"], pr);
@@ -6928,7 +6976,7 @@ static BOOL sc_draw(NSButtonCell *c, NSRect f, NSView *v) {
             NSFont *font = [NSFont fontWithName:@"LucidaGrande" size:12];
             NSDictionary *a = @{NSFontAttributeName: font, NSForegroundColorAttributeName: c.isEnabled ? NSColor.blackColor : sc_grey(129)};
             CGFloat w = ceil([t sizeWithAttributes:a].width), base = top + 12;
-            [t drawAtPoint:NSMakePoint(round(NSMinX(f) + (NSWidth(f) - w) / 2), flip ? NSMinY(f) + base - font.ascender : NSMaxY(f) - base + font.descender) withAttributes:a];
+            [t drawWithRect:NSMakeRect(round(NSMinX(f) + (NSWidth(f) - w) / 2), flip ? NSMinY(f) + base : NSMaxY(f) - base, w, 0) options:0 attributes:a];
             return YES;
         }
         NSRect r = NSMakeRect(round(NSMidX(f) - 8), flip ? NSMinY(f) + top : NSMaxY(f) - top - 17, 16, 17);
@@ -6955,8 +7003,7 @@ static BOOL sc_draw(NSButtonCell *c, NSRect f, NSView *v) {
     NSDictionary *a = @{NSFontAttributeName: font, NSForegroundColorAttributeName: on ? NSColor.whiteColor : sc_grey(45), NSShadowAttributeName: sc_shadow(!on, on ? 0.4 : 0.5)};
     t = sc_fit(t, a, NSWidth(f) - 14);
     CGFloat w = ceil([t sizeWithAttributes:a].width), base = top + 12;
-    NSPoint p = NSMakePoint(round(NSMinX(f) + (NSWidth(f) - w) / 2), flip ? NSMinY(f) + base - font.ascender : NSMaxY(f) - base + font.descender);
-    [t drawAtPoint:p withAttributes:a];
+    [t drawWithRect:NSMakeRect(round(NSMinX(f) + (NSWidth(f) - w) / 2), flip ? NSMinY(f) + base : NSMaxY(f) - base, w, 0) options:0 attributes:a];
     return YES;
 }
 
@@ -7014,19 +7061,8 @@ static BOOL sc_in_rule_editor(NSView *v) {
 - (NSEdgeInsets)languageAwareOutsets { return sc_in_rule_editor(self) ? NSEdgeInsetsMake(0, -1, 0, -1) : ZKOrig(NSEdgeInsets); }
 @end
 
-static void sc_caret(NSView *v, NSText *t) {
-    if (sc_in_rule_editor(v) && [t isKindOfClass:NSTextView.class]) ((NSTextView *)t).insertionPointColor = NSColor.blackColor;
-}
 @interface TPS_TTextCell : NSTextFieldCell @end
 @implementation TPS_TTextCell
-- (void)editWithFrame:(NSRect)f inView:(NSView *)v editor:(NSText *)t delegate:(id)d event:(NSEvent *)e {
-    ZKOrig(void, f, v, t, d, e);
-    sc_caret(v, t);
-}
-- (void)selectWithFrame:(NSRect)f inView:(NSView *)v editor:(NSText *)t delegate:(id)d start:(NSInteger)st length:(NSInteger)l {
-    ZKOrig(void, f, v, t, d, st, l);
-    sc_caret(v, t);
-}
 - (NSRect)drawingRectForBounds:(NSRect)b {
     NSRect r = ZKOrig(NSRect, b);
     NSView *v = self.controlView;
@@ -7106,12 +7142,18 @@ static NSButton *sc_field_button(NSString *title, CGFloat width, TPSScopeFieldTa
     [b.heightAnchor constraintEqualToConstant:16].active = YES;
     return b;
 }
+@interface TPSScopeLabel : NSTextField @end
+@implementation TPSScopeLabel
+- (NSEdgeInsets)alignmentRectInsets { NSEdgeInsets e = [super alignmentRectInsets]; e.top += 1.5; e.bottom -= 1.5; return e; }
+@end
 static void sc_style(NSView *slice) {
     NSTextField *label = sc_ivar(slice, "_searchTextField");
     NSFont *bold = sc_font();
     if ([label isKindOfClass:NSTextField.class] && bold && ![label.font isEqual:bold]) {
         label.font = bold; label.textColor = sc_grey(111); label.shadow = sc_shadow(YES, 0.5);
     }
+    if (object_getClass(label) == NSTextField.class) { object_setClass(label, TPSScopeLabel.class); label.superview.needsLayout = YES; }
+    NSStackView *stack = sc_ivar(slice, "_stackView");
     for (NSString *n in @[@"_saveButton", @"_plusMinusButton"]) {
         NSButton *b = sc_ivar(slice, n.UTF8String);
         if (![b isKindOfClass:NSButton.class] || [NSStringFromClass(object_getClass(b)) hasPrefix:@"TPSScope_"]) continue;
@@ -7119,8 +7161,11 @@ static void sc_style(NSView *slice) {
         if (b.subviews.count && [b.cell respondsToSelector:up]) ((void (*)(id, SEL, id, BOOL))objc_msgSend)(b.cell, up, b, YES);
         Class c = sc_drawing_class(object_getClass(b));
         if (c) { object_setClass(b, c); b.needsDisplay = YES; }
+        if (c && [n isEqualToString:@"_saveButton"]) {
+            [b.widthAnchor constraintGreaterThanOrEqualToConstant:47].active = YES;
+            if ([stack isKindOfClass:NSStackView.class]) [stack setCustomSpacing:3 afterView:b];
+        }
     }
-    NSStackView *stack = sc_ivar(slice, "_stackView");
     NSView *group = sc_ivar(slice, "_axScopeRadioGroupView");
     if (![stack isKindOfClass:NSStackView.class] || !group || ![stack.arrangedSubviews containsObject:group]) return;
     TPSScopeFieldTarget *t = objc_getAssociatedObject(slice, &kFieldsKey);
@@ -7150,9 +7195,26 @@ static void sc_style(NSView *slice) {
     [stack setCustomSpacing:8 afterView:t.contents];
 }
 
+static const CGFloat kScopeRow = 25;
 @interface TPS_TSearchScopeSlice : NSView @end
 @implementation TPS_TSearchScopeSlice
 - (void)layout { ZKOrig(void); sc_style(self); }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wobjc-missing-super-calls"
+- (void)updateConstraints {
+    NSView *st = sc_in_browser(self) ? sc_ivar(self, "_stackView") : nil;
+    for (NSLayoutConstraint *c in st ? self.constraints : @[]) {
+        if (![c isMemberOfClass:NSLayoutConstraint.class]) continue;
+        CGFloat k = c.constant;
+        if (c.firstItem == self && !c.secondItem && c.firstAttribute == NSLayoutAttributeHeight && c.relation == NSLayoutRelationEqual) k = kScopeRow;
+        else if (c.firstAttribute == NSLayoutAttributeBottom && c.secondAttribute == NSLayoutAttributeBottom && ((c.firstItem == self && c.secondItem == st) || (c.firstItem == st && c.secondItem == self)))
+            k = c.firstItem == self ? 1 : -1;
+        if (c.constant != k) c.constant = k;
+    }
+    ZKOrig(void);
+}
+#pragma clang diagnostic pop
+- (void)viewDidMoveToWindow { ZKOrig(void); self.needsUpdateConstraints = YES; }
 @end
 
 static NSString *sc_escape(NSString *s) {
@@ -7204,14 +7266,21 @@ static NSView *sc_rule_row(NSView *deco) {
     return [((NSRuleEditor *)ed).delegate isKindOfClass:vck] ? row : nil;
 }
 
+static BOOL sc_scope_deco(NSView *deco) { NSView *s = deco.superview.superview; return sc_is(s, "TSearchScopeSlice") && sc_in_browser(s); }
 @interface TPS_NSBannerDecoration : NSView @end
 @implementation TPS_NSBannerDecoration
-- (BOOL)wantsUpdateLayer { return sc_rule_row(self) ? NO : ZKOrig(BOOL); }
+- (BOOL)wantsUpdateLayer { return sc_rule_row(self) || sc_scope_deco(self) ? NO : ZKOrig(BOOL); }
+- (int)_vibrancyBlendMode { return sc_rule_row(self) || sc_scope_deco(self) ? 0 : ZKOrig(int); }
 - (void)drawRect:(NSRect)r {
-    NSView *row = sc_rule_row(self);
-    if (!row) { ZKOrig(void, r); return; }
     NSRect b = self.bounds;
     BOOL flip = self.isFlipped;
+    if (sc_scope_deco(self)) {
+        [[[NSGradient alloc] initWithStartingColor:sc_grey(237) endingColor:sc_grey(216)] drawInRect:NSMakeRect(NSMinX(b), sc_from_top(b, 0, NSHeight(b) - 1, flip), NSWidth(b), NSHeight(b) - 1) angle:flip ? 90 : -90];
+        [sc_grey(191) setFill]; NSRectFill(NSMakeRect(NSMinX(b), sc_from_top(b, NSHeight(b) - 1, 1, flip), NSWidth(b), 1));
+        return;
+    }
+    NSView *row = sc_rule_row(self);
+    if (!row) { ZKOrig(void, r); return; }
     [sc_grey(237) setFill]; NSRectFill(b);
     [sc_grey(248) setFill]; NSRectFill(NSMakeRect(NSMinX(b), sc_from_top(b, 0, 1, flip), NSWidth(b), 1));
     NSView *ed = row;
@@ -7538,7 +7607,6 @@ static BOOL cto_draw(NSButtonCell *c, NSView *v) {
 
 static void cto_focus(NSCell *c, NSView *v, NSText *t) {
     if (!cto_kind(c)) return;
-    if ([t isKindOfClass:NSTextView.class]) ((NSTextView *)t).insertionPointColor = NSColor.blackColor;
     v.needsDisplay = YES;
 }
 @interface TPS_NSComboBoxCell_cto : NSComboBoxCell @end
@@ -8604,6 +8672,118 @@ static void ss_left(NSButton *b) {
 void savesheet_install(void) {
     BOOL ok = ZKSwizzle(TPS_NSButtonCell_savesheet, NSButtonCell) && ZKSwizzle(TPS_NSButton_savesheet, NSButton) && objc_getClass("NSThemeFrame") && ZKSwizzle(TPS_NSThemeFrame_savesheet, NSThemeFrame);
     tps_log(ok ? "install: savesheet OK" : "install: savesheet FAILED");
+}
+
+#pragma mark - labels
+
+static Class lb_kit(void) { return objc_getClass("NSLabelViewCell"); }
+static BOOL lb_menu(NSView *v) { static Class c; if (!c) c = objc_getClass("TLabelViewForMenu"); return c && [v isKindOfClass:c]; }
+static NSRect lb_part(id cell, NSInteger p, NSRect f) {
+    SEL s = NSSelectorFromString(@"part:boundsWithFrame:");
+    return ((NSRect (*)(id, SEL, NSInteger, NSRect))class_getMethodImplementation(lb_kit(), s))(cell, s, p, f);
+}
+static void lb_ink(NSControl *lv) {
+    NSColor *ink = lv.isEnabled ? NSColor.blackColor : [NSColor colorWithSRGBRed:0.5 green:0.5 blue:0.5 alpha:1];
+    for (NSTextField *t in lv.superview.subviews)
+        if ([t.identifier isEqualToString:@"tps-label-title"] && ![t.textColor isEqual:ink]) t.textColor = ink;
+}
+static void lb_layout(NSView *c) {
+    NSView *lv = nil;
+    for (NSView *s in c.subviews.copy) {
+        if (lb_menu(s)) lv = s;
+        else if ([s isKindOfClass:objc_getClass("TFakeTagsMenuItemView")]) [s removeFromSuperview];
+    }
+    if (!lv) return;
+    NSTextField *t = [NSTextField labelWithString:@"Label:"];
+    t.font = [NSFont fontWithName:@"LucidaGrande" size:14] ?: [NSFont menuFontOfSize:14];
+    t.identifier = @"tps-label-title";
+    [t sizeToFit];
+    CGFloat th = NSHeight(t.frame);
+    c.frame = NSMakeRect(NSMinX(c.frame), NSMinY(c.frame), 190, 37 + th);
+    t.frame = NSMakeRect(19, c.isFlipped ? 0 : 37, NSWidth(t.frame), th);
+    lv.frame = NSMakeRect(19, c.isFlipped ? 5 + th : 0, 152, 32);
+    [c addSubview:t];
+    lb_ink((NSControl *)lv);
+}
+static void lb_draw(NSActionCell *me, NSRect f, NSView *v) {
+    static NSActionCell *a;
+    if (!a) { a = [lb_kit() new]; ((void (*)(id, SEL, NSUInteger))objc_msgSend)(a, @selector(setImagePosition:), 5); }
+    SEL is = NSSelectorFromString(@"_isSelectedPart:"), sp = NSSelectorFromString(@"_selectPart:"), dp = NSSelectorFromString(@"_deselectPart:");
+    SEL dr = NSSelectorFromString(@"_drawPart:withFrame:"), bg = NSSelectorFromString(@"_drawBackgroundForPartRect:isPressedOrHovered:");
+    NSInteger hov = ((NSInteger (*)(id, SEL))objc_msgSend)(me, @selector(hoveredPart));
+    BOOL any = NO;
+    a.controlView = nil;
+    a.enabled = me.isEnabled;
+    for (NSInteger p = 1; p < 8; p++) {
+        BOOL s = ((BOOL (*)(id, SEL, NSInteger))objc_msgSend)(me, is, p);
+        any |= s;
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(a, s ? sp : dp, p);
+    }
+    ((void (*)(id, SEL, NSInteger))objc_msgSend)(a, NSSelectorFromString(@"setHoveredPart:"), hov);
+    a.controlView = v;
+    BOOL none = !any && me.isEnabled;
+    NSRect r = lb_part(a, 0, f);
+    if (none || hov == 0) ((void (*)(id, SEL, NSRect, BOOL))objc_msgSend)(a, bg, r, !none);
+    NSBezierPath *stop = [NSBezierPath bezierPath];
+    CGFloat x0 = NSMinX(r) + 4, y0 = NSMinY(r) + 4, e = 1.15;
+    [stop moveToPoint:NSMakePoint(x0 + e, y0 + e)]; [stop lineToPoint:NSMakePoint(x0 + 8 - e, y0 + 8 - e)];
+    [stop moveToPoint:NSMakePoint(x0 + e, y0 + 8 - e)]; [stop lineToPoint:NSMakePoint(x0 + 8 - e, y0 + e)];
+    stop.lineWidth = 1.65; stop.lineCapStyle = NSLineCapStyleSquare;
+    [[NSColor colorWithSRGBRed:0.2 green:0.2 blue:0.2 alpha:me.isEnabled ? 0.85 : 0.52] set];
+    [stop stroke];
+    for (NSInteger p = 1; p < 8; p++) ((void (*)(id, SEL, NSInteger, NSRect))objc_msgSend)(a, dr, p, f);
+    NSString *name = hov > 0 && hov < 8 ? ((id (*)(id, SEL, NSInteger))objc_msgSend)(a, NSSelectorFromString(@"_nameForLabelPart:"), hov) : nil;
+    a.controlView = nil;
+    if (!name.length) return;
+    NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new];
+    ps.lineBreakMode = NSLineBreakByTruncatingTail;
+    NSDictionary *at = @{NSFontAttributeName: [NSFont fontWithName:@"LucidaGrande-Bold" size:11] ?: [NSFont boldSystemFontOfSize:11],
+                         NSForegroundColorAttributeName: NSColor.grayColor, NSParagraphStyleAttributeName: ps};
+    NSSize z = [name sizeWithAttributes:at];
+    CGFloat x = MAX(NSMinX(f), NSMinX(f) + floor((NSMaxX(lb_part(a, 7, f)) - NSMinX(f) - z.width) / 2));
+    [name drawInRect:NSMakeRect(x, v.isFlipped ? NSMinY(f) + 17 : NSMaxY(f) - 17 - z.height, NSWidth(f), ceil(z.height)) withAttributes:at];
+}
+
+static char kLbHad;
+@interface TPS_TLabelViewCell_labels : NSActionCell @end
+@implementation TPS_TLabelViewCell_labels
+- (NSRect)part:(NSInteger)p boundsWithFrame:(NSRect)f { return lb_menu(self.controlView) ? lb_part(self, p, f) : ZKOrig(NSRect, p, f); }
+- (NSInteger)_partAtPoint:(NSPoint)pt inFrame:(NSRect)f {
+    if (!lb_menu(self.controlView)) return ZKOrig(NSInteger, pt, f);
+    return ((NSInteger (*)(id, SEL, NSPoint, NSRect))class_getMethodImplementation(lb_kit(), _cmd))(self, _cmd, pt, f);
+}
+- (void)drawInteriorWithFrame:(NSRect)f inView:(NSView *)v { if (lb_menu(v)) lb_draw(self, f, v); else ZKOrig(void, f, v); }
+- (void)setSelectedFavoriteTags:(NSUInteger)m { ZKOrig(void, m); objc_setAssociatedObject(self, &kLbHad, @(m), OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+@end
+@interface TPS_TLabelViewForMenu_labels : NSControl @end
+@implementation TPS_TLabelViewForMenu_labels
++ (id)labelViewForMenu:(id)m { NSView *c = ZKOrig(id, m); if ([c isKindOfClass:NSView.class]) lb_layout(c); return c; }
+- (void)setEnabled:(BOOL)e { ZKOrig(void, e); lb_ink(self); }
+- (void)gumdropFavoriteTagChosenInMenu:(id)s {
+    if (((NSInteger (*)(id, SEL))objc_msgSend)(self, NSSelectorFromString(@"favoriteValue")) != 0) return ZKOrig(void, s);
+    NSUInteger had = [objc_getAssociatedObject(self.cell, &kLbHad) unsignedIntegerValue];
+    NSMenuItem *it = self.enclosingMenuItem;
+    for (int p = 1; p < 8; p++) {
+        if (!(had >> p & 1)) continue;
+        SEL a = NSSelectorFromString([NSString stringWithFormat:@"cmdRemoveLabel%d:", p]);
+        id t = it.target ?: [NSApp targetForAction:a to:nil from:self];
+        [t tryToPerform:a with:s];
+    }
+    [it.menu cancelTracking];
+}
+@end
+
+void labels_install(void) {
+    Class cc = objc_getClass("TLabelViewCell"), mc = objc_getClass("TLabelViewForMenu");
+    NSMutableString *miss = [NSMutableString string];
+    for (NSString *s in @[@"part:boundsWithFrame:", @"_partAtPoint:inFrame:", @"drawInteriorWithFrame:inView:", @"setSelectedFavoriteTags:"])
+        if (!cc || !class_getInstanceMethod(cc, NSSelectorFromString(s))) [miss appendFormat:@" TLabelViewCell.%@", s];
+    for (NSString *s in @[@"gumdropFavoriteTagChosenInMenu:", @"setEnabled:"])
+        if (!mc || !class_getInstanceMethod(mc, NSSelectorFromString(s))) [miss appendFormat:@" TLabelViewForMenu.%@", s];
+    if (!mc || !class_getClassMethod(mc, NSSelectorFromString(@"labelViewForMenu:"))) [miss appendString:@" +TLabelViewForMenu.labelViewForMenu:"];
+    if (!lb_kit() || !class_getInstanceMethod(lb_kit(), NSSelectorFromString(@"_drawBackgroundForPartRect:isPressedOrHovered:"))) [miss appendString:@" NSLabelViewCell"];
+    BOOL ok = !miss.length && ZKSwizzle(TPS_TLabelViewCell_labels, TLabelViewCell) && ZKSwizzle(TPS_TLabelViewForMenu_labels, TLabelViewForMenu);
+    tps_logf([NSString stringWithFormat:@"install: labels %@%@", ok ? @"OK" : @"FAILED", miss.length ? [@" missing" stringByAppendingString:miss] : @""]);
 }
 
 #pragma mark - aboutmac

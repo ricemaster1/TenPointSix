@@ -625,18 +625,32 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
         var best = selectedIndex, bestD = CGFloat.greatestFiniteMagnitude
         let shown = covers.indices.filter { covers[$0]?.isHidden == false }.sorted { covers[$0]!.zPosition > covers[$1]!.zPosition }
         for i in shown {
-            let c = covers[i]!, t = c.transform, r = c.sublayers?.first { $0.name == "fog" }?.frame ?? c.bounds
-            let ax = c.anchorPoint.x * c.bounds.width, ay = c.anchorPoint.y * c.bounds.height
-            let q = [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)].map { v -> CGPoint in
-                let x = v.x - ax, y = v.y - ay, w = x * t.m14 + y * t.m24 + t.m44
-                return CGPoint(x: c.position.x + (x * t.m11 + y * t.m21 + t.m41) / w, y: c.position.y + (x * t.m12 + y * t.m22 + t.m42) / w)
-            }
+            let c = covers[i]!, q = projected(c, c.sublayers?.first { $0.name == "fog" }?.frame ?? c.bounds)
             let s = (0..<4).map { k -> CGFloat in let a = q[k], b = q[(k + 1) % 4]; return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) }
             if s.allSatisfy({ $0 >= 0 }) || s.allSatisfy({ $0 <= 0 }) { return i }
             let d = max(q.map(\.x).min()! - p.x, p.x - q.map(\.x).max()!, 0)
             if d < bestD { bestD = d; best = i }
         }
         return best
+    }
+
+    private func projected(_ c: CALayer, _ r: CGRect) -> [CGPoint] {
+        let t = c.transform, ax = c.anchorPoint.x * c.bounds.width, ay = c.anchorPoint.y * c.bounds.height
+        return [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)].map { v -> CGPoint in
+            let x = v.x - ax, y = v.y - ay, w = x * t.m14 + y * t.m24 + t.m44
+            return CGPoint(x: c.position.x + (x * t.m11 + y * t.m21 + t.m41) / w, y: c.position.y + (x * t.m12 + y * t.m22 + t.m42) / w)
+        }
+    }
+
+    func zoomSource(for url: URL) -> (NSRect, NSImage)? {
+        let i = selectedIndex
+        guard let win = window, !isHiddenOrHasHiddenAncestor, i < urls.count, let u = urls[i], tpsSamePath(u, url), i < covers.count,
+              let c = covers[i], !c.isHidden, let il = c.sublayers?.first, let any = il.contents, CFGetTypeID(any as CFTypeRef) == CGImage.typeID
+        else { return nil }
+        let q = projected(c, il.frame), xs = q.map(\.x), ys = q.map(\.y)
+        let r = NSRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
+        guard r.width > 0, r.height > 0, bounds.intersects(r) else { return nil }
+        return (win.convertToScreen(convert(r, to: nil)), NSImage(cgImage: any as! CGImage, size: .zero))
     }
 
     override func mouseDown(with e: NSEvent) {
@@ -2427,6 +2441,8 @@ final class TPSContainer: NSView {
                                                   handler: @escaping @convention(block) (Int, [NSURL], UInt) -> Void) {
         c(container)?.onNodeAction = { a, urls, mods in handler(a.rawValue, urls.map { $0 as NSURL }, mods.rawValue) }
     }
+    @objc public static func coverZoomRect(_ container: NSView, url: NSURL) -> NSRect { c(container)?.flow.zoomSource(for: url as URL)?.0 ?? .zero }
+    @objc public static func coverZoomImage(_ container: NSView, url: NSURL) -> NSImage? { c(container)?.flow.zoomSource(for: url as URL)?.1 }
     @objc public static func beginRename(_ container: NSView, url: NSURL,
                                          end: @escaping @convention(block) (String?) -> Void) -> Bool {
         c(container)?.beginRename(url: url as URL, end: end) ?? false

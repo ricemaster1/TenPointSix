@@ -197,26 +197,48 @@ static void mb_item_band(NSWindow *w) {
 
 static const CGFloat kSLMenuRow = 18, kSLMenuSeparator = 12, kSLMenuPad = 4, kSLMenuFont = 14;
 static BOOL mb_dark;
+static const CGFloat kDockRing = 3, kDockCorner = 7;
 static CGColorRef mb_dark_body(void) { return [NSColor colorWithSRGBRed:0x1f / 255.0 green:0x1f / 255.0 blue:0x1f / 255.0 alpha:0.85].CGColor; }
 static CGColorRef mb_dark_border(void) { return [NSColor colorWithSRGBRed:0x11 / 255.0 green:0x11 / 255.0 blue:0x11 / 255.0 alpha:0.9].CGColor; }
+static BOOL mb_rings(CALayer *L, CGPathRef shape) {
+    CGPathRef in2 = CGPathCreateCopyByStrokingPath(shape, NULL, 4, kCGLineCapButt, kCGLineJoinRound, 10);
+    CGPathRef in3 = CGPathCreateCopyByStrokingPath(shape, NULL, 2 * kDockRing, kCGLineCapButt, kCGLineJoinRound, 10);
+    CGPathRef ring3 = CGPathCreateCopyByIntersectingPath(shape, in3, false);
+    CGPathRef paths[3] = {CGPathCreateCopyByIntersectingPath(shape, in2, false), CGPathCreateCopyBySubtractingPath(ring3, in2, false), CGPathCreateCopyBySubtractingPath(shape, in3, false)};
+    NSString *names[3] = {@"tps-dock-rim", @"tps-dock-border", @"tps-dock-body"};
+    CGColorRef fills[3] = {[NSColor colorWithWhite:1 alpha:0.2].CGColor, mb_dark_border(), mb_dark_body()};
+    BOOL made = NO;
+    for (int i = 0; i < 3; i++) {
+        CAShapeLayer *k = nil;
+        for (CALayer *x in L.sublayers) if ([x.name isEqualToString:names[i]]) k = (CAShapeLayer *)x;
+        if (!k) { k = [CAShapeLayer layer]; k.name = names[i]; k.fillColor = fills[i]; [L insertSublayer:k atIndex:(unsigned)i]; made = YES; }
+        k.frame = L.bounds;
+        k.path = paths[i];
+        CGPathRelease(paths[i]);
+    }
+    CGPathRelease(in2); CGPathRelease(in3); CGPathRelease(ring3);
+    return made;
+}
 static void mb_menu_white(NSView *me) {
     if (![me isKindOfClass:NSVisualEffectView.class] || me.window.contentView != me) return;
     if (mb_dark && [NSStringFromClass(me.superview.class) containsString:@"PopoverFrame"]) return;
-    if (mb_dark) {
-        for (CALayer *l in me.layer.sublayers) if ([l.name hasPrefix:@"kCUIVariant"] && !l.hidden) l.hidden = YES;
-        me.superview.layer.backgroundColor = NULL;
-        me.window.backgroundColor = NSColor.clearColor;
-        me.window.opaque = NO;
-    }
+    for (CALayer *l in me.layer.sublayers) if ([l.name hasPrefix:@"kCUIVariant"] && !l.hidden) l.hidden = YES;
+    me.superview.layer.backgroundColor = NULL;
+    me.window.backgroundColor = NSColor.clearColor;
+    me.window.opaque = NO;
     NSView *w = me.subviews.firstObject;
     if (![w.identifier isEqualToString:@"tps-menu-white"]) {
         w = [[NSView alloc] initWithFrame:me.bounds]; w.identifier = @"tps-menu-white"; w.wantsLayer = YES;
-        w.layer.backgroundColor = mb_dark ? mb_dark_body() : [NSColor colorWithSRGBRed:1 green:1 blue:1 alpha:0.95].CGColor;
-        if (mb_dark) { w.layer.borderWidth = 1; w.layer.borderColor = mb_dark_border(); w.layer.cornerRadius = 5; }
+        if (!mb_dark) w.layer.backgroundColor = [NSColor colorWithSRGBRed:1 green:1 blue:1 alpha:0.95].CGColor;
         w.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         [me addSubview:w positioned:NSWindowBelow relativeTo:nil];
     }
     if (!NSEqualRects(w.frame, me.bounds)) w.frame = me.bounds;
+    if (mb_dark && NSWidth(w.bounds) > 2 * kDockCorner && NSHeight(w.bounds) > 2 * kDockCorner) {
+        CGPathRef r = CGPathCreateWithRoundedRect(w.bounds, kDockCorner, kDockCorner, NULL);
+        mb_rings(w.layer, r);
+        CGPathRelease(r);
+    }
 }
 static NSColor *mb_sl_disabled(void) { return [NSColor colorWithSRGBRed:145 / 255.0 green:145 / 255.0 blue:146 / 255.0 alpha:1]; }
 static NSColor *mb_disabled(void) { return mb_dark ? [NSColor colorWithWhite:1 alpha:0.5] : mb_sl_disabled(); }
@@ -225,7 +247,7 @@ static char kForcedLit;
 static BOOL mb_row_lit(NSView *v) { return [objc_getAssociatedObject(v, &kForcedLit) boolValue] || ([v respondsToSelector:@selector(isHighlighted)] && ((BOOL (*)(id, SEL))objc_msgSend)(v, @selector(isHighlighted))); }
 static void mb_ink(NSView *v, BOOL lit) {
     NSMenuItem *it = [v respondsToSelector:@selector(menuItem)] ? ((id (*)(id, SEL))objc_msgSend)(v, @selector(menuItem)) : nil;
-    NSColor *ink = lit ? NSColor.whiteColor : !it || it.enabled ? (mb_dark ? NSColor.whiteColor : NSColor.labelColor) : mb_disabled();
+    NSColor *ink = lit ? NSColor.whiteColor : !it || it.enabled ? (mb_dark ? NSColor.whiteColor : NSColor.blackColor) : mb_disabled();
     for (NSView *f in v.subviews) {
         if ([f isKindOfClass:NSTextField.class] && ((NSTextField *)f).attributedStringValue.length) {
             NSAttributedString *a = ((NSTextField *)f).attributedStringValue;
@@ -284,6 +306,7 @@ static BOOL mb_menus_install(void) {
         NSEdgeInsets e = ((NSEdgeInsets (*)(id, SEL))insetOrig)(me, NSSelectorFromString(@"_styleInsets"));
         if (e.top == 5) e.top = kSLMenuPad;
         if (e.bottom == 5) e.bottom = kSLMenuPad;
+        if (mb_dark) { e.top += kDockRing; e.bottom += kDockRing; }
         return e;
     }, &insetOrig);
     BOOL target = mb_hook(impl, NSSelectorFromString(@"_targetHeight:"), "d20@0:8B16", ^double(id me, BOOL b) {
@@ -303,13 +326,17 @@ static BOOL mb_menus_install(void) {
             off += seq - slRow(m, (NSUInteger)i, seq);
         }
         static int n; if (n++ < 8) mb_log([NSString stringWithFormat:@"target %g, SL %g, cached %@", h, h - off, [cached componentsJoinedByString:@","]]);
-        return h - off;
+        return h - off + (mb_dark ? 2 * kDockRing : 0);
     }, &targetOrig);
-    static IMP bgLayoutOrig, maskOrig;
+    static IMP bgLayoutOrig, maskOrig, materialOrig;
     BOOL bg = mb_hook(NSClassFromString(@"NSRootMenuWindowBackgroundView"), @selector(layout), "v16@0:8", ^(NSVisualEffectView *me) {
         ((void (*)(id, SEL))bgLayoutOrig)(me, @selector(layout));
         mb_menu_white(me);
     }, &bgLayoutOrig);
+    BOOL bare = mb_hook(NSClassFromString(@"NSRootMenuWindowBackgroundView"), NSSelectorFromString(@"_updateMaterialLayer"), "v16@0:8", ^(NSView *me) {
+        ((void (*)(id, SEL))materialOrig)(me, NSSelectorFromString(@"_updateMaterialLayer"));
+        if ([me.subviews.firstObject.identifier isEqualToString:@"tps-menu-white"]) mb_menu_white(me);
+    }, &materialOrig);
     BOOL corners = mb_hook(NSClassFromString(@"NSPopupMenuWindow"), NSSelectorFromString(@"_cornerMask"), "@16@0:8", ^NSImage *(NSWindow *me) {
         if (mb_dark && [NSStringFromClass(me.contentView.superview.class) containsString:@"PopoverFrame"]) return ((NSImage *(*)(id, SEL))maskOrig)(me, NSSelectorFromString(@"_cornerMask"));
         SEL ai = NSSelectorFromString(@"associatedImpl");
@@ -351,12 +378,13 @@ static BOOL mb_menus_install(void) {
         if (it.isSeparatorItem) {
             CGFloat y = me.isFlipped ? NSMinY(b) + 5 : NSMaxY(b) - 6;
             if (mb_dark) {
-                [[NSColor colorWithWhite:0 alpha:0.13] set]; NSRectFillUsingOperation(NSMakeRect(1, y, NSWidth(b) - 2, 1), NSCompositingOperationSourceOver);
-                [[NSColor colorWithWhite:1 alpha:0.2] set]; NSRectFillUsingOperation(NSMakeRect(1, me.isFlipped ? y + 1 : y - 1, NSWidth(b) - 2, 1), NSCompositingOperationSourceOver);
+                CGFloat x = 1 + kDockRing;
+                [[NSColor colorWithWhite:0 alpha:0.13] set]; NSRectFillUsingOperation(NSMakeRect(x, y, NSWidth(b) - 2 * x, 1), NSCompositingOperationSourceOver);
+                [[NSColor colorWithWhite:1 alpha:0.2] set]; NSRectFillUsingOperation(NSMakeRect(x, me.isFlipped ? y + 1 : y - 1, NSWidth(b) - 2 * x, 1), NSCompositingOperationSourceOver);
                 return;
             }
-            [[NSColor colorWithSRGBRed:223 / 255.0 green:223 / 255.0 blue:223 / 255.0 alpha:1] set];
-            NSRectFill(NSMakeRect(1, y, NSWidth(b) - 2, 1));
+            [[NSColor colorWithWhite:0 alpha:1 - 227 / 255.0] set];
+            NSRectFillUsingOperation(NSMakeRect(1, y, NSWidth(b) - 2, 1), NSCompositingOperationSourceOver);
             return;
         }
         ((void (*)(id, SEL, NSRect))drawOrig)(me, @selector(drawRect:), r);
@@ -371,13 +399,7 @@ static BOOL mb_menus_install(void) {
     BOOL arrowHidden = mb_hook(iv, @selector(layout), "v16@0:8", ^(NSView *me) {
         ((void (*)(id, SEL))itemLayoutOrig)(me, @selector(layout));
         NSMenuItem *it = [me respondsToSelector:@selector(menuItem)] ? ((id (*)(id, SEL))objc_msgSend)(me, @selector(menuItem)) : nil;
-        if (it && !it.enabled) for (NSTextField *f in me.subviews)
-            if ([f isKindOfClass:NSTextField.class] && [f.stringValue isEqualToString:it.title] && f.attributedStringValue.length
-                && ![[f.attributedStringValue attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL] isEqual:mb_disabled()]) {
-                NSMutableAttributedString *m = [f.attributedStringValue mutableCopy];
-                [m addAttribute:NSForegroundColorAttributeName value:mb_disabled() range:NSMakeRange(0, m.length)];
-                f.attributedStringValue = m;
-            }
+        if (it && !it.isSeparatorItem && !it.view) mb_ink(me, [objc_getAssociatedObject(me, &kKeptLit) boolValue] || mb_row_lit(me));
         if (!it.hasSubmenu) return;
         NSTextField *arrow = nil;
         for (NSTextField *f in me.subviews)
@@ -423,7 +445,8 @@ static BOOL mb_menus_install(void) {
     BOOL selWide = mb_hook(impl, NSSelectorFromString(@"_selectionLayerFrameForView:"), "{CGRect={CGPoint=dd}{CGSize=dd}}24@0:8@16", ^NSRect(id me, NSView *v) {
         NSRect f = ((NSRect (*)(id, SEL, id))selFrameOrig)(me, NSSelectorFromString(@"_selectionLayerFrameForView:"), v);
         if (![v isKindOfClass:NSView.class]) return f;
-        return NSMakeRect(0, NSMinY(f) - (NSHeight(v.bounds) - NSHeight(f)) / 2, NSWidth(v.bounds), NSHeight(v.bounds));
+        NSRect s = NSMakeRect(0, NSMinY(f) - (NSHeight(v.bounds) - NSHeight(f)) / 2, NSWidth(v.bounds), NSHeight(v.bounds));
+        return mb_dark ? NSInsetRect(s, kDockRing, 0) : s;
     }, &selFrameOrig);
     static IMP keyOrig;
     BOOL keys = mb_hook(iv, NSSelectorFromString(@"updateBadgeColor:keyEquivalentColor:highlightingState:"), "v36@0:8@16@24B32", ^(NSView *me, NSColor *badge, NSColor *key, BOOL lit) {
@@ -431,7 +454,7 @@ static BOOL mb_menus_install(void) {
         if (key) key = lit || mb_dark ? NSColor.whiteColor : it.enabled ? NSColor.blackColor : mb_disabled();
         ((void (*)(id, SEL, id, id, BOOL))keyOrig)(me, NSSelectorFromString(@"updateBadgeColor:keyEquivalentColor:highlightingState:"), badge, key, lit);
     }, &keyOrig);
-    return rows && pad && font && inset && target && bg && corners && rowsDrawn && arrowHidden && relit && selWide && keys && kept && lightRows && addHi && rmHi && setHi;
+    return rows && pad && font && inset && target && bg && bare && corners && rowsDrawn && arrowHidden && relit && selWide && keys && kept && lightRows && addHi && rmHi && setHi;
 }
 static BOOL mb_pill_install(void) {
     static IMP selOrig;
@@ -451,27 +474,17 @@ static BOOL mb_pill_install(void) {
 static void mb_callout_paint(NSView *me) {
     CALayer *L = me.layer;
     SEL cp = NSSelectorFromString(@"_copyFrameMaskPathInRect:");
-    if (!L || ![me respondsToSelector:cp]) return;
+    NSRect b = me.window.contentView.frame;
+    if (!L || ![me respondsToSelector:cp] || NSWidth(b) <= 2 * kDockCorner || NSHeight(b) <= 2 * kDockCorner) return;
     CGPathRef p = ((CGPathRef (*)(id, SEL, NSRect))objc_msgSend)(me, cp, me.bounds);
     if (!p) return;
-    CAShapeLayer *rim = nil, *body = nil;
-    for (CALayer *s in L.sublayers) {
-        if ([s.name isEqualToString:@"tps-dock-rim"]) rim = (CAShapeLayer *)s;
-        else if ([s.name isEqualToString:@"tps-dock-body"]) body = (CAShapeLayer *)s;
-        else if ([s.name hasPrefix:@"kCUIVariant"] && !s.hidden) s.hidden = YES;
-    }
-    if (!body) {
-        rim = [CAShapeLayer layer]; rim.name = @"tps-dock-rim"; rim.fillColor = nil; rim.lineWidth = 5;
-        rim.strokeColor = [NSColor colorWithWhite:1 alpha:0.2].CGColor;
-        body = [CAShapeLayer layer]; body.name = @"tps-dock-body"; body.lineWidth = 1;
-        body.fillColor = mb_dark_body(); body.strokeColor = mb_dark_border();
-        [L insertSublayer:rim atIndex:0]; [L insertSublayer:body atIndex:1];
-        static int n; if (n++ < 3) { NSMutableString *d = [NSMutableString new]; for (CALayer *s in L.sublayers) [d appendFormat:@" %@(%@)", s.className, s.name ?: @"-"];
-            mb_log([NSString stringWithFormat:@"callout %@ layers:%@", NSStringFromRect(me.bounds), d]); }
-    }
-    rim.frame = body.frame = L.bounds;
-    rim.path = body.path = p;
-    CGPathRelease(p);
+    CGPathRef box = CGPathCreateWithRect(b, NULL), round = CGPathCreateWithRoundedRect(b, kDockCorner, kDockCorner, NULL), corners = CGPathCreateCopyBySubtractingPath(box, round, false);
+    CGPathRef shape = CGPathCreateCopyBySubtractingPath(p, corners, false);
+    BOOL made = mb_rings(L, shape);
+    for (CALayer *s in L.sublayers) if ([s.name hasPrefix:@"kCUIVariant"] && !s.hidden) s.hidden = YES;
+    static int n; if (made && n++ < 3) { NSMutableString *d = [NSMutableString new]; for (CALayer *s in L.sublayers) [d appendFormat:@" %@(%@)", s.className, s.name ?: @"-"];
+        mb_log([NSString stringWithFormat:@"callout %@ body %@ layers:%@", NSStringFromRect(me.bounds), NSStringFromRect(b), d]); }
+    CGPathRelease(p); CGPathRelease(box); CGPathRelease(round); CGPathRelease(corners); CGPathRelease(shape);
 }
 static BOOL mb_callout_install(void) {
     Class pf = NSClassFromString(@"_NSPopupMenuWindowPopoverFrame");
@@ -1026,6 +1039,41 @@ void light_install(void) {
     BOOL items = mb_hook(NSStatusItem.class, @selector(setAppearance:), "v24@0:8@16", ^(id me, NSAppearance *a) {
         ((void (*)(id, SEL, id))itemOrig)(me, @selector(setAppearance:), mb_light(a)); }, &itemOrig);
     dispatch_async(dispatch_get_main_queue(), ^{ mb_log([NSString stringWithFormat:@"light: system %d app %d status items %d", sys, app, items]); });
+}
+
+@interface TPS_NSTextView_caret : NSTextView @end
+@implementation TPS_NSTextView_caret
+- (BOOL)_useTextInsertionIndicator { return NO; }
+- (void)_restartBlinkTimer {
+    static ptrdiff_t off = -1;
+    if (off < 0) { Ivar iv = class_getInstanceVariable(NSTextView.class, "_useTextLayoutManager"); off = iv ? ivar_getOffset(iv) : 0; }
+    if (!off) { ZKOrig(void); return; }
+    BOOL *tk2 = (BOOL *)((uint8_t *)(__bridge void *)self + off), was = *tk2;
+    *tk2 = NO;
+    ZKOrig(void);
+    *tk2 = was;
+}
+- (void)_updateCaretView {
+    ZKOrig(void);
+    static Ivar sdIvar, cvIvar;
+    if (!sdIvar) { sdIvar = class_getInstanceVariable(NSTextView.class, "_sharedData"); cvIvar = class_getInstanceVariable(objc_getClass("NSTextViewSharedData"), "_blinkingCaretView"); }
+    id sd = sdIvar ? object_getIvar(self, sdIvar) : nil;
+    NSView *cv = sd && cvIvar ? object_getIvar(sd, cvIvar) : nil;
+    NSView *home = self.superview;
+    while (home && ![home isKindOfClass:NSClipView.class]) home = home.superview;
+    home = home.superview ?: self;
+    SEL rp = NSSelectorFromString(@"_reparentInsertionIndicator");
+    if ([cv isKindOfClass:NSView.class] && ![cv isDescendantOf:home] && [sd respondsToSelector:rp]) ((void (*)(id, SEL))objc_msgSend)(sd, rp);
+}
+@end
+@interface TPS_NSColor_caret : NSColor @end
+@implementation TPS_NSColor_caret
++ (NSColor *)textInsertionPointColor { return NSColor.textColor; }
+@end
+void caret_install(void) {
+    BOOL tv = ZKSwizzle(TPS_NSTextView_caret, NSTextView), c = ZKSwizzle(TPS_NSColor_caret, NSColor);
+    FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
+    if (log) { fprintf(log, "%ld install: caret NSTextView %s NSColor %s\n", (long)time(NULL), tv ? "OK" : "FAILED", c ? "OK" : "FAILED"); fclose(log); }
 }
 
 void spotlight_install(void);
