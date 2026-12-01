@@ -7,10 +7,10 @@
 #import <os/lock.h>
 #import "ZKSwizzle.h"
 
-@interface NSObject (TPSIcnsIcon) - (instancetype)initWithContentOfURL:(NSURL *)url; @end
+@interface NSObject (TPSIcnsIcon) - (instancetype)initWithContentOfURL:(NSURL *)url; - (instancetype)initWithIcnsData:(NSData *)data; @end
 BOOL tps_skip(const char *module);
 
-static NSDictionary *di_ext, *di_uti, *di_app;
+static NSDictionary *di_ext, *di_uti, *di_app, *di_badge;
 static NSString *di_dir;
 static NSMutableDictionary *di_icons;
 static os_unfair_lock di_lock = OS_UNFAIR_LOCK_INIT;
@@ -25,25 +25,100 @@ static NSString *di_bundle_id(NSURL *url) {
     os_unfair_lock_lock(&lock); ids[url.path] = b; os_unfair_lock_unlock(&lock);
     return b.length ? b : nil;
 }
-static id di_icns(NSString *file, NSString *kind, NSString *key) {
-    os_unfair_lock_lock(&di_lock);
-    id sl = di_icons[file];
-    if (!sl) {
-        NSString *p = [di_dir stringByAppendingPathComponent:file];
-        if ([NSFileManager.defaultManager isReadableFileAtPath:p]) sl = [[objc_getClass("ISIcnsIcon") alloc] initWithContentOfURL:[NSURL fileURLWithPath:p]];
-        if (sl) di_icons[file] = sl;
-        if (di_logged < 16) { di_logged++; NSLog(@"tpsdocicons: %@ %@ → %@%@", kind, key, file, sl ? @"" : @" unreadable"); }
+static NSData *di_badged(NSString *file, NSArray *badges) {
+    CGImageSourceRef s = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:[di_dir stringByAppendingPathComponent:file]], NULL);
+    size_t n = s ? CGImageSourceGetCount(s) : 0;
+    NSMutableArray *bs = [NSMutableArray new];
+    for (NSString *b in badges) {
+        CGImageSourceRef bsrc = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:[di_dir stringByAppendingPathComponent:b]], NULL);
+        if (!bsrc || !CGImageSourceGetCount(bsrc)) { if (bsrc) CFRelease(bsrc); n = 0; break; }
+        [bs addObject:CFBridgingRelease(bsrc)];
     }
+    NSMutableDictionary *last = [NSMutableDictionary new];
+    for (size_t i = 0; i < n; i++) {
+        NSDictionary *p = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(s, i, NULL));
+        last[@([p[(id)kCGImagePropertyPixelWidth] unsignedLongValue] * 10000 + [p[(id)kCGImagePropertyDPIWidth] unsignedLongValue])] = @(i);
+    }
+    NSMutableData *out = [NSMutableData data];
+    CGImageDestinationRef d = last.count ? CGImageDestinationCreateWithData((__bridge CFMutableDataRef)out, CFSTR("com.apple.icns"), last.count, NULL) : NULL;
+    CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    for (size_t i = 0; d && i < n; i++) {
+        if (![last.allValues containsObject:@(i)]) continue;
+        CGImageRef img = CGImageSourceCreateImageAtIndex(s, i, NULL);
+        if (!img) continue;
+        size_t w = CGImageGetWidth(img), h = CGImageGetHeight(img);
+        CGColorSpaceRef cs = CGImageGetColorSpace(img);
+        CGContextRef c = cs && CGColorSpaceGetModel(cs) == kCGColorSpaceModelRGB ? CGBitmapContextCreate(NULL, w, h, 8, 0, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast) : NULL;
+        if (!c) c = CGBitmapContextCreate(NULL, w, h, 8, 0, srgb, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+        CGContextSetInterpolationQuality(c, kCGInterpolationHigh);
+        CGContextDrawImage(c, CGRectMake(0, 0, w, h), img);
+        for (id b in bs) {
+            CGImageSourceRef bsrc = (__bridge CGImageSourceRef)b;
+            size_t best = 0, bw = 0;
+            for (size_t j = 0; j < CGImageSourceGetCount(bsrc); j++) {
+                NSDictionary *p = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(bsrc, j, NULL));
+                size_t pw = [p[(id)kCGImagePropertyPixelWidth] unsignedLongValue];
+                if (!bw || (pw >= w && (bw < w || pw < bw)) || (bw < w && pw > bw)) { best = j; bw = pw; }
+            }
+            CGImageRef bi = CGImageSourceCreateImageAtIndex(bsrc, best, NULL);
+            if (bi) { CGContextDrawImage(c, CGRectMake(0, 0, w, h), bi); CGImageRelease(bi); }
+        }
+        CGImageRef o = CGBitmapContextCreateImage(c);
+        CGContextRelease(c);
+        CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(s, i, NULL);
+        if (o) CGImageDestinationAddImage(d, o, props);
+        if (props) CFRelease(props);
+        if (o) CGImageRelease(o);
+        CGImageRelease(img);
+    }
+    CGColorSpaceRelease(srgb);
+    BOOL ok = d && CGImageDestinationFinalize(d);
+    if (d) CFRelease(d);
+    if (s) CFRelease(s);
+    return ok ? out : nil;
+}
+static id di_icns(NSString *file, NSArray *badges, NSString *kind, NSString *key) {
+    NSString *k = badges.count ? [[@[file] arrayByAddingObjectsFromArray:badges] componentsJoinedByString:@"+"] : file;
+    os_unfair_lock_lock(&di_lock);
+    id sl = di_icons[k];
+    os_unfair_lock_unlock(&di_lock);
+    if (sl) return sl;
+    NSString *p = [di_dir stringByAppendingPathComponent:file];
+    if (badges.count) { NSData *data = di_badged(file, badges); if (data) sl = [[objc_getClass("ISIcnsIcon") alloc] initWithIcnsData:data]; }
+    else if ([NSFileManager.defaultManager isReadableFileAtPath:p]) sl = [[objc_getClass("ISIcnsIcon") alloc] initWithContentOfURL:[NSURL fileURLWithPath:p]];
+    os_unfair_lock_lock(&di_lock);
+    id have = di_icons[k];
+    if (have) sl = have; else if (sl) di_icons[k] = sl;
+    if (!have && di_logged < 16) { di_logged++; NSLog(@"tpsdocicons: %@ %@ → %@%@", kind, key, k, sl ? @"" : @" unreadable"); }
     os_unfair_lock_unlock(&di_lock);
     return sl;
 }
 static id di_sl(id icon) {
-    static Class tagC, typeC, folderC, bundleC, bidC, identC;
-    if (!tagC) { tagC = objc_getClass("ISTagIcon"); typeC = objc_getClass("ISTypeIcon"); folderC = objc_getClass("ISGenericFolderIcon"); bundleC = objc_getClass("ISBundleIcon"); bidC = objc_getClass("ISBundleIdentifierIcon"); identC = objc_getClass("ISApplicationIdentityIcon"); }
+    static Class tagC, typeC, folderC, bundleC, bidC, identC, decoC, aliasC;
+    if (!tagC) { tagC = objc_getClass("ISTagIcon"); typeC = objc_getClass("ISTypeIcon"); folderC = objc_getClass("ISGenericFolderIcon"); bundleC = objc_getClass("ISBundleIcon"); bidC = objc_getClass("ISBundleIdentifierIcon"); identC = objc_getClass("ISApplicationIdentityIcon"); decoC = objc_getClass("ISDecoratedIcon"); aliasC = objc_getClass("ISAliasIcon"); }
+    NSMutableArray *badges = nil;
     Class c = object_getClass(icon);
+    for (int depth = 0; depth < 4 && icon && (c == decoC || c == aliasC); depth++, c = object_getClass(icon)) {
+        NSMutableArray *level = [NSMutableArray new];
+        for (id d in ((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("decorations"))) {
+            NSString *f = [d respondsToSelector:sel_registerName("identifier")] ? di_badge[((id (*)(id, SEL))objc_msgSend)(d, sel_registerName("identifier"))] : nil;
+            if (!f) return nil;
+            [level addObject:f];
+        }
+        if (!badges) badges = [NSMutableArray new];
+        [badges replaceObjectsInRange:NSMakeRange(0, 0) withObjectsFromArray:level];
+        if (c == aliasC && !((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("resolvedIcon"))) ((void (*)(id, SEL))objc_msgSend)(icon, sel_registerName("resolve"));
+        icon = ((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("icon"));
+    }
     NSString *file = nil, *key = nil;
     if (c == tagC) {
         NSString *cls = ((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("tagClass"));
+        if ([cls isEqual:@"com.apple.ostype"]) {
+            id t = ((id (*)(id, SEL, id, id, id))objc_msgSend)(objc_getClass("UTType"), sel_registerName("typeWithTag:tagClass:conformingToType:"), ((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("tag")), cls, nil);
+            key = ((id (*)(id, SEL))objc_msgSend)(t, sel_registerName("identifier"));
+            file = key ? di_uti[key] : nil;
+            return file ? di_icns(file, badges, @"ostype", key) : nil;
+        }
         if (![cls isEqual:@"public.filename-extension"]) return nil;
         key = [((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("tag")) lowercaseString];
         NSString *base = [icon respondsToSelector:sel_registerName("baseType")] ? ((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("baseType")) : nil;
@@ -59,7 +134,7 @@ static id di_sl(id icon) {
         key = ((id (*)(id, SEL))objc_msgSend)(icon, c == bidC ? sel_registerName("bundleIdentifier") : sel_registerName("identityString"));
         file = key ? di_app[key] : nil;
     }
-    return file ? di_icns(file, c == tagC ? @"tag" : (c == typeC || c == folderC) ? @"type" : @"app", key) : nil;
+    return file ? di_icns(file, badges, c == tagC ? @"tag" : (c == typeC || c == folderC) ? @"type" : @"app", key) : nil;
 }
 
 static id di_image(id sl, id d) {
@@ -97,11 +172,11 @@ static id di_image(id sl, id d) {
 @implementation TPS_DocIconFactory
 + (id)_iconForURL:(NSURL *)u {
     NSString *bid = di_bundle_id(u), *file = bid ? di_app[bid] : nil;
-    return (file ? di_icns(file, @"app", bid) : nil) ?: ZKOrig(id, u);
+    return (file ? di_icns(file, nil, @"app", bid) : nil) ?: ZKOrig(id, u);
 }
 + (id)_iconForURL:(NSURL *)u options:(unsigned long long)o {
     NSString *bid = di_bundle_id(u), *file = bid ? di_app[bid] : nil;
-    return (file ? di_icns(file, @"app", bid) : nil) ?: ZKOrig(id, u, o);
+    return (file ? di_icns(file, nil, @"app", bid) : nil) ?: ZKOrig(id, u, o);
 }
 @end
 
@@ -111,10 +186,12 @@ void docicons_install(void) {
     NSDictionary *map = [NSDictionary dictionaryWithContentsOfFile:[di_dir stringByAppendingPathComponent:@"docicons.plist"]];
     if (!map || !objc_getClass("ISConcreteIcon") || !objc_getClass("ISIcnsIcon")) { NSLog(@"tpsdocicons: no map or IconServices, not hooking"); return; }
     di_ext = map[@"ext"]; di_uti = map[@"uti"]; di_app = map[@"app"] ?: @{};
+    di_badge = @{@"com.apple.icon-decoration.badge.locked": @"doc-CoreTypes-LockedBadgeIcon.icns", @"com.apple.icon-decoration.system.alias": @"doc-CoreTypes-AliasBadgeIcon.icns",
+                 @"com.apple.icon-decoration.badge.private-folder": @"doc-CoreTypes-PrivateFolderBadgeIcon.icns", @"com.apple.icon-decoration.badge.drop-folder": @"doc-CoreTypes-DropFolderBadgeIcon.icns"};
     di_icons = [NSMutableDictionary new];
     @try { ZKSwizzle(TPS_DocIcon, ISConcreteIcon); ZKSwizzle(TPS_DocIconFactory, ISIconFactory); }
     @catch (NSException *e) { NSLog(@"tpsdocicons: install threw %@: %@", e.name, e.reason); return; }
-    NSLog(@"tpsdocicons: hooked (%lu extensions, %lu UTIs, %lu apps)", (unsigned long)di_ext.count, (unsigned long)di_uti.count, (unsigned long)di_app.count);
+    NSLog(@"tpsdocicons: hooked (%lu extensions, %lu UTIs, %lu apps, %lu badges)", (unsigned long)di_ext.count, (unsigned long)di_uti.count, (unsigned long)di_app.count, (unsigned long)di_badge.count);
 }
 
 static CGImageRef dt_generic_art(size_t w, size_t h) {

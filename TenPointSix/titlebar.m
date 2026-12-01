@@ -38,11 +38,21 @@ static BOOL tb_sl_rows(NSWindow *w) {
     NSString *k = tb_kind(w);
     return k && ![k isEqualToString:@"app-toolbar"] && !iw_criteria_sheet(w);
 }
-static const CGFloat kTitleRow = 22, kToolbarRow = 32, kLightsTop = 4, kLightsX = 7, kLightsPitch = 21;
+static const CGFloat kTitleRow = 22, kToolbarRow = 32, kLightsTop = 4, kLightsX = 8, kLightsPitch = 21;
 
 static BOOL tb_hover(NSView *button) {
     for (NSView *v = button.superview; v; v = v.superview)
         if ([v respondsToSelector:@selector(_mouseInGroup:)]) return ((BOOL (*)(id, SEL, id))objc_msgSend)(v, @selector(_mouseInGroup:), button);
+    return NO;
+}
+
+static BOOL tb_key_look(NSWindow *w) {
+    SEL fw = NSSelectorFromString(@"_windowForToolbar"), sk = NSSelectorFromString(@"_sharesParentKeyState");
+    Class fs = objc_getClass("NSToolbarFullScreenWindow");
+    if (fs && [w isKindOfClass:fs] && [w respondsToSelector:fw]) w = ((id (*)(id, SEL))objc_msgSend)(w, fw);
+    if (!w) return NO;
+    if (w.isKeyWindow || (w.attachedSheet && tb_key_look(w.attachedSheet))) return YES;
+    for (NSWindow *c in w.childWindows) if ([c respondsToSelector:sk] && ((BOOL (*)(id, SEL))objc_msgSend)(c, sk) && tb_key_look(c)) return YES;
     return NO;
 }
 
@@ -53,9 +63,9 @@ static NSString *tb_art(NSButtonCell *cell, NSView *view) {
     if (b == 25 && [cell respondsToSelector:@selector(isEdited)] && ((BOOL (*)(id, SEL))objc_msgSend)(cell, @selector(isEdited)))
         kind = @"closedirty";
     NSWindow *w = view.window;
-    BOOL appActive = NSApp.isActive;
-    NSString *state = !cell.isEnabled ? @"disabled" : cell.isHighlighted ? @"pressed" : tb_hover(view) ? @"rollover"
-                    : appActive && w.isKeyWindow ? @"active" : appActive && w.isMainWindow ? @"activenokey" : @"inactive";
+    BOOL live = cell.isEnabled || (b == 25 && iw_criteria_sheet(w.attachedSheet));
+    NSString *state = !live ? @"disabled" : cell.isHighlighted ? @"pressed" : tb_hover(view) ? @"rollover"
+                    : NSApp.isActive && tb_key_look(w) ? @"active" : @"inactive";
     return [NSString stringWithFormat:@"tl-%@-%@", kind, state];
 }
 
@@ -63,6 +73,7 @@ static NSString *tb_art(NSButtonCell *cell, NSView *view) {
 @implementation TPS__NSThemeWidgetCell
 - (BOOL)wantsUpdateLayerInView:(NSView *)v { return tb_art(self, v) ? NO : ZKOrig(BOOL, v); }
 - (BOOL)_needRedrawOnWindowChangedKeyState { return YES; }
+- (int)_vibrancyBlendModeForControlView:(NSView *)v { return tb_art(self, v) ? 0 : ZKOrig(int, v); }
 - (void)drawWithFrame:(NSRect)f inView:(NSView *)v {
     NSString *art = tb_art(self, v);
     NSImage *img = art ? [TPSCarousel pixelArt:art] : nil;
@@ -223,8 +234,15 @@ static void tb_background(NSView *bar) {
 - (void)layout { ZKOrig(void); tb_background(self); tb_title(self); }
 @end
 
+@interface TPS_NSSheetEffectDimmingView : NSView @end
+@implementation TPS_NSSheetEffectDimmingView
+- (void)viewDidMoveToWindow { ZKOrig(void); if (tb_kind(self.window)) self.hidden = YES; }
+- (void)setHidden:(BOOL)h { ZKOrig(void, h || tb_kind(self.window) != nil); }
+@end
+
 void titlebar_install(void) {
-    struct { const char *name; BOOL ok; } r[6] = {
+    struct { const char *name; BOOL ok; } r[7] = {
+        {"NSSheetEffectDimmingView", objc_getClass("NSSheetEffectDimmingView") && ZKSwizzle(TPS_NSSheetEffectDimmingView, NSSheetEffectDimmingView)},
         {"NSThemeDocumentButton", objc_getClass("NSThemeDocumentButton") && ZKSwizzle(TPS_NSThemeDocumentButton, NSThemeDocumentButton)},
         {"_NSThemeWidgetCell", objc_getClass("_NSThemeWidgetCell") && ZKSwizzle(TPS__NSThemeWidgetCell, _NSThemeWidgetCell)},
         {"_NSThemeWidget", objc_getClass("_NSThemeWidget") && ZKSwizzle(TPS__NSThemeWidget, _NSThemeWidget)},
@@ -232,6 +250,6 @@ void titlebar_install(void) {
         {"NSThemeFrame", objc_getClass("NSThemeFrame") && ZKSwizzle(TPS_NSThemeFrame, NSThemeFrame)},
         {"NSTitlebarView", objc_getClass("NSTitlebarView") && ZKSwizzle(TPS_NSTitlebarView, NSTitlebarView)}};
     NSMutableString *m = [NSMutableString stringWithString:@"install: titlebar"];
-    for (int i = 0; i < 6; i++) [m appendFormat:@" %s %@", r[i].name, r[i].ok ? @"OK" : @"FAILED"];
+    for (int i = 0; i < 7; i++) [m appendFormat:@" %s %@", r[i].name, r[i].ok ? @"OK" : @"FAILED"];
     tb_log(m);
 }

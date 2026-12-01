@@ -51,7 +51,7 @@ final class TPSNode: NSObject {
 
 enum CoverFlowGeometry {
     static let coverSize: CGFloat = 100
-    static let flowPaneHeight: CGFloat = 215
+    static let flowPaneHeight: CGFloat = 180
     static let floorFromBottom: CGFloat = 88
     static let flowMinHeight: CGFloat = 180
     static let listMinHeight: CGFloat = 128
@@ -60,7 +60,7 @@ enum CoverFlowGeometry {
     static let sideAngle: CGFloat = 60
     private static let quad: CGFloat = 500
     private static let cellMargin: CGFloat = 90
-    private static let firstSideWorld: CGFloat = 455
+    private static let sideGapWorld: CGFloat = 425
     private static let sideDepthWorld: CGFloat = 375
     private static let zScreen: CGFloat = 1.8897352
     private static let m34Coeff: CGFloat = 1.0583493
@@ -70,7 +70,6 @@ enum CoverFlowGeometry {
     static func cameraDZ(_ c: CGFloat) -> CGFloat { 250 * zScreen * (c + infoSpace) / c }
     static func perspective(_ c: CGFloat) -> CGFloat { -m34Coeff / (c + infoSpace) }
     static let cellMarginWorld: CGFloat = cellMargin
-    private static var sideGapWorld: CGFloat { firstSideWorld - cellMargin }
 
     struct Placement { let position: CGPoint; let transform: CATransform3D; let zPosition: CGFloat }
 
@@ -85,18 +84,25 @@ enum CoverFlowGeometry {
 
     static func placement(_ l: Layout, offset: CGFloat, viewSize: CGSize, cover c: CGFloat) -> Placement {
         let s = s(c), d = cameraDZ(c) * s, zp = l.z * s
-        let x = viewSize.width / 2 + (l.x - offset) * s * d / (d - zp)
-        var t = CATransform3DIdentity
-        t.m34 = perspective(c)
-        t = CATransform3DTranslate(t, 0, 0, zp)
+        let vx = viewSize.width / 2, vy = viewSize.height / 2
+        let ux = (l.x - offset) * s, uy = floorFromBottom - vy, k = d / (d - zp)
+        let pos = CGPoint(x: vx + ux * k, y: vy + uy * k)
+        var p = CATransform3DIdentity
+        p.m34 = perspective(c)
+        var t = CATransform3DConcat(p, CATransform3DMakeTranslation(vx - pos.x, vy - pos.y, 0))
+        t = CATransform3DTranslate(t, ux, uy, zp)
         t = CATransform3DRotate(t, l.rot * .pi / 180, 0, 1, 0)
         t = CATransform3DScale(t, c / coverSize, c / coverSize, 1)
-        return Placement(position: CGPoint(x: x, y: floorFromBottom), transform: t,
-                         zPosition: 1000 + l.z - abs(l.x - offset) / cellMargin)
+        return Placement(position: pos, transform: t, zPosition: 1000 + l.z - abs(l.x - offset) / cellMargin)
     }
 
     static func visiblePerSide(width: CGFloat, cover c: CGFloat) -> Int {
-        max(1, Int(floor((250 * width / c - 425) / 90)))
+        min(200, max(8, Int(floor((250 * width / c - sideGapWorld) / cellMargin))))
+    }
+
+    static func fog(_ dx: CGFloat, perSide n: Int) -> Float {
+        let t = abs(dx) / ((CGFloat(n) + 0.5) * cellMargin + sideGapWorld)
+        return Float(min(1, t * t))
     }
 }
 
@@ -126,7 +132,7 @@ func tpsWorkspaceIcon(_ u: URL, size: CGFloat = 128) -> NSImage {
     return ic
 }
 
-private let tpsItemKeys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey, .localizedTypeDescriptionKey, .isDirectoryKey, .contentTypeKey]
+private let tpsItemKeys: [URLResourceKey] = [.contentModificationDateKey, .attributeModificationDateKey, .fileSizeKey, .localizedTypeDescriptionKey, .isDirectoryKey, .contentTypeKey, .localizedNameKey]
 private let tpsDateFormat: DateFormatter = { let f = DateFormatter(); f.dateStyle = .medium; f.timeStyle = .short; return f }()
 func tpsItem(_ u: URL) -> TPSItem {
     let rv = try? u.resourceValues(forKeys: Set(tpsItemKeys))
@@ -138,7 +144,8 @@ func tpsItem(_ u: URL) -> TPSItem {
         if let p = placeholder { icon = p; pending = true }
         else { let ic = tpsWorkspaceIcon(u); tpsIconCache.setObject(ic, forKey: key); icon = ic }
     }
-    let it = TPSItem(icon: icon ?? NSImage(), name: u.lastPathComponent, modified: rv?.contentModificationDate.map { tpsDateFormat.string(from: $0) } ?? "",
+    let it = TPSItem(icon: icon ?? NSImage(), name: rv?.localizedName ?? u.lastPathComponent,
+                     modified: rv?.contentModificationDate.map { tpsDateFormat.string(from: $0) } ?? "",
                      size: isDir ? "--" : (rv?.fileSize.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? ""),
                      kind: rv?.localizedTypeDescription ?? (isDir ? "Folder" : ""), url: u as NSURL, isDir: isDir,
                      modDate: rv?.contentModificationDate, sizeBytes: isDir ? -1 : Int64(rv?.fileSize ?? 0))
@@ -146,17 +153,19 @@ func tpsItem(_ u: URL) -> TPSItem {
     return it
 }
 struct TPSStamp: Equatable {
-    var mtime = 0.0, size: Int64 = -1
-    static func == (a: Self, b: Self) -> Bool { a.size == b.size && abs(a.mtime - b.mtime) < 1e-6 }
+    var mtime = 0.0, ctime = 0.0, size: Int64 = -1
+    static func == (a: Self, b: Self) -> Bool { a.size == b.size && abs(a.mtime - b.mtime) < 1e-6 && abs(a.ctime - b.ctime) < 1e-6 }
 }
-private let tpsStampKeys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey, .isDirectoryKey]
+private let tpsStampKeys: Set<URLResourceKey> = [.contentModificationDateKey, .attributeModificationDateKey, .fileSizeKey, .isDirectoryKey]
 func tpsStamp(_ rv: URLResourceValues?) -> TPSStamp {
-    TPSStamp(mtime: rv?.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0, size: rv?.isDirectory == true ? -1 : Int64(rv?.fileSize ?? -1))
+    TPSStamp(mtime: rv?.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0, ctime: rv?.attributeModificationDate?.timeIntervalSinceReferenceDate ?? 0,
+             size: rv?.isDirectory == true ? -1 : Int64(rv?.fileSize ?? -1))
 }
 func tpsStatStamp(_ u: URL) -> TPSStamp {
     var st = stat()
     guard u.withUnsafeFileSystemRepresentation({ $0.map { stat($0, &st) == 0 } ?? false }) else { return TPSStamp() }
     return TPSStamp(mtime: Double(st.st_mtimespec.tv_sec) - 978_307_200 + Double(st.st_mtimespec.tv_nsec) * 1e-9,
+                    ctime: Double(st.st_ctimespec.tv_sec) - 978_307_200 + Double(st.st_ctimespec.tv_nsec) * 1e-9,
                     size: st.st_mode & S_IFMT == S_IFDIR ? -1 : st.st_size)
 }
 func tpsReused(_ pool: [String: TPSItem], _ u: URL, listed: Bool) -> TPSItem? {
@@ -290,7 +299,6 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
     @objc private(set) var offset: CGFloat = 0
     private var reordering = false
     private var layouts: [CoverFlowGeometry.Layout] = []
-    private var bg: CAGradientLayer?
     private var covers: [CALayer?] = []
     private var nameLayer: CATextLayer?
 
@@ -299,13 +307,8 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
 
     private func setup() {
         wantsLayer = true
+        clipsToBounds = true
         layer?.backgroundColor = NSColor.black.cgColor
-        let g = CAGradientLayer()
-        g.frame = bounds
-        g.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-        g.colors = [NSColor(white: 0.10, alpha: 1).cgColor, NSColor.black.cgColor]
-        g.startPoint = CGPoint(x: 0.5, y: 1); g.endPoint = CGPoint(x: 0.5, y: 0)
-        layer?.addSublayer(g); bg = g
         let nl = CATextLayer()
         nl.alignmentMode = .center
         nl.foregroundColor = NSColor.white.cgColor
@@ -324,7 +327,7 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
     }
     private var grip: CALayer?
 
-    override func layout() { super.layout(); bg?.frame = bounds; positionAll() }
+    override func layout() { super.layout(); positionAll() }
 
     func update(images: [NSImage], names: [String], urls: [URL?], selecting new: Int, anchored: Bool = false) {
         let key = { (u: URL?) in u?.path ?? "" }
@@ -434,10 +437,7 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
         reflContainer.addSublayer(reflImage)
         let fade = CAGradientLayer()
         fade.frame = reflContainer.bounds
-        fade.colors = [NSColor.black.withAlphaComponent(0.5).cgColor,
-                       NSColor.black.withAlphaComponent(0.72).cgColor,
-                       NSColor.black.cgColor]
-        fade.locations = [0, 0.85, 1]
+        fade.colors = [NSColor.black.withAlphaComponent(0.6).cgColor, NSColor.black.cgColor]
         fade.startPoint = CGPoint(x: 0.5, y: 1); fade.endPoint = CGPoint(x: 0.5, y: 0)
         reflContainer.addSublayer(fade)
         container.addSublayer(reflContainer)
@@ -461,8 +461,10 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
         let visPerSide = CoverFlowGeometry.visiblePerSide(width: w, cover: c)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         let mid = offset / CoverFlowGeometry.cellMarginWorld
-        for i in covers.indices where covers[i] != nil && abs(CGFloat(i) - mid) > CGFloat(visPerSide) + 12 {
-            covers[i]?.removeFromSuperlayer(); covers[i] = nil
+        for i in covers.indices where covers[i] != nil {
+            let d = abs(CGFloat(i) - mid)
+            if d > CGFloat(visPerSide) + 12 { covers[i]?.removeFromSuperlayer(); covers[i] = nil }
+            else if d > CGFloat(visPerSide) + 2 { covers[i]?.isHidden = true }
         }
         let lo = max(0, Int(floor(mid)) - visPerSide - 2), hi = min(min(covers.count, layouts.count) - 1, Int(ceil(mid)) + visPerSide + 2)
         for i in stride(from: lo, through: hi, by: 1) {
@@ -474,8 +476,7 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
             cover.isHidden = abs(CGFloat(i) - mid) > CGFloat(visPerSide) + 0.5
             let p = CoverFlowGeometry.placement(layouts[i], offset: offset, viewSize: bounds.size, cover: c)
             cover.position = p.position; cover.transform = p.transform; cover.zPosition = p.zPosition
-            let t = min(1, abs(p.position.x - w / 2) / max(1, w / 2))
-            cover.sublayers?.first { $0.name == "fog" }?.opacity = Float(min(1, t * t * 2.0))
+            cover.sublayers?.first { $0.name == "fog" }?.opacity = CoverFlowGeometry.fog(layouts[i].x - offset, perSide: visPerSide)
         }
         if let g = grip, let img = g.contents as? NSImage {
             g.frame = CGRect(x: floor((w - img.size.width) * 0.5), y: 5, width: img.size.width, height: img.size.height)
@@ -621,8 +622,20 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
 
     private func coverIndex(at e: NSEvent) -> Int {
         let p = convert(e.locationInWindow, from: nil)
-        var best = selectedIndex, bestDx = CGFloat.greatestFiniteMagnitude
-        for (i, c) in covers.enumerated() { guard let c, !c.isHidden else { continue }; let dx = abs(c.position.x - p.x); if dx < bestDx { bestDx = dx; best = i } }
+        var best = selectedIndex, bestD = CGFloat.greatestFiniteMagnitude
+        let shown = covers.indices.filter { covers[$0]?.isHidden == false }.sorted { covers[$0]!.zPosition > covers[$1]!.zPosition }
+        for i in shown {
+            let c = covers[i]!, t = c.transform, r = c.sublayers?.first { $0.name == "fog" }?.frame ?? c.bounds
+            let ax = c.anchorPoint.x * c.bounds.width, ay = c.anchorPoint.y * c.bounds.height
+            let q = [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)].map { v -> CGPoint in
+                let x = v.x - ax, y = v.y - ay, w = x * t.m14 + y * t.m24 + t.m44
+                return CGPoint(x: c.position.x + (x * t.m11 + y * t.m21 + t.m41) / w, y: c.position.y + (x * t.m12 + y * t.m22 + t.m42) / w)
+            }
+            let s = (0..<4).map { k -> CGFloat in let a = q[k], b = q[(k + 1) % 4]; return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) }
+            if s.allSatisfy({ $0 >= 0 }) || s.allSatisfy({ $0 <= 0 }) { return i }
+            let d = max(q.map(\.x).min()! - p.x, p.x - q.map(\.x).max()!, 0)
+            if d < bestD { bestD = d; best = i }
+        }
         return best
     }
 
