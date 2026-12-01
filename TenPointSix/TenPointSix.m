@@ -63,7 +63,7 @@ static void tenpointsix_load(void) {
             if (([NSBundle.mainBundle.bundlePath hasSuffix:@".app"] || [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.appkit.xpc.openAndSavePanelService"]) && !tps_skip("caret"))
                 caret_install();
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.SystemProfiler"]) { aboutmac_install(); return; }
-            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock"]) { stacks_install(); docicons_install(); docthumbs_install(); return; }
+            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock"]) { stacks_install(); docicons_install(); docthumbs_install(); if (!tps_skip("beachball")) beachball_install(); return; }
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock.helper"]) { if (!tps_skip("dockmenu")) dockmenu_install(); return; }
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock.extra"]) { docktiles_install(); return; }
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.quicklook.QuickLookUIService"]) { if (!tps_skip("scrollers")) { growbox_scrollers_install(); qlpdf_install(); } if (!tps_skip("qlbuttons")) qlbuttons_install(); return; }

@@ -8,6 +8,7 @@ BOOL tps_skip(const char *module);
 #import <stdio.h>
 #import <time.h>
 #import <dlfcn.h>
+#import <ptrauth.h>
 #import <mach-o/dyld.h>
 #import <QuartzCore/QuartzCore.h>
 #import <CoreServices/CoreServices.h>
@@ -633,6 +634,9 @@ static BOOL cv_service;
 static BOOL sp_fwin(NSView *v);
 #define CV_OFF(v) (cv_service && !sp_fwin(v))
 static NSColor *cv_rgb(unsigned c) { return [NSColor colorWithSRGBRed:(c >> 16) / 255.0 green:((c >> 8) & 255) / 255.0 blue:(c & 255) / 255.0 alpha:1]; }
+static id lv_kv(id o, NSString *k);
+static NSInteger lv_row_label(NSTableRowView *rv);
+static void lv_draw_label(NSView *v, NSRect r, NSInteger label, CGFloat radius);
 
 static NSFont *cv_font(void) {
     static NSFont *f;
@@ -666,6 +670,8 @@ static void cv_style_row(NSTableRowView *row) {
             NSString *art = !row.selected ? @"column-arrow" : row.emphasized ? @"column-arrow-selected" : @"column-arrow-selected-gray";
             NSImageView *iv = (NSImageView *)v;
             iv.image = [TPSCarousel pixelArt:art];
+            CGFloat a = lv_row_label(row) > 0 ? 0 : 1;
+            if (iv.alphaValue != a) iv.alphaValue = a;
             iv.imageScaling = NSImageScaleNone;
             iv.frame = NSMakeRect(w - ar - 7, flip ? ay : kColRow - ay - 7, 7, 7);
         } else if (v.class == NSView.class) {
@@ -801,13 +807,55 @@ static NSRect cv_preview_corner(NSScrollView *s) {
 }
 @end
 
+static BOOL cv_art_px(NSString *name, uint8_t px[7][7][4]) {
+    CGImageRef im = [[TPSCarousel art:name] CGImageForProposedRect:NULL context:nil hints:nil];
+    if (!im || CGImageGetWidth(im) != 7 || CGImageGetHeight(im) != 7) return NO;
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef c = CGBitmapContextCreate(px, 7, 7, 8, 28, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(cs);
+    if (!c) return NO;
+    CGContextDrawImage(c, CGRectMake(0, 0, 7, 7), im);
+    CGContextRelease(c);
+    return YES;
+}
+static void cv_arrow(NSTableRowView *row, NSRect f, NSString *name, unsigned bg) {
+    static uint8_t masks[2][7][7][4];
+    static int have[2];
+    BOOL act = [name isEqualToString:@"column-arrow-selected"];
+    uint8_t (*mask)[7][4] = masks[act], p[7][7][4];
+    CGFloat mb = act ? 0x38 : 0xd4, mi = act ? 0xff : 0x51;
+    if (!have[act]) have[act] = cv_art_px(act ? @"column-arrow-selected" : @"column-arrow-selected-gray", mask) ? 1 : -1;
+    if (have[act] < 0 || !cv_art_px(name, p)) return;
+    CGFloat b[3] = {(bg >> 16) / 255.0, ((bg >> 8) & 255) / 255.0, (bg & 255) / 255.0};
+    for (int y = 0; y < 7; y++) for (int x = 0; x < 7; x++) {
+        CGFloat a = mask[y][x][3] ? MAX(0, MIN(1, (mb - mask[y][x][0]) / (mb - mi))) : 0, g[3];
+        if (a <= 0 || !p[y][x][3]) continue;
+        for (int k = 0; k < 3; k++) g[k] = MAX(0, MIN(1, (p[y][x][k] / 255.0 - (1 - a) * b[k]) / a));
+        [[NSColor colorWithSRGBRed:g[0] green:g[1] blue:g[2] alpha:a] setFill];
+        NSRectFillUsingOperation(NSMakeRect(NSMinX(f) + x, row.isFlipped ? NSMinY(f) + y : NSMaxY(f) - y - 1, 1, 1), NSCompositingOperationSourceOver);
+    }
+}
+static void cv_label(NSTableRowView *row, BOOL sel) {
+    NSInteger label = lv_row_label(row);
+    if (label < 1 || label > 7) return;
+    NSRect b = row.bounds;
+    CGFloat w = NSWidth(b), h = MIN(kColRow, NSHeight(b)) - 1, d = MIN(h, 17), y = row.isFlipped ? 0 : NSHeight(b) - h;
+    NSRect r = sel ? NSInsetRect(NSMakeRect(w - d, y + (h - d) / 2, d, d), 1, 1) : NSMakeRect(24, y, w - 25, h);
+    lv_draw_label(row, r, label, NSHeight(r) / 2);
+    for (NSView *v in row.subviews)
+        if ([v isKindOfClass:NSImageView.class])
+            cv_arrow(row, v.frame, !sel ? @"column-arrow" : row.emphasized ? @"column-arrow-selected" : @"column-arrow-selected-gray", !sel ? 0xffffff : row.emphasized ? 0x3875d7 : 0xd4d4d4);
+}
 @interface TPS_TColumnRowView : NSTableRowView @end
 @implementation TPS_TColumnRowView
 - (void)drawSelectionInRect:(NSRect)r {
     [cv_rgb(self.emphasized ? 0x3875d7 : 0xd4d4d4) setFill];
     NSRect b = self.bounds;
     NSRectFill(NSMakeRect(0, self.isFlipped ? 0 : b.size.height - kColBand, b.size.width, kColBand));
+    cv_label(self, YES);
 }
+- (void)drawBackgroundInRect:(NSRect)r { ZKOrig(void, r); if (!self.selected) cv_label(self, NO); }
+- (void)didAddSubview:(NSView *)v { ZKOrig(void, v); if ([v isKindOfClass:NSTableCellView.class]) self.needsDisplay = YES; }
 - (void)layout { ZKOrig(void); cv_style_row(self); }
 - (void)setSelected:(BOOL)s { ZKOrig(void, s); cv_style_row(self); }
 - (void)setEmphasized:(BOOL)e { ZKOrig(void, e); cv_style_row(self); }
@@ -831,6 +879,8 @@ static CGFloat tps_badge_room(NSView *cell, NSView *title, CGFloat x) {
     NSView *icon = self.imageView ?: nil;
     for (NSView *v in self.subviews) if (!icon && ([v isKindOfClass:NSImageView.class] || (fki && [v isKindOfClass:fki])) && NSMinX(v.frame) < 20) icon = v;
     if (icon) icon.frame = NSMakeRect(0, flip ? 0 : h - 16, 16, 16);
+    NSView *dots = lv_kv(self, @"tagsImageView");
+    if ([dots isKindOfClass:NSView.class] && dots.alphaValue > 0) dots.alphaValue = 0;
     for (NSView *v in self.subviews) if ([v isKindOfClass:NSTextField.class]) {
         NSTextField *t = (NSTextField *)v;
         if (t.font != cv_font()) t.font = cv_font();
@@ -4752,9 +4802,41 @@ static void lv_band(NSTableRowView *rv) {
     CGFloat h = MIN(kListBand, NSHeight(rv.bounds));
     NSRectFill(NSMakeRect(0, rv.isFlipped ? 0 : NSHeight(rv.bounds) - h, NSWidth(rv.bounds), h));
 }
+
+static char kLvLabel;
+static NSInteger lv_row_label(NSTableRowView *rv) {
+    for (NSView *c in rv.subviews) if (lv_is(c, "TListNameCellView")) return [objc_getAssociatedObject(c, &kLvLabel) integerValue];
+    return 0;
+}
+static void lv_draw_label(NSView *v, NSRect r, NSInteger label, CGFloat radius) {
+    static NSAppearance *aqua;
+    SEL s = NSSelectorFromString(@"_drawInRect:context:options:");
+    if (!aqua) aqua = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+    if (![aqua respondsToSelector:s]) return;
+    r = NSMakeRect(floor(NSMinX(r)), floor(NSMinY(r)), ceil(NSWidth(r)), ceil(NSHeight(r)));
+    NSDictionary *o = @{@"widget": @"StyledRects", @"kCUIVariantKey": @"kCUIVariantStyledRectsLabel", @"value": @(label), @"state": @"normal",
+                        @"Rectangles": @[@(NSMinX(r)), @(NSMinY(r)), @(NSWidth(r)), @(NSHeight(r))], @"CurveRadius": @(radius), @"is.flipped": @(v.isFlipped)};
+    ((void (*)(id, SEL, NSRect, CGContextRef, id))objc_msgSend)(aqua, s, r, NSGraphicsContext.currentContext.CGContext, o);
+}
+static void lv_row_label_draw(NSTableRowView *rv, BOOL disc) {
+    NSInteger label = lv_row_label(rv);
+    NSOutlineView *ov = (NSOutlineView *)rv.superview;
+    NSInteger row = label > 0 && label < 8 && lv_is(ov, "TListView") ? [ov rowForView:rv] : -1;
+    if (row < 0) return;
+    NSRect rr = [ov rectOfRow:row];
+    NSUInteger oc = [ov.tableColumns indexOfObject:ov.outlineTableColumn];
+    CGFloat x = oc != NSNotFound ? NSMinX([ov frameOfCellAtColumn:oc row:row]) - 22
+                                 : NSMinX(rr) + [ov levelForRow:row] * ov.indentationPerLevel + 4, h = NSHeight(rr) - 1, d = MIN(h, 17), end = x;
+    for (NSInteger c = ov.numberOfColumns - 1; c >= 0; c--) if (!ov.tableColumns[c].hidden) { end = NSMaxX([ov rectOfColumn:c]); break; }
+    NSRect r = disc ? NSMakeRect(x, NSMinY(rr) + (h - d) / 2, d, d) : NSMakeRect(x, NSMinY(rr), end - x, h);
+    lv_draw_label(rv, [rv convertRect:r fromView:ov], label, ceil(NSHeight(r)) / 2);
+}
+
 @interface TPS_TListRowView : NSTableRowView @end
 @implementation TPS_TListRowView
-- (void)drawSelectionInRect:(NSRect)r { lv_band(self); }
+- (void)drawBackgroundInRect:(NSRect)r { ZKOrig(void, r); if (!self.selected) lv_row_label_draw(self, NO); }
+- (void)drawSelectionInRect:(NSRect)r { lv_band(self); lv_row_label_draw(self, YES); }
+- (void)didAddSubview:(NSView *)v { ZKOrig(void, v); if (lv_is(v, "TListNameCellView")) self.needsDisplay = YES; }
 @end
 
 @interface TPSListHeaderBack : NSView @end
@@ -4866,9 +4948,18 @@ static NSTextField *lv_title(NSView *cell) { id t = lv_kv(cell, @"titleTextField
         NSRect r = NSMakeRect(NSMinX(icon.frame), self.isFlipped ? 2 : NSHeight(self.bounds) - 2 - 16, 16, 16);
         if (!NSEqualRects(icon.frame, r)) icon.frame = r;
     }
+    NSView *dots = lv_kv(self, @"tagsImageView");
+    if ([dots isKindOfClass:NSView.class] && dots.alphaValue > 0 && lv_list(self)) dots.alphaValue = 0;
     NSTextField *t = lv_title(self);
     lv_place(t, self, kRowCaps, kNameX, MAX(2, tps_badge_room(self, t, kNameX)));
     lv_apply(self);
+}
+- (void)setTags:(const void *)tags {
+    ZKOrig(void, tags);
+    const int *const *v = tags;
+    int label = v && v[1] > v[0] ? v[1][-1] : 0;
+    objc_setAssociatedObject(self, &kLvLabel, label > 0 && label < 8 ? @(label) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if ([self.superview isKindOfClass:NSTableRowView.class]) { self.superview.needsDisplay = YES; self.superview.needsLayout = YES; }
 }
 @end
 
@@ -4936,37 +5027,93 @@ static NSColor *gv_fill(id<TPSBubble> b) {
     BOOL on = [b _isActive] || [b isDragItem];
     return lv_rgb([b isDimmed] ? (on ? 0x7ca4e5 : 0xdddddd) : (on ? 0x3875d7 : 0xcccccc));
 }
+static const char kGvLab, kGvLabel;
+static NSInteger gv_label(NSView *iv) { return [objc_getAssociatedObject(iv, &kGvLabel) integerValue]; }
+static CALayer *gv_layer(NSView *iv, const char *key, CGFloat z) {
+    CALayer *l = objc_getAssociatedObject(iv, key);
+    if (!l) {
+        l = [CALayer layer];
+        l.zPosition = z;
+        l.actions = @{@"position": NSNull.null, @"bounds": NSNull.null, @"hidden": NSNull.null, @"backgroundColor": NSNull.null, @"cornerRadius": NSNull.null, @"contents": NSNull.null};
+        objc_setAssociatedObject(iv, key, l, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (l.superlayer != iv.layer) [iv.layer insertSublayer:l atIndex:0];
+    return l;
+}
+static NSRect gv_cap_rect(NSView *iv, NSView *b, BOOL *one, NSRect *lab) {
+    NSRect bf = [iv convertRect:b.bounds fromView:b];
+    BOOL o = NSHeight(bf) <= 20;
+    CGFloat W = NSWidth(iv.bounds), w = NSWidth(bf) + 10;
+    id a = [(id<TPSBubble>)b attrString];
+    if (o && [a isKindOfClass:NSAttributedString.class]) w = MIN(w, ceil([(NSAttributedString *)a size].width) + 16);
+    w = MIN(MAX(w, NSWidth(bf)), W);
+    CGFloat x = MAX(0, MIN(NSMinX(bf) + round((NSWidth(bf) - w) / 2), W - w));
+    NSRect c = NSMakeRect(x, NSMinY(bf) + 1, w, NSHeight(bf) - 2);
+    if (one) *one = o;
+    if (lab) *lab = NSZeroRect;
+    if (!gv_label(iv)) return c;
+    NSRect l = NSMakeRect(NSMinX(c) - 1, NSMinY(c) - 1, NSWidth(c), NSHeight(c) + 1);
+    if (lab) *lab = l;
+    return NSOffsetRect(NSInsetRect(l, 3, 3), 0.5, 0);
+}
 static void gv_cap_sync(NSView *iv) {
     if (!gv_win(iv)) return;
     NSView *b = [(id<TPSIconView>)iv titleBubbleView];
     id<TPSBubble> me = (id)b;
-    CALayer *cap = objc_getAssociatedObject(iv, &kGvCap);
-    if (!(iv.layer && b.superview == iv && !b.hidden && [me showBubble] && [(id<TPSIconView>)iv isTitleOnBottom] && !NSIsEmptyRect(b.frame))) { cap.hidden = YES; return; }
-    if (!cap) {
-        cap = [CALayer layer];
-        cap.zPosition = -1;
-        cap.actions = @{@"position": NSNull.null, @"bounds": NSNull.null, @"hidden": NSNull.null, @"backgroundColor": NSNull.null, @"cornerRadius": NSNull.null};
-        objc_setAssociatedObject(iv, &kGvCap, cap, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CALayer *cap = objc_getAssociatedObject(iv, &kGvCap), *lab = objc_getAssociatedObject(iv, &kGvLab);
+    NSInteger label = gv_label(iv);
+    BOOL on = iv.layer && b.superview == iv && !b.hidden && [(id<TPSIconView>)iv isTitleOnBottom] && !NSIsEmptyRect(b.frame), sel = on && [me showBubble];
+    if (!on || !label) lab.hidden = YES;
+    if (!sel) cap.hidden = YES;
+    if (!sel && !(on && label)) return;
+    BOOL one;
+    NSRect l, c = gv_cap_rect(iv, b, &one, &l);
+    if (label) {
+        lab = gv_layer(iv, &kGvLab, -2);
+        lab.frame = [iv convertRectToLayer:l];
+        CGFloat rad = one ? NSHeight(l) / 2 : MIN(8, NSHeight(l) / 2), sc = iv.window.backingScaleFactor ?: 2;
+        NSString *key = [NSString stringWithFormat:@"%ld %@ %g %g", (long)label, NSStringFromSize(l.size), rad, sc];
+        if (![[lab valueForKey:@"tpsKey"] isEqual:key]) {
+            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            CGContextRef c = CGBitmapContextCreate(NULL, (size_t)ceil(NSWidth(l) * sc), (size_t)ceil(NSHeight(l) * sc), 8, 0, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+            CGColorSpaceRelease(cs);
+            if (c) {
+                CGContextScaleCTM(c, sc, sc);
+                [NSGraphicsContext saveGraphicsState];
+                NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:c flipped:NO];
+                lv_draw_label(nil, NSMakeRect(0, 0, NSWidth(l), NSHeight(l)), label, rad);
+                [NSGraphicsContext restoreGraphicsState];
+                CGImageRef im = CGBitmapContextCreateImage(c);
+                CGContextRelease(c);
+                lab.contents = CFBridgingRelease(im);
+                lab.contentsScale = sc;
+                [lab setValue:key forKey:@"tpsKey"];
+            }
+        }
+        lab.hidden = NO;
     }
-    if (cap.superlayer != iv.layer) [iv.layer insertSublayer:cap atIndex:0];
-    NSRect bf = [iv convertRect:b.bounds fromView:b];
-    BOOL one = NSHeight(bf) <= 20;
-    CGFloat W = NSWidth(iv.bounds), w = NSWidth(bf) + 10;
-    id a = [me attrString];
-    if (one && [a isKindOfClass:NSAttributedString.class]) w = MIN(w, ceil([(NSAttributedString *)a size].width) + 16);
-    w = MIN(MAX(w, NSWidth(bf)), W);
-    CGFloat x = MAX(0, MIN(NSMinX(bf) + round((NSWidth(bf) - w) / 2), W - w));
-    NSRect c = NSMakeRect(x, NSMinY(bf) + 1, w, NSHeight(bf) - 2);
-    cap.frame = [iv convertRectToLayer:c];
-    cap.cornerRadius = one ? NSHeight(c) / 2 : MIN(8, NSHeight(c) / 2);
-    cap.backgroundColor = gv_fill(me).CGColor;
-    cap.hidden = NO;
-    static int n; if (n < 8) { n++; lv_log([NSString stringWithFormat:@"grid cap: bubble %@ cell %.0f -> %@ active %d dimmed %d", NSStringFromRect(bf), W, NSStringFromRect(c), [me _isActive], [me isDimmed]]); }
+    if (sel) {
+        cap = gv_layer(iv, &kGvCap, -1);
+        cap.frame = [iv convertRectToLayer:c];
+        cap.cornerRadius = one ? NSHeight(c) / 2 : MIN(8, NSHeight(c) / 2);
+        cap.backgroundColor = gv_fill(me).CGColor;
+        cap.hidden = NO;
+    }
+    static int n; if (n < 8) { n++; lv_log([NSString stringWithFormat:@"grid cap: bubble %@ cell %.0f -> %@ label %ld %@ active %d dimmed %d", NSStringFromRect([iv convertRect:b.bounds fromView:b]), NSWidth(iv.bounds), NSStringFromRect(c), (long)label, NSStringFromRect(l), [me _isActive], [me isDimmed]]); }
 }
 
 @interface TPS_TIconView : NSView @end
 @implementation TPS_TIconView
 - (void)layoutTitleBubbleView:(const NSRect *)r { ZKOrig(void, r); gv_cap_sync(self); }
+- (void)setTagColorIndexes:(const void *)tags {
+    if (!gv_win(self)) return ZKOrig(void, tags);
+    const int *const *v = tags;
+    int label = v && v[1] > v[0] ? v[1][-1] : 0;
+    objc_setAssociatedObject(self, &kGvLabel, label > 0 && label < 8 ? @(label) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    const void *none[3] = {0};
+    ZKOrig(void, none);
+    gv_cap_sync(self);
+}
 @end
 
 static BOOL ds_win(NSView *v) { static Class k; if (!k) k = objc_getClass("TDesktopIconView"); return v && [v class] == k; }
@@ -5265,8 +5412,9 @@ static id ds_plate(CGFloat e, CGFloat t, CGFloat n, CGFloat sc) {
     CGFloat w = adv > 0 ? MIN(adv, NSWidth(bd)) : NSWidth(bd);
     NSRect b = NSHeight(bd) <= 20 ? NSMakeRect(round((NSWidth(bd) - w) / 2), 1, w, NSHeight(bd) - 2)
                                   : NSInsetRect(bd, round((NSWidth(bd) - w) / 2), 1);
-    if (NSIsEmptyRect(b)) return;
     BOOL win = gv_win(self.superview);
+    if (win && gv_label(self.superview)) b = NSIntersectionRect(bd, [self convertRect:gv_cap_rect(self.superview, self, NULL, NULL) fromView:self.superview]);
+    if (NSIsEmptyRect(b)) return;
     NSColor *fill = win ? gv_fill(me) : [me _isActive] ? lv_rgb(0x3875d7) : lv_rgb(0xd4d4d4);
     if (!win && [me isDimmed]) fill = [fill colorWithAlphaComponent:0.66];
     [fill setFill];
@@ -5308,8 +5456,12 @@ static void cs_tile(NSScrollView *sv);
 }
 @end
 
+static BOOL lv_own(const char *c, SEL s) { Class k = objc_getClass(c); Method m = k ? class_getInstanceMethod(k, s) : NULL; return m && m != class_getInstanceMethod(class_getSuperclass(k), s); }
 void listview_install(void) {
+    BOOL tags = lv_own("TListNameCellView", @selector(setTags:)), adds = lv_own("TListRowView", @selector(didAddSubview:));
+    BOOL gtags = lv_own("TIconView", @selector(setTagColorIndexes:));
     struct { const char *name; BOOL ok; } r[] = {
+        {"TListNameCellView.setTags:", tags}, {"TListRowView.didAddSubview:", adds}, {"TIconView.setTagColorIndexes:", gtags},
         {"NSColor", ZKSwizzle(TPS_NSColor_list, NSColor)},
         {"TListViewController", objc_getClass("TListViewController") && ZKSwizzle(TPS_TListViewController, TListViewController)},
         {"TListView", objc_getClass("TListView") && ZKSwizzle(TPS_TListView, TListView)},
@@ -5328,6 +5480,10 @@ void listview_install(void) {
         {"TIconView", objc_getClass("TIconView") && ZKSwizzle(TPS_TIconView, TIconView)},
         {"TTitleBubbleView", objc_getClass("TTitleBubbleView") && ZKSwizzle(TPS_TTitleBubbleView, TTitleBubbleView)}};
     lv_watch_columns();
+    [TPSCarousel setLabelDrawer:^(NSView *v, NSRect r, NSInteger label) { lv_draw_label(v, r, label, ceil(NSHeight(r)) / 2); }];
+    [NSNotificationCenter.defaultCenter addObserverForName:NSTableViewColumnDidResizeNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+        if (lv_is(n.object, "TListView")) [(NSTableView *)n.object enumerateAvailableRowViewsUsingBlock:^(NSTableRowView *rv, NSInteger row) { if (lv_row_label(rv)) rv.needsDisplay = YES; }];
+    }];
     NSMutableString *m = [NSMutableString stringWithString:@"install: list view"];
     for (size_t i = 0; i < sizeof r / sizeof r[0]; i++) [m appendFormat:@" %s %@", r[i].name, r[i].ok ? @"OK" : @"FAILED"];
     lv_log(m);
@@ -9477,6 +9633,75 @@ void stacks_install(void) {
         NSLog(@"tpsstacks: hover label %@", ZKSwizzle(TPS_DockHover, DOCKLabelLayer) ? @"hooked" : @"FAILED");
     } @catch (NSException *e) { NSLog(@"tpsstacks: install threw %@: %@", e.name, e.reason); return; }
     NSLog(@"tpsstacks: hooked (darkDock scoped to stacks)");
+}
+
+#pragma mark - beachball
+
+typedef CGError (*bb_reg_fn)(int, const char *, bool, bool, CGSize, CGPoint, NSUInteger, CFArrayRef, int *, CGFloat);
+typedef CGError (*bb_copy_fn)(int, const char *, CGSize *, CGPoint *, NSUInteger *, CGFloat *, CFArrayRef *);
+typedef kern_return_t (*bb_stub_fn)(mach_port_t, const char *, unsigned, unsigned, float, float, float, float, unsigned, float, const int32_t *, unsigned, const void *, unsigned, int *);
+static const char kBBName[128] = "com.apple.coregraphics.Wait";
+static int (*bb_cid)(void);
+static mach_port_t (*bb_port)(int);
+static bb_stub_fn bb_stub;
+static struct { CGSize size; CGPoint hot; NSUInteger frames; CGFloat dur; CFArrayRef imgs; } bb_orig;
+
+static void *bb_bl(const uint32_t *i) { return (*i & 0xFC000000) == 0x94000000 ? (void *)((uintptr_t)i + (intptr_t)((int32_t)(*i << 6) >> 6) * 4) : NULL; }
+static BOOL bb_resolve(bb_reg_fn reg) {
+    static const uint32_t pro[4] = { 0xd503237f, 0x6db733ed, 0x6d012beb, 0x6d0223e9 };
+    const uint32_t *a = ptrauth_strip((const uint32_t *)(void *)reg, ptrauth_key_function_pointer);
+    void *port = bb_bl(a + 0x2c8 / 4), *stub = bb_bl(a + 0x304 / 4);
+    if (memcmp(a, pro, 16) || !port || !stub || memcmp(stub, pro, 16) || ((const uint32_t *)port)[0] != 0xd503237f || ((const uint32_t *)port)[1] != 0xd10103ff) return NO;
+    bb_port = (mach_port_t (*)(int))ptrauth_sign_unauthenticated(port, ptrauth_key_function_pointer, 0);
+    bb_stub = (bb_stub_fn)ptrauth_sign_unauthenticated(stub, ptrauth_key_function_pointer, 0);
+    return YES;
+}
+static NSData *bb_raw(CGImageRef im) { return CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(im))); }
+
+__attribute__((destructor)) static void bb_revert(void) {
+    if (!bb_orig.imgs) return;
+    @autoreleasepool {
+        CFIndex n = CFArrayGetCount(bb_orig.imgs);
+        if (n > 16) return;
+        NSMutableData *px = [NSMutableData data]; int32_t desc[4 * 16];
+        for (CFIndex i = 0; i < n; i++) {
+            CGImageRef im = (CGImageRef)CFArrayGetValueAtIndex(bb_orig.imgs, i);
+            int32_t w = (int32_t)CGImageGetWidth(im), h = (int32_t)CGImageGetHeight(im);
+            if (CGImageGetBitmapInfo(im) != (kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little) || CGImageGetBitsPerPixel(im) != 32 || CGImageGetBytesPerRow(im) != (size_t)w * 4) return;
+            desc[i * 4] = w; desc[i * 4 + 1] = h; desc[i * 4 + 2] = (int32_t)(px.length / 4); desc[i * 4 + 3] = w * h;
+            [px appendData:bb_raw(im)];
+        }
+        int seed = 0;
+        kern_return_t r = bb_stub(bb_port(bb_cid()), kBBName, 1, 0, bb_orig.size.width, bb_orig.size.height, bb_orig.hot.x, bb_orig.hot.y, (unsigned)bb_orig.frames,
+                                  (float)bb_orig.dur, desc, (unsigned)n * 4, px.bytes, (unsigned)(px.length / 4), &seed);
+        NSLog(@"tpsbeachball: exit, Sequoia's wait cursor put back (%d)", r);
+    }
+}
+
+void beachball_install(void) {
+    bb_reg_fn reg = (bb_reg_fn)dlsym(RTLD_DEFAULT, "SLSRegisterCursorWithImages");
+    bb_copy_fn copy = (bb_copy_fn)dlsym(RTLD_DEFAULT, "SLSCopyRegisteredCursorImages");
+    bb_cid = (int (*)(void))dlsym(RTLD_DEFAULT, "SLSMainConnectionID");
+    if (!reg || !copy || !bb_cid || !bb_resolve(reg)) { NSLog(@"tpsbeachball: SkyLight differs, not installed (no way to put Sequoia's back)"); return; }
+    NSData *sl = [NSData dataWithContentsOfFile:[st_art_dir() stringByAppendingPathComponent:@"wait-CoreGraphics-CGXWaitCursor.bgra"]];
+    if (sl.length != 6 * 32 * 32 * 4) { NSLog(@"tpsbeachball: art missing, not installed"); return; }
+    CGSize sz; CGPoint hot; NSUInteger fr = 0; CGFloat dur = 0; CFArrayRef was = NULL;
+    if (copy(bb_cid(), kBBName, &sz, &hot, &fr, &dur, &was) || !was || !CFArrayGetCount(was)) { NSLog(@"tpsbeachball: can't read the wait cursor, not installed"); if (was) CFRelease(was); return; }
+    BOOL ours = fr == 6 && CFArrayGetCount(was) == 1 && [bb_raw((CGImageRef)CFArrayGetValueAtIndex(was, 0)) isEqualToData:sl];
+    CGDataProviderRef p = CGDataProviderCreateWithCFData((__bridge CFDataRef)sl);
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGImageRef im = CGImageCreate(32, 32 * 6, 8, 32, 32 * 4, cs, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little, p, NULL, false, kCGRenderingIntentDefault);
+    CFArrayRef imgs = CFArrayCreate(NULL, (const void **)&im, 1, &kCFTypeArrayCallBacks);
+    int seed = 0;
+    CGError e = reg(bb_cid(), kBBName, true, false, CGSizeMake(32, 32), CGPointMake(15, 13), 6, imgs, &seed, 0.033333335f);
+    CFRelease(imgs); CGImageRelease(im); CGColorSpaceRelease(cs); CGDataProviderRelease(p);
+    if (!e && !ours) bb_orig = (typeof(bb_orig)){ sz, hot, fr, dur, was }; else CFRelease(was);
+    CGSize s2; CGPoint h2; NSUInteger f2 = 0; CGFloat d2 = 0; CFArrayRef back = NULL;
+    BOOL ok = !e && !copy(bb_cid(), kBBName, &s2, &h2, &f2, &d2, &back) && back && CFArrayGetCount(back) == 1 && f2 == 6 && d2 == (CGFloat)0.033333335f
+           && CGSizeEqualToSize(s2, CGSizeMake(32, 32)) && CGPointEqualToPoint(h2, CGPointMake(15, 13)) && [bb_raw((CGImageRef)CFArrayGetValueAtIndex(back, 0)) isEqualToData:sl];
+    if (back) CFRelease(back);
+    NSLog(@"tpsbeachball: SL wait cursor %@ (register %d, read back %@); Sequoia's %@", ok ? @"installed" : @"FAILED", e, ok ? @"6 x 32x32 hot 15,13 1/30 s" : @"wrong",
+          bb_orig.imgs ? [NSString stringWithFormat:@"(%lu frames %gx%g) kept for exit", (unsigned long)fr, sz.width, sz.height] : @"not kept (already SL)");
 }
 
 #pragma mark - osd

@@ -196,8 +196,10 @@ static void mb_item_band(NSWindow *w) {
 }
 
 static const CGFloat kSLMenuRow = 18, kSLMenuSeparator = 12, kSLMenuPad = 4, kSLMenuFont = 14;
+static const CGFloat kSLMenuText = 19, kSLMenuRight = 20;
 static BOOL mb_dark;
 static const CGFloat kDockRing = 3, kDockCorner = 7;
+static const CGFloat kDockText = 24, kDockRight = 22.8, kDockRightSub = 28.5, kDockMinWidth = 137;
 static CGColorRef mb_dark_body(void) { return [NSColor colorWithSRGBRed:0x1f / 255.0 green:0x1f / 255.0 blue:0x1f / 255.0 alpha:0.85].CGColor; }
 static CGColorRef mb_dark_border(void) { return [NSColor colorWithSRGBRed:0x11 / 255.0 green:0x11 / 255.0 blue:0x11 / 255.0 alpha:0.9].CGColor; }
 static BOOL mb_rings(CALayer *L, CGPathRef shape) {
@@ -328,6 +330,29 @@ static BOOL mb_menus_install(void) {
         static int n; if (n++ < 8) mb_log([NSString stringWithFormat:@"target %g, SL %g, cached %@", h, h - off, [cached componentsJoinedByString:@","]]);
         return h - off + (mb_dark ? 2 * kDockRing : 0);
     }, &targetOrig);
+    static IMP markOrig, sizeOrig;
+    BOOL marks = mb_hook(impl, NSSelectorFromString(@"markWidthsForItem:"), "d24@0:8@16", ^double(id me, NSMenuItem *it) {
+        double w = ((double (*)(id, SEL, id))markOrig)(me, NSSelectorFromString(@"markWidthsForItem:"), it);
+        return w ? (mb_dark ? kDockText - 2 : kSLMenuText) - 6 : w;
+    }, &markOrig);
+    BOOL wide = mb_hook(impl, NSSelectorFromString(@"_preferredMenuSize"), "{CGSize=dd}16@0:8", ^NSSize(id me) {
+        NSSize z = ((NSSize (*)(id, SEL))sizeOrig)(me, NSSelectorFromString(@"_preferredMenuSize"));
+        NSMenu *m = [me respondsToSelector:@selector(menu)] ? ((id (*)(id, SEL))objc_msgSend)(me, @selector(menu)) : nil;
+        BOOL sub = NO, keys = NO;
+        for (NSMenuItem *it in m.itemArray) if (!it.hidden) { sub |= it.hasSubmenu; keys |= it.keyEquivalent.length > 0; }
+        double t = 0;
+        NSFont *f = [NSFont menuFontOfSize:0];
+        if (mb_dark || !(sub || keys)) for (NSMenuItem *it in m.itemArray) if (!it.hidden && !it.isSeparatorItem && !it.view)
+            t = MAX(t, (it.image ? 20 : 0) + (it.attributedTitle ? it.attributedTitle.size.width : [it.title sizeWithAttributes:@{NSFontAttributeName: f}].width));
+        if (mb_dark) z.width = MAX(kDockMinWidth, round(kDockText + t + (sub ? kDockRightSub : kDockRight)));
+        else if (!sub && !keys) z.width = MAX(z.width, round(kSLMenuText + 2 + t + kSLMenuRight));
+        else {
+            Ivar mv = class_getInstanceVariable(object_getClass(me), "_maxMarkWidth");
+            BOOL plainRows = mv && !strcmp(ivar_getTypeEncoding(mv), "d") && *(double *)((char *)(__bridge void *)me + ivar_getOffset(mv)) == 0;
+            if (plainRows && z.width > m.minimumWidth + 0.5) z.width += kSLMenuText - 12;
+        }
+        return z;
+    }, &sizeOrig);
     static IMP bgLayoutOrig, maskOrig, materialOrig;
     BOOL bg = mb_hook(NSClassFromString(@"NSRootMenuWindowBackgroundView"), @selector(layout), "v16@0:8", ^(NSVisualEffectView *me) {
         ((void (*)(id, SEL))bgLayoutOrig)(me, @selector(layout));
@@ -390,9 +415,9 @@ static BOOL mb_menus_install(void) {
         ((void (*)(id, SEL, NSRect))drawOrig)(me, @selector(drawRect:), r);
         if (!it.hasSubmenu) return;
         BOOL lit = [objc_getAssociatedObject(me, &kKeptLit) boolValue] || mb_row_lit(me);
-        CGFloat x1 = NSWidth(b) - 11, mid = NSMidY(b);
+        CGFloat x1 = NSWidth(b) - (mb_dark ? 13 : 11), w = mb_dark ? 7 : 8, mid = NSMidY(b);
         NSBezierPath *p = [NSBezierPath bezierPath];
-        [p moveToPoint:NSMakePoint(x1 - 8, mid - 5)]; [p lineToPoint:NSMakePoint(x1, mid)]; [p lineToPoint:NSMakePoint(x1 - 8, mid + 5)]; [p closePath];
+        [p moveToPoint:NSMakePoint(x1 - w, mid - 5)]; [p lineToPoint:NSMakePoint(x1, mid)]; [p lineToPoint:NSMakePoint(x1 - w, mid + 5)]; [p closePath];
         [(lit || mb_dark ? NSColor.whiteColor : [NSColor colorWithSRGBRed:108 / 255.0 green:108 / 255.0 blue:109 / 255.0 alpha:1]) set];
         [p fill];
     }, &drawOrig);
@@ -400,6 +425,12 @@ static BOOL mb_menus_install(void) {
         ((void (*)(id, SEL))itemLayoutOrig)(me, @selector(layout));
         NSMenuItem *it = [me respondsToSelector:@selector(menuItem)] ? ((id (*)(id, SEL))objc_msgSend)(me, @selector(menuItem)) : nil;
         if (it && !it.isSeparatorItem && !it.view) mb_ink(me, [objc_getAssociatedObject(me, &kKeptLit) boolValue] || mb_row_lit(me));
+        if (mb_dark && it && !it.isSeparatorItem && !it.view) {
+            NSTextField *title = nil;
+            for (NSTextField *f in me.subviews) if ([f isKindOfClass:NSTextField.class] && !f.hidden && (!title || NSMinX(f.frame) < NSMinX(title.frame))) title = f;
+            CGFloat w = ceil(title.intrinsicContentSize.width);
+            if (title && NSWidth(title.frame) < w) title.frameSize = NSMakeSize(w, NSHeight(title.frame));
+        }
         if (!it.hasSubmenu) return;
         NSTextField *arrow = nil;
         for (NSTextField *f in me.subviews)
@@ -454,7 +485,8 @@ static BOOL mb_menus_install(void) {
         if (key) key = lit || mb_dark ? NSColor.whiteColor : it.enabled ? NSColor.blackColor : mb_disabled();
         ((void (*)(id, SEL, id, id, BOOL))keyOrig)(me, NSSelectorFromString(@"updateBadgeColor:keyEquivalentColor:highlightingState:"), badge, key, lit);
     }, &keyOrig);
-    return rows && pad && font && inset && target && bg && bare && corners && rowsDrawn && arrowHidden && relit && selWide && keys && kept && lightRows && addHi && rmHi && setHi;
+    static int n; if (n++ < 2) mb_log([NSString stringWithFormat:@"menus: text column %d width %d", marks, wide]);
+    return rows && pad && font && inset && target && marks && wide && bg && bare && corners && rowsDrawn && arrowHidden && relit && selWide && keys && kept && lightRows && addHi && rmHi && setHi;
 }
 static BOOL mb_pill_install(void) {
     static IMP selOrig;
@@ -499,7 +531,14 @@ static BOOL mb_callout_install(void) {
         ((void (*)(id, SEL))layoutOrig)(me, @selector(layout));
         mb_callout_paint(me);
     }, &layoutOrig);
-    return arrow && fill;
+    static IMP shadowOrig;
+    BOOL shadow = mb_hook(NSClassFromString(@"NSPopupMenuWindow"), NSSelectorFromString(@"shadowParameters"), "@16@0:8", ^id(NSWindow *me) {
+        NSMutableDictionary *d = [((id (*)(id, SEL))shadowOrig)(me, NSSelectorFromString(@"shadowParameters")) mutableCopy];
+        NSDictionary *sl = @{@"RimDensity": @1, @"RimRadius": @5, @"Density": @0.45, @"Radius": @6};
+        for (NSString *k in sl) for (NSString *st in @[@"Active", @"Inactive"]) d[[NSString stringWithFormat:@"com.apple.WindowShadow%@%@", k, st]] = sl[k];
+        return d;
+    }, &shadowOrig);
+    return arrow && fill && shadow;
 }
 void dockmenu_install(void) {
     dispatch_async(dispatch_get_main_queue(), ^{

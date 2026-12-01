@@ -26,6 +26,7 @@ private func tpsLog(_ s: String) {
     var placeholder: NSImage?
     var stamp = TPSStamp()
     lazy var path: String = url?.path ?? ""
+    lazy var label: Int = tpsLabel(url as URL?)
     @objc public convenience init(icon: NSImage, name: String, modified: String, size: String,
                                   kind: String, url: NSURL?, isDir: Bool) {
         self.init(icon: icon, name: name, modified: modified, size: size, kind: kind,
@@ -279,6 +280,33 @@ func tpsDraggedURLs(_ info: NSDraggingInfo) -> [URL] {
 }
 
 var tpsFinderWriter: ((URL) -> NSPasteboardWriting?)?
+var tpsLabelDrawer: ((NSView, NSRect, Int) -> Void)?
+func tpsLabel(_ u: URL?) -> Int {
+    guard let p = u?.path else { return 0 }
+    let key = "com.apple.metadata:_kMDItemUserTags"
+    let n = getxattr(p, key, nil, 0, 0, XATTR_NOFOLLOW)
+    guard n > 0 else { return 0 }
+    var d = Data(count: n)
+    guard d.withUnsafeMutableBytes({ getxattr(p, key, $0.baseAddress, n, 0, XATTR_NOFOLLOW) }) == n,
+          let tags = (try? PropertyListSerialization.propertyList(from: d, format: nil)) as? [String] else { return 0 }
+    for t in tags.reversed() { if let i = t.lastIndex(of: "\n"), let c = Int(t[t.index(after: i)...]), (1...7).contains(c) { return c } }
+    return 0
+}
+final class TPSLabelRowView: NSTableRowView {
+    private func label(disc: Bool) {
+        guard let ov = superview as? NSOutlineView, let draw = tpsLabelDrawer else { return }
+        let row = ov.row(for: self)
+        guard row >= 0, let n = (ov.item(atRow: row) as? TPSNode)?.item.label, n > 0 else { return }
+        let rr = ov.rect(ofRow: row), oc = ov.tableColumns.firstIndex { $0 === ov.outlineTableColumn } ?? 0
+        let x = ov.frameOfCell(atColumn: oc, row: row).minX - 19.5
+        let last = ov.tableColumns.lastIndex { !$0.isHidden }, end = last.map { ov.rect(ofColumn: $0).maxX } ?? rr.maxX
+        let h = rr.height - 1, d = min(h, 17)
+        let r = disc ? NSRect(x: x, y: rr.minY + (h - d) / 2, width: d, height: d) : NSRect(x: x, y: rr.minY, width: end - x, height: h)
+        draw(self, convert(r, from: ov), n)
+    }
+    override func drawBackground(in r: NSRect) { super.drawBackground(in: r); if !isSelected { label(disc: false) } }
+    override func drawSelection(in r: NSRect) { super.drawSelection(in: r); label(disc: true) }
+}
 func tpsDragWriter(for url: URL) -> NSPasteboardWriting { tpsFinderWriter?(url) ?? tpsPasteboardItem(for: url) }
 
 func tpsDragMask(_ context: NSDraggingContext) -> NSDragOperation {
@@ -1743,6 +1771,7 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
         onDraggedOut?()
     }
 
+    func outlineView(_ ov: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? { TPSLabelRowView() }
     func outlineView(_ ov: NSOutlineView, didAdd rowView: NSTableRowView, forRow row: Int) {
         rowView.backgroundColor = .clear
     }
@@ -2042,13 +2071,13 @@ final class TPSContainer: NSView {
     private var shownSig = ""
     private func listingSig() -> String {
         guard let cur = currentFolderURL else { return "" }
-        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey, .attributeModificationDateKey]
         let opts: FileManager.DirectoryEnumerationOptions = list.showHidden ? [] : [.skipsHiddenFiles]
         return ([cur.standardizedFileURL.path] + list.expandedPaths().sorted()).map { d in
             let kids = (try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: d), includingPropertiesForKeys: keys, options: opts)) ?? []
             return d + "\u{2}" + kids.map { u -> String in
                 let v = try? u.resourceValues(forKeys: Set(keys))
-                return "\(u.lastPathComponent)\u{1}\(v?.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0)\u{1}\(v?.fileSize ?? -1)"
+                return "\(u.lastPathComponent)\u{1}\(v?.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0)\u{1}\(v?.fileSize ?? -1)\u{1}\(v?.attributeModificationDate?.timeIntervalSinceReferenceDate ?? 0)"
             }.sorted().joined(separator: "\u{3}")
         }.joined(separator: "\u{4}")
     }
@@ -2434,6 +2463,7 @@ final class TPSContainer: NSView {
                                             handler: @escaping @convention(block) (Int, NSDraggingInfo, NSURL?) -> UInt) {
         c(container)?.onDrop = { p, info, url in handler(p.rawValue, info, url as NSURL?) }
     }
+    @objc public static func setLabelDrawer(_ d: @escaping @convention(block) (NSView, NSRect, Int) -> Void) { tpsLabelDrawer = d }
     @objc public static func setFinderPasteboardWriterProvider(_ p: @escaping @convention(block) (NSURL) -> NSPasteboardWriting?) {
         tpsFinderWriter = { p($0 as NSURL) }
     }

@@ -18,6 +18,7 @@ void labels_install(void);
 void savepanel_install(void);
 void aboutmac_install(void);
 void stacks_install(void);
+void beachball_install(void);
 void docktiles_install(void);
 void qlpdf_install(void);
 void qlbuttons_install(void);
