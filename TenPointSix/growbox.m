@@ -4,6 +4,7 @@
 #import "ZKSwizzle.h"
 #import "titlebar.h"
 #import "growbox.h"
+#import "tpsfinder.h"
 #import <stdio.h>
 #import <time.h>
 
@@ -142,7 +143,7 @@ static void gb_adopt(NSScrollView *sv) {
 @implementation TPS_NSThemeFrame_growbox
 - (id)_cornerMask {
     NSImage *m = ZKOrig(id);
-    NSString *k = tb_kind(self.window);
+    NSString *k = tb_kind(self.window) ?: ss_service_sheet(self.window) ? @"plain" : nil;
     if (!m || !k) return m;
     CGFloat rad = kCorner;
     BOOL roundBottom = [k isEqualToString:@"unified"] || [k isEqualToString:@"app-toolbar"];

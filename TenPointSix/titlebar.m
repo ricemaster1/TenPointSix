@@ -236,8 +236,8 @@ static void tb_background(NSView *bar) {
 
 @interface TPS_NSSheetEffectDimmingView : NSView @end
 @implementation TPS_NSSheetEffectDimmingView
-- (void)viewDidMoveToWindow { ZKOrig(void); if (tb_kind(self.window)) self.hidden = YES; }
-- (void)setHidden:(BOOL)h { ZKOrig(void, h || tb_kind(self.window) != nil); }
+- (void)viewDidMoveToWindow { ZKOrig(void); if (tb_kind(self.window) || ss_save_sheet(self.window)) self.hidden = YES; }
+- (void)setHidden:(BOOL)h { ZKOrig(void, h || tb_kind(self.window) != nil || ss_save_sheet(self.window)); }
 @end
 
 void titlebar_install(void) {
