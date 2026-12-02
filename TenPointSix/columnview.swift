@@ -69,6 +69,7 @@ final class TPSColumnPreview: NSView {
         let rv = try? u.resourceValues(forKeys: keys)
         let day = DateFormatter(), time = DateFormatter()
         day.setLocalizedDateFormatFromTemplate("yyMd"); time.setLocalizedDateFormatFromTemplate("jmm")
+        time.amSymbol = time.amSymbol.uppercased(); time.pmSymbol = time.pmSymbol.uppercased()
         let date = { (d: Date) in (day.string(from: d) + " " + time.string(from: d)).replacingOccurrences(of: "\u{202F}", with: " ") }
         var r: [(String, String)] = [("Name", u.lastPathComponent)]
         if let k = rv?.localizedTypeDescription { r.append(("Kind", k)) }

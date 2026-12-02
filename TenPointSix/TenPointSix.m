@@ -74,6 +74,8 @@ static void tenpointsix_load(void) {
             }
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Spotlight"]) { docicons_install(); return; }
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.OSDUIHelper"]) { osd_install(); return; }
+            if (([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.NetAuthAgent"] || [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.ScreenSharing"]) && !tps_skip("netauth"))
+                netauth_install();
             if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.finder"]) {
                 if ([NSBundle.mainBundle.bundlePath hasSuffix:@".app"] && ![NSBundle.mainBundle.infoDictionary[@"LSBackgroundOnly"] boolValue]) { if (!tps_skip("titlebar")) titlebar_install(); if (!tps_skip("growbox")) growbox_install(); }
                 return;
@@ -84,6 +86,7 @@ static void tenpointsix_load(void) {
             TPS_MODULE(docthumbs);
             TPS_MODULE(imagekit);
             TPS_MODULE(columnview);
+            TPS_MODULE(dates);
             TPS_MODULE(titlebar);
             TPS_MODULE(growbox);
             TPS_MODULE(infowindow);

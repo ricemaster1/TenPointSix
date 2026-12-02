@@ -3,6 +3,7 @@
 
 void imagekit_install(void);
 void columnview_install(void);
+void dates_install(void);
 void infowindow_install(void);
 void bottombar_install(void);
 void sidebar_install(void);
@@ -24,6 +25,7 @@ void qlpdf_install(void);
 void qlbuttons_install(void);
 void dockmenu_install(void);
 void osd_install(void);
+void netauth_install(void);
 
 NSArray<NSURL *> *tps_browser_selected_urls(id browserViewController);
 void tps_dump_window(NSWindow *w);

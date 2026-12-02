@@ -135,6 +135,18 @@ func tpsWorkspaceIcon(_ u: URL, size: CGFloat = 128) -> NSImage {
 
 private let tpsItemKeys: [URLResourceKey] = [.contentModificationDateKey, .attributeModificationDateKey, .fileSizeKey, .localizedTypeDescriptionKey, .isDirectoryKey, .contentTypeKey, .localizedNameKey]
 private let tpsDateFormat: DateFormatter = { let f = DateFormatter(); f.dateStyle = .medium; f.timeStyle = .short; return f }()
+private let tpsDateRungs = ["longDateTimeFormatter:", "mediumDateTimeFormatter:", "shortDateTimeFormatter:", "shortDateOnlyFormatter:"].map(NSSelectorFromString)
+func tpsDateString(_ d: Date, fitting w: CGFloat, font: NSFont?) -> String {
+    guard let ctl = (NSClassFromString("TDateFormatterController") as AnyObject?)?.perform(NSSelectorFromString("dateFormatterController"))?.takeUnretainedValue() as? NSObject
+    else { return tpsDateFormat.string(from: d) }
+    var s = tpsDateFormat.string(from: d)
+    for sel in tpsDateRungs where ctl.responds(to: sel) {
+        guard let f = unsafeBitCast(ctl.method(for: sel), to: (@convention(c) (AnyObject, Selector, Bool) -> DateFormatter?).self)(ctl, sel, true) else { continue }
+        s = f.string(from: d)
+        if (s as NSString).size(withAttributes: [.font: font ?? NSFont.systemFont(ofSize: 11)]).width <= w { break }
+    }
+    return s
+}
 func tpsItem(_ u: URL) -> TPSItem {
     let rv = try? u.resourceValues(forKeys: Set(tpsItemKeys))
     let isDir = rv?.isDirectory ?? false
@@ -1781,6 +1793,11 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
         rowView.backgroundColor = .clear
     }
 
+    func outlineViewColumnDidResize(_ n: Notification) {
+        guard let ov = n.object as? NSOutlineView else { return }
+        let i = ov.column(withIdentifier: NSUserInterfaceItemIdentifier("mod"))
+        if i >= 0 { ov.reloadData(forRowIndexes: IndexSet(integersIn: 0..<ov.numberOfRows), columnIndexes: [i]) }
+    }
     func outlineView(_ ov: NSOutlineView, viewFor column: NSTableColumn?, item: Any) -> NSView? {
         guard let column = column, let node = item as? TPSNode else { return nil }
         let it = node.item
@@ -1816,7 +1833,7 @@ final class TPSListView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
         case "name":
             cell.textField?.stringValue = it.name
             if let node = item as? TPSNode { cell.imageView?.image = tpsRowIcon(node, ov) } else { cell.imageView?.image = it.icon }
-        case "mod":  cell.textField?.stringValue = it.modified
+        case "mod":  cell.textField?.stringValue = it.modDate.map { tpsDateString($0, fitting: column.width - 10, font: cell.textField?.font) } ?? it.modified
         case "size": cell.textField?.stringValue = it.size
         case "kind": cell.textField?.stringValue = it.kind
         default: break
