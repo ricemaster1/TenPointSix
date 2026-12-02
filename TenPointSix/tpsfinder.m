@@ -6674,7 +6674,9 @@ static NSView *ql_row_icon(id ctl, NSWindow *panel, id item) {
     ql_zoom_item = nil;
     if (!NSIsEmptyRect(r)) return r;
     r = ZKOrig(NSRect, p, item);
-    NSView *icon = NSIsEmptyRect(r) && !car ? ql_row_icon(self, p, item) : nil;
+    NSView *icon = !car ? ql_row_icon(self, p, item) : nil;
+    static int m;
+    if (icon && !NSIsEmptyRect(r) && m++ < 8) ql_log([NSString stringWithFormat:@"zoom: column overrides Finder's %@", NSStringFromRect(r)]);
     if (icon) ql_zoom_item = item;
     return icon ? [icon.window convertRectToScreen:[icon convertRect:icon.bounds toView:nil]] : r;
 }
