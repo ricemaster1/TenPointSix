@@ -7,9 +7,10 @@
 #import "tpsfinder.h"
 #import <stdio.h>
 #import <time.h>
+const char *tps_file(const char *name);
 
 static void tb_log(NSString *s) {
-    FILE *f = fopen("/tmp/tenpointsix-debug.log", "a");
+    FILE *f = fopen(tps_file("tenpointsix-debug.log"), "a");
     if (!f) return;
     fprintf(f, "%ld %s\n", (long)time(NULL), s.UTF8String ?: "(null)");
     fclose(f);

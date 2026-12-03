@@ -4,6 +4,9 @@
 #import <time.h>
 #import <string.h>
 #import <sys/sysctl.h>
+#import <sys/stat.h>
+#import <pwd.h>
+#import <os/lock.h>
 #import "tpsfinder.h"
 #import "titlebar.h"
 #import "growbox.h"
@@ -13,10 +16,28 @@ void docthumbs_install(void);
 void light_install(void);
 void caret_install(void);
 
+const char *tps_file(const char *name) {
+    static struct { char *n, *p; } c[16];
+    static int k;
+    static char dir[PATH_MAX];
+    static os_unfair_lock lk = OS_UNFAIR_LOCK_INIT;
+    os_unfair_lock_lock(&lk);
+    if (!dir[0]) {
+        struct passwd *pw = getpwuid(getuid());
+        snprintf(dir, sizeof dir, "%s/Library/Caches/TenPointSix", pw && pw->pw_dir ? pw->pw_dir : "");
+        mkdir(dir, 0700);
+    }
+    const char *r = NULL;
+    for (int i = 0; i < k && !r; i++) if (!strcmp(c[i].n, name)) r = c[i].p;
+    if (!r && k < 16 && asprintf(&c[k].p, "%s/%s", dir, name) > 0) { c[k].n = strdup(name); r = c[k++].p; }
+    os_unfair_lock_unlock(&lk);
+    return r ? r : "/dev/null";
+}
+
 BOOL tps_skip(const char *module) {
     static char buf[4096];
     static BOOL loaded;
-    if (!loaded) { loaded = YES; FILE *f = fopen("/tmp/tenpointsix.skip", "r"); if (f) { buf[fread(buf, 1, sizeof buf - 1, f)] = 0; fclose(f); } }
+    if (!loaded) { loaded = YES; FILE *f = fopen(tps_file("tenpointsix.skip"), "r"); if (f) { buf[fread(buf, 1, sizeof buf - 1, f)] = 0; fclose(f); } }
     if (!buf[0] || !module) return NO;
     const char *bid = NSBundle.mainBundle.bundleIdentifier.UTF8String ?: "";
     char line[512];
@@ -36,7 +57,7 @@ static BOOL tps_os15(void) {
     return !sysctlbyname("kern.osproductversion", v, &n, NULL, 0) && !strncmp(v, "15.", 3);
 }
 
-#define TPS_MARK "/tmp/tenpointsix.launch"
+#define TPS_MARK tps_file("tenpointsix.launch")
 static const char *tps_guard_mark;
 __attribute__((destructor)) static void tps_guard_exit(void) { if (tps_guard_mark) unlink(tps_guard_mark); }
 BOOL tps_crash_guard(const char *mark, const char *kill, const char *name) {
@@ -46,7 +67,7 @@ BOOL tps_crash_guard(const char *mark, const char *kill, const char *name) {
     if (strikes >= 2) {
         unlink(mark);
         FILE *k = fopen(kill, "w"); if (k) fclose(k);
-        FILE *l = fopen("/tmp/tenpointsix-debug.log", "a");
+        FILE *l = fopen(tps_file("tenpointsix-debug.log"), "a");
         if (l) { fprintf(l, "%ld crash-guard: %s died twice right after loading -> %s\n", (long)time(NULL), name, kill); fclose(l); }
         return NO;
     }
@@ -61,17 +82,17 @@ __attribute__((constructor))
 static void tenpointsix_load(void) {
     @autoreleasepool {
         @try {
-            if (access("/tmp/tenpointsix.off", F_OK) == 0 || !tps_os15()) return;
+            if (access(tps_file("tenpointsix.off"), F_OK) == 0 || !tps_os15()) return;
             light_install();
             if (([NSBundle.mainBundle.bundlePath hasSuffix:@".app"] || [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.appkit.xpc.openAndSavePanelService"]) && !tps_skip("caret"))
                 caret_install();
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.SystemProfiler"]) { aboutmac_install(); return; }
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock"]) {
                 stacks_install(); docicons_install(); docthumbs_install(); if (!tps_skip("beachball")) beachball_install();
-                if (tps_skip("dockbar")) NSLog(@"tpsdock: bar skipped (/tmp/tenpointsix.skip)");
-                else if (access("/tmp/tenpointsix.dock.off", F_OK) == 0) NSLog(@"tpsdock: bar off: /tmp/tenpointsix.dock.off");
-                else if (tps_crash_guard("/tmp/tenpointsix.dock.launch", "/tmp/tenpointsix.dock.off", "Dock")) bar_install();
-                else NSLog(@"tpsdock: crash guard: the Dock died twice right after loading; bar off until /tmp/tenpointsix.dock.off is removed");
+                if (tps_skip("dockbar")) NSLog(@"tpsdock: bar skipped (tenpointsix.skip)");
+                else if (access(tps_file("tenpointsix.dock.off"), F_OK) == 0) NSLog(@"tpsdock: bar off: tenpointsix.dock.off");
+                else if (tps_crash_guard(tps_file("tenpointsix.dock.launch"), tps_file("tenpointsix.dock.off"), "Dock")) bar_install();
+                else NSLog(@"tpsdock: crash guard: the Dock died twice right after loading; bar off until tenpointsix.dock.off is removed");
                 return;
             }
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock.helper"]) { if (!tps_skip("dockmenu")) dockmenu_install(); return; }
@@ -90,7 +111,7 @@ static void tenpointsix_load(void) {
                 if ([NSBundle.mainBundle.bundlePath hasSuffix:@".app"] && ![NSBundle.mainBundle.infoDictionary[@"LSBackgroundOnly"] boolValue]) { if (!tps_skip("titlebar")) titlebar_install(); if (!tps_skip("growbox")) growbox_install(); }
                 return;
             }
-            if (!tps_crash_guard(TPS_MARK, "/tmp/tenpointsix.off", "Finder")) return;
+            if (!tps_crash_guard(TPS_MARK, tps_file("tenpointsix.off"), "Finder")) return;
             #define TPS_MODULE(m) do { if (!tps_skip(#m)) m##_install(); } while (0)
             TPS_MODULE(docicons);
             TPS_MODULE(docthumbs);

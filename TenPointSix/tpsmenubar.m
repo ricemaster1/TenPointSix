@@ -12,6 +12,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "dobby.h"
 #import "ZKSwizzle.h"
+const char *tps_file(const char *name);
 
 static CTFontRef (*ctOrig)(CTFontDescriptorRef, CGFloat, const CGAffineTransform *);
 static CTFontRef mb_ct(CTFontDescriptorRef d, CGFloat size, const CGAffineTransform *m) {
@@ -1190,7 +1191,7 @@ void light_install(void) {
 @end
 void caret_install(void) {
     BOOL tv = ZKSwizzle(TPS_NSTextView_caret, NSTextView), c = ZKSwizzle(TPS_NSColor_caret, NSColor);
-    FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
+    FILE *log = fopen(tps_file("tenpointsix-debug.log"), "a");
     if (log) { fprintf(log, "%ld install: caret NSTextView %s NSColor %s\n", (long)time(NULL), tv ? "OK" : "FAILED", c ? "OK" : "FAILED"); fclose(log); }
 }
 
@@ -1199,7 +1200,7 @@ __attribute__((constructor)) static void tpsmenubar_load(void) {
     if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 15) return;
     Dl_info self_info = {0}; dladdr((void *)tpsmenubar_load, &self_info);
     BOOL deployed = self_info.dli_fname && strstr(self_info.dli_fname, "/ammonia/");
-    if (deployed && access("/tmp/tenpointsix.off", F_OK) == 0) return;
+    if (deployed && access(tps_file("tenpointsix.off"), F_OK) == 0) return;
     if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.appkit.xpc.openAndSavePanelService"]) {
         if (!tps_skip("menus")) dispatch_async(dispatch_get_main_queue(), ^{ mb_log([NSString stringWithFormat:@"install: panel menus %d pill %d", mb_menus_install(), mb_pill_install()]); });
         return;

@@ -7,6 +7,7 @@
 #import "tpsfinder.h"
 #import <stdio.h>
 #import <time.h>
+const char *tps_file(const char *name);
 
 static const CGFloat kGrip = 15;
 static const CGFloat kCorner = 4;
@@ -197,7 +198,7 @@ void growbox_install(void) {
     BOOL w = ZKSwizzle(TPS_NSWindow_growbox, NSWindow), f = objc_getClass("NSThemeFrame") && ZKSwizzle(TPS_NSThemeFrame_growbox, NSThemeFrame);
     BOOL s = ZKSwizzle(TPS_NSScrollView_growbox, NSScrollView);
     BOOL p = objc_getClass("NSPopoverFrame") && ZKSwizzle(TPS_NSPopoverFrame_growbox, NSPopoverFrame);
-    FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
+    FILE *log = fopen(tps_file("tenpointsix-debug.log"), "a");
     if (log) { fprintf(log, "%ld install: growbox NSWindow %s NSThemeFrame %s scroll-corner %s ql-corner %s\n", (long)time(NULL), w ? "OK" : "FAILED", f ? "OK" : "FAILED", s ? "OK" : "FAILED", p ? "OK" : "FAILED"); fclose(log); }
 }
 

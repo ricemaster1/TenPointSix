@@ -4,9 +4,11 @@ import UniformTypeIdentifiers
 import AVFoundation
 import QuickLookThumbnailing
 
+private let tpsCacheDir = (getpwuid(getuid()).map { String(cString: $0.pointee.pw_dir) } ?? NSHomeDirectory()) + "/Library/Caches/TenPointSix"
+
 private func tpsLog(_ s: String) {
     guard let d = "\(Int(Date().timeIntervalSince1970)) \(s)\n".data(using: .utf8) else { return }
-    let p = "/tmp/tenpointsix-debug.log"
+    let p = tpsCacheDir + "/tenpointsix-debug.log"
     if let fh = FileHandle(forWritingAtPath: p) { fh.seekToEndOfFile(); fh.write(d); try? fh.close() }
     else { try? d.write(to: URL(fileURLWithPath: p)) }
 }

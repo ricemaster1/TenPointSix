@@ -22,6 +22,7 @@ BOOL tps_skip(const char *module);
 #import "growbox.h"
 #import "titlebar.h"
 #import "tpsfinder.h"
+const char *tps_file(const char *name);
 
 #pragma mark - imagekit
 
@@ -33,7 +34,7 @@ static const void *kSelKey     = &kSelKey;
 static const void *kRefreshKey = &kRefreshKey;
 static const void *kRetryKey   = &kRetryKey;
 
-#define TPS_LOGPATH "/tmp/tenpointsix-debug.log"
+#define TPS_LOGPATH tps_file("tenpointsix-debug.log")
 static void tps_log(const char *msg) { FILE *f = fopen(TPS_LOGPATH, "a"); if (!f) return; fprintf(f, "%ld %s\n", (long)time(NULL), msg ? msg : "(null)"); fclose(f); }
 static void tps_logf(NSString *s) { @try { tps_log(s ? s.UTF8String : "(null)"); } @catch (__unused NSException *e) {} }
 
@@ -629,7 +630,7 @@ void imagekit_install(void) {
 #pragma mark - columnview
 
 static void cv_log(NSString *s) {
-    FILE *f = fopen("/tmp/tenpointsix-debug.log", "a");
+    FILE *f = fopen(tps_file("tenpointsix-debug.log"), "a");
     if (!f) return;
     fprintf(f, "%ld %s\n", (long)time(NULL), s.UTF8String ?: "(null)");
     fclose(f);
@@ -1062,7 +1063,7 @@ void dates_install(void) {
 #pragma mark - infowindow
 
 static void iw_log(NSString *s) {
-    FILE *f = fopen("/tmp/tenpointsix-debug.log", "a");
+    FILE *f = fopen(tps_file("tenpointsix-debug.log"), "a");
     if (!f) return;
     fprintf(f, "%ld %s\n", (long)time(NULL), s.UTF8String ?: "(null)");
     fclose(f);
@@ -2964,7 +2965,7 @@ void bottombar_install(void) {
     BOOL b = objc_getClass("NSBannerView") && ZKSwizzle(TPS_NSBannerView, NSBannerView);
     BOOL t = bb_status_logic();
     BOOL r = bb_arrange_hook();
-    FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
+    FILE *log = fopen(tps_file("tenpointsix-debug.log"), "a");
     if (log) { fprintf(log, "%ld install: bottombar TStatusBarController %s TPathBarController %s NSPathCell %s statusbar-leading %s sidebar-inset %s banner %s statusbar-with-toolbar %s arranged-badge %s\n", (long)time(NULL), s ? "OK" : "FAILED", p ? "OK" : "FAILED", c ? "OK" : "FAILED",
                        l ? "OK" : "FAILED", i ? "OK" : "FAILED", b ? "OK" : "FAILED", t ? "OK" : "FAILED", r ? "OK" : "FAILED"); fclose(log); }
 }
@@ -3484,7 +3485,7 @@ static void sb_zones(void) {
         }));
     }
     BOOL z = sb_hide_zones(objc_getClass("TSidebarViewController"), NO);
-    FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
+    FILE *log = fopen(tps_file("tenpointsix-debug.log"), "a");
     if (log) { fprintf(log, "%ld install: sidebar zone order %s, tags/icloud hidden %s\n", (long)time(NULL), m ? "OK" : "FAILED", z ? "OK" : "FAILED"); fclose(log); }
 }
 
@@ -3545,7 +3546,7 @@ static void sb_seed_searches(void) {
         sb_fav_set(u, YES);
         if ([sb_fav_paths() containsObject:u.path.stringByStandardizingPath]) added++;
     }
-    FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
+    FILE *log = fopen(tps_file("tenpointsix-debug.log"), "a");
     if (log) { fprintf(log, "%ld sidebar: favourites %lu, SEARCH FOR added %lu of %lu\n", (long)time(NULL), (unsigned long)before, (unsigned long)added, (unsigned long)urls.count); fclose(log); }
     if (before && added == missing) [@"" writeToURL:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
@@ -3574,7 +3575,7 @@ static void sb_show_startup_disk(void) {
     }
     CFRelease(list);
 #pragma clang diagnostic pop
-    FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
+    FILE *log = fopen(tps_file("tenpointsix-debug.log"), "a");
     if (log) { fprintf(log, "%ld sidebar: startup disk %s %s; volumes%s\n", (long)time(NULL), found ? "listed" : "unlisted", shown ? "shown" : "NOT shown", seen.UTF8String); fclose(log); }
 }
 
@@ -3739,7 +3740,7 @@ void sidebar_install(void) {
     SEL hs = @selector(outlineView:heightOfRowByItem:);
     BOOL h = vc && !class_getInstanceMethod(vc, hs) && class_addMethod(vc, hs, (IMP)sb_height, "d32@0:8@16@24");
     BOOL a = sb_vc_hooks(vc);
-    FILE *log = fopen("/tmp/tenpointsix-debug.log", "a");
+    FILE *log = fopen(tps_file("tenpointsix-debug.log"), "a");
     if (log) { fprintf(log, "%ld install: sidebar TSidebarView %s TSidebarItemCell %s TImageView %s NSTableRowView %s heights %s rows-added %s settings %s go-menu %s\n", (long)time(NULL),
                        v ? "OK" : "FAILED", c ? "OK" : "FAILED", i ? "OK" : "FAILED", r ? "OK" : "FAILED", h ? "OK" : "FAILED", a ? "OK" : "FAILED", prefs ? "OK" : "FAILED", go ? "OK" : "FAILED"); fclose(log); }
 }
@@ -3747,7 +3748,7 @@ void sidebar_install(void) {
 #pragma mark - toolbar
 
 static void tl_log(NSString *s) {
-    FILE *f = fopen("/tmp/tenpointsix-debug.log", "a");
+    FILE *f = fopen(tps_file("tenpointsix-debug.log"), "a");
     if (!f) return;
     fprintf(f, "%ld %s\n", (long)time(NULL), s.UTF8String ?: "(null)");
     fclose(f);
@@ -4814,7 +4815,7 @@ static const CGFloat kNameX = 20, kListTextX = 12, kSizeRight = 12;
 static const CGFloat kHeaderNameX = 46, kHeaderX = 12, kHeaderSizeRight = 15;
 
 static void lv_log(NSString *s) {
-    FILE *f = fopen("/tmp/tenpointsix-debug.log", "a");
+    FILE *f = fopen(tps_file("tenpointsix-debug.log"), "a");
     if (!f) return;
     fprintf(f, "%ld %s\n", (long)time(NULL), s.UTF8String ?: "(null)");
     fclose(f);
@@ -5941,7 +5942,7 @@ static void cs_setup(NSWindow *w) {
     }
     [t tile];
     [sv tile];
-    if (!access("/tmp/tenpointsix.criteria-dump", F_OK)) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    if (!access(tps_file("tenpointsix.criteria-dump"), F_OK)) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         NSSortDescriptor *sd = t.sortDescriptors.firstObject;
         lv_log([NSString stringWithFormat:@"criteria sheet: scroll %@ intercell %@ cells %.0f/%.0f/%.0f header %@ corner %@ clip %@ sort %@ %d",
                 NSStringFromRect(sv.frame), NSStringFromSize(t.intercellSpacing), NSWidth([t.headerView headerRectOfColumn:0]), NSWidth([t.headerView headerRectOfColumn:1]),
@@ -6011,7 +6012,7 @@ void criteriasheet_install(void) {
 static const CGFloat kTitle = 19, kQLBand = 45;
 
 static void ql_log(NSString *s) {
-    FILE *f = fopen("/tmp/tenpointsix-debug.log", "a");
+    FILE *f = fopen(tps_file("tenpointsix-debug.log"), "a");
     if (!f) return;
     fprintf(f, "%ld quicklook: %s\n", (long)time(NULL), s.UTF8String ?: "(null)");
     fclose(f);
@@ -7504,7 +7505,7 @@ void quicklook_install(void) {
 #pragma mark - scopebar
 
 static void sc_log(NSString *s) {
-    FILE *f = fopen("/tmp/tenpointsix-debug.log", "a");
+    FILE *f = fopen(tps_file("tenpointsix-debug.log"), "a");
     if (!f) return;
     fprintf(f, "%ld scopebar: %s\n", (long)time(NULL), s.UTF8String ?: "(null)");
     fclose(f);
@@ -9142,7 +9143,7 @@ static void sp_style(NSView *cv) {
 }
 
 static void sp_dump(NSView *cv) {
-    if (objc_getAssociatedObject(cv, &kSPDumpKey) || access("/tmp/tenpointsix.savepanel-dump", F_OK)) return;
+    if (objc_getAssociatedObject(cv, &kSPDumpKey) || access(tps_file("tenpointsix.savepanel-dump"), F_OK)) return;
     objc_setAssociatedObject(cv, &kSPDumpKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     const char *how;
     id p = sp_find_panel(cv, &how);
@@ -9568,7 +9569,7 @@ static BOOL ss_key(NSView *v) { NSWindow *w = v.window.parentWindow ?: v.window;
 - (void)drawWithFrame:(NSRect)f inView:(NSView *)v {
     if (!ss_accessory(self, v)) return ZKOrig(void, f, v);
     static char kDumped;
-    if (!objc_getAssociatedObject(v.window, &kDumped) && !access("/tmp/tenpointsix.savepanel-dump", F_OK)) {
+    if (!objc_getAssociatedObject(v.window, &kDumped) && !access(tps_file("tenpointsix.savepanel-dump"), F_OK)) {
         objc_setAssociatedObject(v.window, &kDumped, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         __weak NSWindow *ww = v.window;
         dispatch_async(dispatch_get_main_queue(), ^{ if (ww) tps_dump_window(ww); });
