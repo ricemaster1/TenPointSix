@@ -37,20 +37,23 @@ static BOOL tps_os15(void) {
 }
 
 #define TPS_MARK "/tmp/tenpointsix.launch"
-static BOOL tps_crash_guard(void) {
+static const char *tps_guard_mark;
+__attribute__((destructor)) static void tps_guard_exit(void) { if (tps_guard_mark) unlink(tps_guard_mark); }
+BOOL tps_crash_guard(const char *mark, const char *kill, const char *name) {
     int strikes = 0;
-    FILE *f = fopen(TPS_MARK, "r");
+    FILE *f = fopen(mark, "r");
     if (f) { if (fscanf(f, "%d", &strikes) != 1) strikes = 0; fclose(f); strikes++; }
     if (strikes >= 2) {
-        unlink(TPS_MARK);
-        FILE *k = fopen("/tmp/tenpointsix.off", "w"); if (k) fclose(k);
+        unlink(mark);
+        FILE *k = fopen(kill, "w"); if (k) fclose(k);
         FILE *l = fopen("/tmp/tenpointsix-debug.log", "a");
-        if (l) { fprintf(l, "%ld crash-guard: Finder died twice right after loading -> kill-switch on\n", (long)time(NULL)); fclose(l); }
+        if (l) { fprintf(l, "%ld crash-guard: %s died twice right after loading -> %s\n", (long)time(NULL), name, kill); fclose(l); }
         return NO;
     }
-    f = fopen(TPS_MARK, "w");
+    f = fopen(mark, "w");
     if (f) { fprintf(f, "%d\n", strikes); fclose(f); }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ unlink(TPS_MARK); });
+    tps_guard_mark = mark;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ unlink(mark); tps_guard_mark = NULL; });
     return YES;
 }
 
@@ -63,7 +66,14 @@ static void tenpointsix_load(void) {
             if (([NSBundle.mainBundle.bundlePath hasSuffix:@".app"] || [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.appkit.xpc.openAndSavePanelService"]) && !tps_skip("caret"))
                 caret_install();
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.SystemProfiler"]) { aboutmac_install(); return; }
-            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock"]) { stacks_install(); docicons_install(); docthumbs_install(); if (!tps_skip("beachball")) beachball_install(); return; }
+            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock"]) {
+                stacks_install(); docicons_install(); docthumbs_install(); if (!tps_skip("beachball")) beachball_install();
+                if (tps_skip("dockbar")) NSLog(@"tpsdock: bar skipped (/tmp/tenpointsix.skip)");
+                else if (access("/tmp/tenpointsix.dock.off", F_OK) == 0) NSLog(@"tpsdock: bar off: /tmp/tenpointsix.dock.off");
+                else if (tps_crash_guard("/tmp/tenpointsix.dock.launch", "/tmp/tenpointsix.dock.off", "Dock")) bar_install();
+                else NSLog(@"tpsdock: crash guard: the Dock died twice right after loading; bar off until /tmp/tenpointsix.dock.off is removed");
+                return;
+            }
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock.helper"]) { if (!tps_skip("dockmenu")) dockmenu_install(); return; }
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock.extra"]) { docktiles_install(); return; }
             if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.quicklook.QuickLookUIService"]) { if (!tps_skip("scrollers")) { growbox_scrollers_install(); qlpdf_install(); } if (!tps_skip("qlbuttons")) qlbuttons_install(); return; }
@@ -80,7 +90,7 @@ static void tenpointsix_load(void) {
                 if ([NSBundle.mainBundle.bundlePath hasSuffix:@".app"] && ![NSBundle.mainBundle.infoDictionary[@"LSBackgroundOnly"] boolValue]) { if (!tps_skip("titlebar")) titlebar_install(); if (!tps_skip("growbox")) growbox_install(); }
                 return;
             }
-            if (!tps_crash_guard()) return;
+            if (!tps_crash_guard(TPS_MARK, "/tmp/tenpointsix.off", "Finder")) return;
             #define TPS_MODULE(m) do { if (!tps_skip(#m)) m##_install(); } while (0)
             TPS_MODULE(docicons);
             TPS_MODULE(docthumbs);

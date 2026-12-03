@@ -2428,6 +2428,8 @@ static void ip_front(void) { dispatch_async(dispatch_get_main_queue(), ^{ [ip_li
 }
 - (id)targetForAction:(SEL)a to:(id)t from:(id)s {
     id r = ZKOrig(id, a, t, s);
+    if (a == @selector(terminate:) || a == @selector(hide:) || a == @selector(hideOtherApplications:) || a == @selector(unhideAllApplications:)
+        || a == @selector(orderFrontStandardAboutPanel:) || [NSStringFromSelector(a) containsString:@"About"]) return r;
     return [s isKindOfClass:NSMenuItem.class] && ip_menu_refuses(r) ? nil : r;
 }
 @end
@@ -7774,8 +7776,8 @@ static void sc_style(NSView *slice) {
         if (c) { object_setClass(b, c); b.needsDisplay = YES; }
         if (c && [n isEqualToString:@"_saveButton"]) {
             if (sc_in_service) b.hidden = NO;
-            [b.widthAnchor constraintGreaterThanOrEqualToConstant:47].active = YES;
-            if ([stack isKindOfClass:NSStackView.class]) [stack setCustomSpacing:3 afterView:b];
+            [b.widthAnchor constraintGreaterThanOrEqualToConstant:sc_in_service ? 44 : 47].active = YES;
+            if ([stack isKindOfClass:NSStackView.class]) [stack setCustomSpacing:sc_in_service ? 5 : 3 afterView:b];
         }
     }
     NSView *group = sc_ivar(slice, "_axScopeRadioGroupView");
@@ -9666,6 +9668,14 @@ static char kLbHad;
 @interface TPS_TLabelViewForMenu_labels : NSControl @end
 @implementation TPS_TLabelViewForMenu_labels
 + (id)labelViewForMenu:(id)m { NSView *c = ZKOrig(id, m); if ([c isKindOfClass:NSView.class]) lb_layout(c); return c; }
+- (void)viewDidMoveToWindow {
+    ZKOrig(void);
+    NSFont *mf = self.enclosingMenuItem.menu.font;
+    if (!mf) return;
+    CGFloat sz = mf.pointSize < 13.5 ? 13 : 14;
+    for (NSTextField *f in self.superview.subviews)
+        if ([f.identifier isEqualToString:@"tps-label-title"] && f.font.pointSize != sz) f.font = [NSFont fontWithName:@"LucidaGrande" size:sz] ?: f.font;
+}
 - (void)setEnabled:(BOOL)e { ZKOrig(void, e); lb_ink(self); }
 - (void)gumdropFavoriteTagChosenInMenu:(id)s {
     if (((NSInteger (*)(id, SEL))objc_msgSend)(self, NSSelectorFromString(@"favoriteValue")) != 0) return ZKOrig(void, s);
@@ -10650,6 +10660,384 @@ void stacks_install(void) {
         NSLog(@"tpsstacks: hover label %@", ZKSwizzle(TPS_DockHover, DOCKLabelLayer) ? @"hooked" : @"FAILED");
     } @catch (NSException *e) { NSLog(@"tpsstacks: install threw %@: %@", e.name, e.reason); return; }
     NSLog(@"tpsstacks: hooked (darkDock scoped to stacks)");
+}
+
+#pragma mark - dockbar
+
+@interface TPSReflLayer : CALayer
+@property (weak) CALayer *tile;
+@end
+@implementation TPSReflLayer
+@end
+
+static Class bar_cFloor, bar_cTile, bar_cInd, bar_cRefl;
+static SEL bar_sOrient, bar_sImg, bar_sBarSide, bar_sTile, bar_sBg, bar_sPos;
+static void (*bar_oLayout)(id, SEL), (*bar_oBg)(id, SEL), (*bar_oPos)(id, SEL, CGPoint), (*bar_oImgLayout)(id, SEL), (*bar_oSetImg)(id, SEL, id);
+static float (*bar_oDist)(id, SEL);
+static ptrdiff_t bar_ivUnder, bar_ivSep, bar_ivRSep, bar_ivRSepL, bar_ivIndSize;
+static CGImageRef bar_scurve[4], bar_front, bar_sepArt, bar_lights[3];
+static CGColorRef bar_mask[2];
+static NSDictionary *bar_noact;
+static BOOL bar_ok, bar_shown;
+static int bar_side = -1;
+static double bar_T, bar_rest = NAN, bar_fy;
+static double bar_D, bar_extra, bar_gap;
+static char kBarBox, kBarRefl, kBarHid;
+static const double kBarLightY[3] = { 4, 6, 7 };
+
+static void bar_fail(NSException *e) {
+    if (bar_ok) NSLog(@"tpsdock: bar off after %@: %@", e.name, e.reason);
+    bar_ok = NO;
+}
+
+static BOOL bar_foreign(IMP imp) {
+    Dl_info d, dock, me;
+    if (!dladdr(ptrauth_strip((void *)imp, ptrauth_key_function_pointer), &d) || !dladdr((__bridge void *)bar_cFloor, &dock) || !dladdr((void *)bar_install, &me)) return YES;
+    return d.dli_fbase != dock.dli_fbase && d.dli_fbase != me.dli_fbase;
+}
+
+static BOOL bar_own(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        if (!bar_ok) return;
+        const char *why = NULL;
+        if (bar_foreign(method_getImplementation(class_getInstanceMethod(bar_cFloor, sel_registerName("layoutSublayers")))) || bar_foreign((IMP)bar_oLayout))
+            why = "another tweak owns FloorLayer layoutSublayers";
+        else if (objc_getClass("SOReflections")) {
+            Class tb = objc_getClass("SOGlobalThemeBundle");
+            Method m = tb ? class_getClassMethod(tb, sel_registerName("theme")) : NULL;
+            BOOL unknown = !m || strcmp(method_getTypeEncoding(m), "@16@0:8"), theme = NO;
+            if (!unknown) @try { theme = ((id (*)(id, SEL))objc_msgSend)(tb, sel_registerName("theme")) != nil; } @catch (__unused NSException *e) { unknown = YES; }
+            if (theme || unknown) why = theme ? "+[SOGlobalThemeBundle theme] set" : "SOReflections loaded, theme unreadable";
+        }
+        if (why) { bar_ok = NO; NSLog(@"tpsdock: dockbar: SaltySweets dock theme active -> standing aside (%s)", why); }
+        else NSLog(@"tpsdock: dockbar: own");
+    });
+    return bar_ok;
+}
+
+static BOOL bar_active(void) { return bar_own() && bar_side == 0; }
+
+static CALayer *bar_layer(Class c, NSString *name) {
+    CALayer *l = [c layer];
+    l.name = name;
+    l.actions = bar_noact;
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(l, sel_registerName("setAllowsHitTesting:"), NO);
+    return l;
+}
+
+static int bar_lk(void) { return bar_T < 28 ? 0 : bar_T < 41 ? 1 : 2; }
+
+static BOOL bar_light_ours(CALayer *l) { CGImageRef c = (__bridge CGImageRef)l.contents; return c && (c == bar_lights[0] || c == bar_lights[1] || c == bar_lights[2]); }
+
+static void bar_light_art(CALayer *l) {
+    CGImageRef a = bar_lights[bar_lk()];
+    if ((__bridge CGImageRef)l.contents != a) {
+        l.contents = (__bridge id)a;
+        l.backgroundColor = NULL;
+        l.compositingFilter = nil;
+    }
+    CGSize s = CGSizeMake(CGImageGetWidth(a), CGImageGetHeight(a));
+    if (!CGSizeEqualToSize(l.bounds.size, s)) l.bounds = (CGRect){ CGPointZero, s };
+    if (l.cornerRadius != 0) l.cornerRadius = 0;
+}
+
+static CGPoint bar_light_at(CALayer *l, CGPoint p) {
+    bar_light_art(l);
+    CGFloat w = l.bounds.size.width;
+    return CGPointMake(round(p.x - w / 2) + w / 2 - 1, bar_fy + kBarLightY[bar_lk()]);
+}
+
+static void bar_light_fix(CALayer *l) {
+    CGPoint p = l.position;
+    if (bar_light_ours(l)) { bar_light_art(l); p.y = bar_fy + kBarLightY[bar_lk()]; }
+    else p = bar_light_at(l, p);
+    if (!CGPointEqualToPoint(l.position, p)) bar_oPos(l, bar_sPos, p);
+}
+
+static void bar_light_off(CALayer *l) {
+    if (!bar_light_ours(l)) return;
+    l.contents = nil;
+    *(long long *)((uint8_t *)(__bridge void *)l + bar_ivIndSize) = 0;
+    bar_oBg(l, bar_sBg);
+}
+
+static void bar_refl(CALayer *tile, CALayer *root, CALayer *box) {
+    TPSReflLayer *r = objc_getAssociatedObject(tile, &kBarRefl);
+    if (!r) {
+        r = (TPSReflLayer *)bar_layer(bar_cRefl, @"tps.refl");
+        r.tile = tile;
+        r.transform = CATransform3DMakeScale(1, -1, 1);
+        r.minificationFilter = kCAFilterTrilinear;
+        CAGradientLayer *m = (CAGradientLayer *)bar_layer(CAGradientLayer.class, nil);
+        m.colors = @[ (__bridge id)bar_mask[0], (__bridge id)bar_mask[1] ];
+        r.mask = m;
+        objc_setAssociatedObject(tile, &kBarRefl, r, OBJC_ASSOCIATION_RETAIN);
+    }
+    if (r.superlayer != root) [root insertSublayer:r below:box];
+    CALayer *img = ((CALayer *(*)(id, SEL))objc_msgSend)(tile, bar_sImg);
+    id c = img.contents;
+    BOOL show = c && !tile.hidden && !img.hidden;
+    if (r.hidden == show) r.hidden = !show;
+    if (!show) return;
+    if (r.contents != c) { r.contents = c; r.contentsGravity = img.contentsGravity; }
+    if (r.opacity != tile.opacity) r.opacity = tile.opacity;
+    CGRect I = CGRectInset([root convertRect:img.bounds fromLayer:img], 1, 1);
+    double R0 = bar_rest + 1;
+    CGRect b = CGRectMake(0, 0, I.size.width, I.size.height);
+    CGPoint p = CGPointMake(CGRectGetMidX(I), R0 + 4 - (I.origin.y - R0) - I.size.height / 2);
+    if (!CGRectEqualToRect(r.bounds, b)) { r.bounds = b; r.mask.frame = b; }
+    if (!CGPointEqualToPoint(r.position, p)) r.position = p;
+}
+
+static void bar_sep(CALayer *s, CALayer *floor, CALayer *box, double pos, int h, BOOL show) {
+    show = show && pos > 0 && h > 0;
+    if (s.hidden == show) s.hidden = !show;
+    if (!show) return;
+    CGRect b = CGRectMake(0, 0, h / 2.0, h);
+    CGPoint p = CGPointMake([floor convertPoint:CGPointMake(pos, 0) toLayer:box].x, h / 2.0 + 2);
+    if (!CGRectEqualToRect(s.bounds, b)) s.bounds = b;
+    if (!CGPointEqualToPoint(s.position, p)) s.position = p;
+}
+
+static CALayer *bar_box(CALayer *root, CALayer *floor) {
+    CALayer *box = objc_getAssociatedObject(root, &kBarBox);
+    if (!box) {
+        box = bar_layer(CALayer.class, @"tps.floor");
+        CATransform3D p = CATransform3DIdentity;
+        p.m34 = 1.0 / 1500;
+        box.sublayerTransform = p;
+        CALayer *sc = bar_layer(CALayer.class, @"tps.scurve");
+        sc.anchorPoint = CGPointMake(0.5, 0);
+        sc.transform = CATransform3DMakeRotation(4 * M_PI / 13, 1, 0, 0);
+        CALayer *fl = bar_layer(CALayer.class, @"tps.frontline");
+        fl.contents = (__bridge id)bar_front;
+        NSMutableArray *subs = [NSMutableArray arrayWithObjects:sc, fl, nil];
+        for (int i = 0; i < 2; i++) {
+            CALayer *s = bar_layer(CALayer.class, i ? @"tps.sep.recent" : @"tps.sep");
+            s.contents = (__bridge id)bar_sepArt;
+            s.contentsGravity = kCAGravityResizeAspect;
+            s.minificationFilter = kCAFilterTrilinear;
+            [subs addObject:s];
+        }
+        box.sublayers = subs;
+        objc_setAssociatedObject(root, &kBarBox, box, OBJC_ASSOCIATION_RETAIN);
+    }
+    if (box.superlayer != root) [root insertSublayer:box above:floor];
+    return box;
+}
+
+static void bar_floor_off(CALayer *floor, CALayer *root) {
+    for (CALayer *s in [floor.sublayers copy])
+        if (objc_getAssociatedObject(s, &kBarHid)) { s.hidden = NO; objc_setAssociatedObject(s, &kBarHid, nil, OBJC_ASSOCIATION_RETAIN); }
+    for (CALayer *l in [root.sublayers copy]) {
+        Class c = object_getClass(l);
+        if (c == bar_cRefl) l.hidden = YES;
+        else if (c == bar_cInd) bar_light_off(l);
+    }
+    ((CALayer *)objc_getAssociatedObject(root, &kBarBox)).hidden = YES;
+    bar_shown = NO;
+    bar_rest = NAN;
+    NSLog(@"tpsdock: bar stood down (orientation %d%s)", bar_side, bar_ok ? "" : ", tripped");
+}
+
+static void bar_floor_on(CALayer *floor, CALayer *root) {
+    uint8_t *fb = (uint8_t *)(__bridge void *)floor;
+    void *under = *(void **)(fb + bar_ivUnder);
+    for (CALayer *s in [floor.sublayers copy])
+        if ((__bridge void *)s != under && !s.hidden) { s.hidden = YES; objc_setAssociatedObject(s, &kBarHid, @YES, OBJC_ASSOCIATION_RETAIN); }
+    double x0 = INFINITY, x1 = -INFINITY, rest = INFINITY, T = bar_T;
+    BOOL missing = NO;
+    NSArray *subs = [root.sublayers copy];
+    for (CALayer *l in subs) {
+        Class c = object_getClass(l);
+        if (c == bar_cTile && !l.hidden) {
+            CGRect f = l.frame;
+            x0 = MIN(x0, CGRectGetMinX(f)); x1 = MAX(x1, CGRectGetMaxX(f)); rest = MIN(rest, f.origin.y);
+            missing = missing || !objc_getAssociatedObject(l, &kBarRefl);
+        } else if (c == bar_cRefl) {
+            CALayer *t = ((TPSReflLayer *)l).tile;
+            if (!t || t.superlayer != root) [l removeFromSuperlayer];
+        }
+    }
+    if (x0 > x1 || !(T > 0)) return;
+    int g = (int)(6 + 0.2 * T);
+    double gapNow = CGRectGetMinY(floor.frame) - CGRectGetMinY(root.bounds);
+    if (gapNow > bar_gap && gapNow < 20) bar_gap = gapNow;
+    double edge = CGRectGetMinY(floor.frame) - bar_gap;
+    double lift = rest - edge - bar_D;
+    if (bar_D > 0 && lift > -0.5 && lift < 30 && fabs(lift - bar_extra) > 0.5) bar_extra = round(lift);
+    double W = x1 - x0 + T, H = g + T + 6, y = edge;
+    CALayer *box = bar_box(root, floor);
+    NSArray *bs = box.sublayers;
+    CALayer *sc = bs[0], *fl = bs[1];
+    CGRect fr = CGRectMake(x0 - T / 2, y, W, H);
+    if (!CGRectEqualToRect(box.frame, fr)) {
+        box.frame = fr;
+        sc.bounds = CGRectMake(0, 0, W, H);
+        sc.position = CGPointMake(W / 2, 0);
+        fl.frame = CGRectMake(2, 0, W - 4, 3);
+    }
+    double rw = root.bounds.size.width;
+    CGImageRef art = bar_scurve[rw <= 900 ? 0 : rw <= 1280 ? 1 : rw <= 1680 ? 2 : 3];
+    if ((__bridge CGImageRef)sc.contents != art) sc.contents = (__bridge id)art;
+    double th = 4 * M_PI / 13, Yf = H / 2 + (H * cos(th) - H / 2) / (1 + H * sin(th) / 1500);
+    int h = (int)(Yf - 3);
+    bar_sep(bs[2], floor, box, *(double *)(fb + bar_ivSep), h, YES);
+    bar_sep(bs[3], floor, box, *(double *)(fb + bar_ivRSep), h, *(void **)(fb + bar_ivRSepL) != NULL);
+    if (box.hidden) box.hidden = NO;
+    BOOL reflow = missing || !bar_shown || rest != bar_rest || y != bar_fy;
+    bar_rest = rest;
+    bar_fy = y;
+    bar_shown = YES;
+    if (!reflow) return;
+    for (CALayer *l in subs) {
+        Class c = object_getClass(l);
+        if (c == bar_cTile) bar_refl(l, root, box);
+        else if (c == bar_cInd) bar_light_fix(l);
+    }
+}
+
+static void bar_floor(CALayer *floor) {
+    bar_side = (int)((long long (*)(id, SEL))objc_msgSend)(floor, bar_sOrient);
+    BOOL on = bar_active();
+    CALayer *root = floor.superlayer;
+    if ((!on && !bar_shown) || !root) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    @try { on ? bar_floor_on(floor, root) : bar_floor_off(floor, root); }
+    @finally { [CATransaction commit]; }
+}
+
+@interface TPS_DockFloor : NSObject @end
+@implementation TPS_DockFloor
+- (void)layoutSublayers {
+    bar_oLayout(self, _cmd);
+    if (!(bar_own() || bar_shown) || object_getClass(self) != bar_cFloor) return;
+    @try { bar_floor((CALayer *)self); }
+    @catch (NSException *e) { bar_fail(e); @try { bar_floor((CALayer *)self); } @catch (__unused NSException *e2) { bar_shown = NO; } }
+}
+@end
+
+@interface TPS_DockBar : NSObject @end
+@implementation TPS_DockBar
+- (float)distanceBottom {
+    float d = bar_oDist(self, _cmd);
+    if (!bar_own()) return d;
+    @try {
+        bar_side = (int)((long long (*)(id, SEL))objc_msgSend)(self, bar_sBarSide);
+        float T = ((float (*)(id, SEL))objc_msgSend)(self, bar_sTile);
+        if (T > 0) bar_T = T;
+        if (bar_active() && bar_T > 0) return bar_D = MAX(0, (int)(6 + 0.2 * bar_T) - 1 - bar_extra);
+    } @catch (NSException *e) { bar_fail(e); }
+    return d;
+}
+@end
+
+@interface TPS_DockIndicator : NSObject @end
+@implementation TPS_DockIndicator
+- (void)dockBackgroundChanged {
+    if (bar_shown && object_getClass(self) == bar_cInd && bar_active()) {
+        @try {
+            [CATransaction begin]; [CATransaction setDisableActions:YES];
+            @try { bar_light_art((CALayer *)self); } @finally { [CATransaction commit]; }
+            return;
+        } @catch (NSException *e) { bar_fail(e); }
+    }
+    bar_oBg(self, _cmd);
+}
+- (void)setPosition:(CGPoint)p {
+    if (bar_shown && object_getClass(self) == bar_cInd && bar_active())
+        @try {
+            [CATransaction begin]; [CATransaction setDisableActions:YES];
+            @try { p = bar_light_at((CALayer *)self, p); } @finally { [CATransaction commit]; }
+        } @catch (NSException *e) { bar_fail(e); }
+    bar_oPos(self, _cmd, p);
+}
+@end
+
+static void bar_tile(CALayer *t) {
+    if (!bar_shown || object_getClass(t) != bar_cTile || !bar_active()) return;
+    @try {
+        CALayer *root = t.superlayer, *box = root ? objc_getAssociatedObject(root, &kBarBox) : nil;
+        if (!box || box.superlayer != root) return;
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        @try { bar_refl(t, root, box); } @finally { [CATransaction commit]; }
+    } @catch (NSException *e) { bar_fail(e); }
+}
+
+@interface TPS_DockTileLayer : NSObject @end
+@implementation TPS_DockTileLayer
+- (void)layoutImageLayer { bar_oImgLayout(self, _cmd); bar_tile((CALayer *)self); }
+- (void)_setImage:(id)img { bar_oSetImg(self, _cmd, img); bar_tile((CALayer *)self); }
+@end
+
+void bar_install(void) {
+    static const struct { const char *cls, *sel, *enc; } need[] = {
+        { "FloorLayer", "layoutSublayers", "v16@0:8" }, { "FloorLayer", "orientation", "q16@0:8" },
+        { "DockBar", "distanceBottom", "f16@0:8" }, { "DockBar", "tileSize", "f16@0:8" }, { "DockBar", "barOrientation", "q16@0:8" },
+        { "DOCKIndicatorLayer", "dockBackgroundChanged", "v16@0:8" }, { "DOCKIndicatorLayer", "setPosition:", "v32@0:8{CGPoint=dd}16" },
+        { "DOCKTileLayer", "layoutImageLayer", "v16@0:8" }, { "DOCKTileLayer", "_setImage:", "v24@0:8@16" }, { "DOCKTileLayer", "imageLayer", "@16@0:8" },
+    };
+    for (size_t i = 0; i < sizeof need / sizeof *need; i++) {
+        Class c = objc_getClass(need[i].cls);
+        Method m = c ? class_getInstanceMethod(c, sel_registerName(need[i].sel)) : NULL;
+        const char *e = m ? method_getTypeEncoding(m) : "missing";
+        if (!m || strcmp(e, need[i].enc)) { NSLog(@"tpsdock: bar off: %s %s %s (want %s)", need[i].cls, need[i].sel, e, need[i].enc); return; }
+    }
+    static const struct { const char *cls, *name; ptrdiff_t *off; } ivars[] = {
+        { "FloorLayer", "_underHitTestLayer", &bar_ivUnder }, { "FloorLayer", "_separatorPosition", &bar_ivSep },
+        { "FloorLayer", "_recentSeparatorPosition", &bar_ivRSep }, { "FloorLayer", "_recentSeparatorLayer", &bar_ivRSepL },
+        { "DOCKIndicatorLayer", "_currentIndicatorSize", &bar_ivIndSize },
+    };
+    for (size_t i = 0; i < sizeof ivars / sizeof *ivars; i++) {
+        Ivar v = class_getInstanceVariable(objc_getClass(ivars[i].cls), ivars[i].name);
+        if (!v) { NSLog(@"tpsdock: bar off: %s has no %s", ivars[i].cls, ivars[i].name); return; }
+        *ivars[i].off = ivar_getOffset(v);
+    }
+    static const char *pairs[][2] = { { "TPS_DockFloor", "FloorLayer" }, { "TPS_DockBar", "DockBar" }, { "TPS_DockIndicator", "DOCKIndicatorLayer" }, { "TPS_DockTileLayer", "DOCKTileLayer" } };
+    for (size_t i = 0; i < 4; i++) {
+        unsigned n = 0;
+        Method *ms = class_copyMethodList(objc_getClass(pairs[i][0]), &n);
+        for (unsigned j = 0; j < n; j++) {
+            Method d = class_getInstanceMethod(objc_getClass(pairs[i][1]), method_getName(ms[j]));
+            if (!d || strcmp(method_getTypeEncoding(d), method_getTypeEncoding(ms[j]))) {
+                NSLog(@"tpsdock: bar off: %s %s is %s, hook %s", pairs[i][1], sel_getName(method_getName(ms[j])), d ? method_getTypeEncoding(d) : "missing", method_getTypeEncoding(ms[j]));
+                free(ms); return;
+            }
+        }
+        free(ms);
+    }
+    if (![CALayer instancesRespondToSelector:sel_registerName("setAllowsHitTesting:")]) { NSLog(@"tpsdock: bar off: no -[CALayer setAllowsHitTesting:]"); return; }
+    NSString *art[9] = { @"dock-scurve-sm", @"dock-scurve-m", @"dock-scurve-l", @"dock-scurve-xl", @"dock-frontline", @"dock-separator",
+                         @"dock-indicator-small", @"dock-indicator-medium", @"dock-indicator-large" };
+    CGImageRef *slot[9] = { &bar_scurve[0], &bar_scurve[1], &bar_scurve[2], &bar_scurve[3], &bar_front, &bar_sepArt, &bar_lights[0], &bar_lights[1], &bar_lights[2] };
+    for (int i = 0; i < 9; i++) if (!(*slot[i] = st_png(art[i]))) { NSLog(@"tpsdock: bar off: art %@ missing", art[i]); return; }
+    bar_cFloor = objc_getClass("FloorLayer"); bar_cTile = objc_getClass("DOCKTileLayer"); bar_cInd = objc_getClass("DOCKIndicatorLayer"); bar_cRefl = TPSReflLayer.class;
+    bar_sOrient = sel_registerName("orientation"); bar_sImg = sel_registerName("imageLayer"); bar_sBarSide = sel_registerName("barOrientation");
+    bar_sTile = sel_registerName("tileSize"); bar_sBg = sel_registerName("dockBackgroundChanged"); bar_sPos = @selector(setPosition:);
+    bar_mask[0] = CGColorCreateSRGB(1, 1, 1, 0.8);
+    bar_mask[1] = CGColorCreateSRGB(1, 1, 1, 0);
+    NSMutableDictionary *na = [NSMutableDictionary dictionary];
+    for (NSString *k in @[ @"position", @"bounds", @"frame", @"contents", @"hidden", @"opacity", @"transform", @"sublayerTransform", @"anchorPoint",
+                           @"mask", @"sublayers", @"onOrderIn", @"onOrderOut", @"contentsRect", @"backgroundColor", @"cornerRadius" ]) na[k] = NSNull.null;
+    bar_noact = na;
+    bar_oLayout = (void *)method_getImplementation(class_getInstanceMethod(bar_cFloor, sel_registerName("layoutSublayers")));
+    bar_oDist = (void *)method_getImplementation(class_getInstanceMethod(objc_getClass("DockBar"), sel_registerName("distanceBottom")));
+    bar_oBg = (void *)method_getImplementation(class_getInstanceMethod(bar_cInd, bar_sBg));
+    bar_oPos = (void *)method_getImplementation(class_getInstanceMethod(bar_cInd, bar_sPos));
+    bar_oImgLayout = (void *)method_getImplementation(class_getInstanceMethod(bar_cTile, sel_registerName("layoutImageLayer")));
+    bar_oSetImg = (void *)method_getImplementation(class_getInstanceMethod(bar_cTile, sel_registerName("_setImage:")));
+    BOOL ok = YES;
+    @try {
+        ok = ZKSwizzle(TPS_DockFloor, FloorLayer) && ok;
+        ok = ZKSwizzle(TPS_DockBar, DockBar) && ok;
+        ok = ZKSwizzle(TPS_DockIndicator, DOCKIndicatorLayer) && ok;
+        ok = ZKSwizzle(TPS_DockTileLayer, DOCKTileLayer) && ok;
+    } @catch (NSException *e) { NSLog(@"tpsdock: bar install threw %@: %@", e.name, e.reason); ok = NO; }
+    bar_ok = ok;
+    NSLog(@"tpsdock: bar %s: FloorLayer layoutSublayers, DockBar distanceBottom, DOCKIndicatorLayer dockBackgroundChanged + setPosition:, "
+          "DOCKTileLayer layoutImageLayer + _setImage: (10 encodings, 5 ivars, 9 art checked)", ok ? "hooked" : "FAILED");
 }
 
 #pragma mark - beachball

@@ -384,6 +384,7 @@ static BOOL mb_menus_install(void) {
             double w = (it.image ? 20 : 0) + (it.attributedTitle ? it.attributedTitle.size.width : [it.title sizeWithAttributes:@{NSFontAttributeName: f}].width);
             t = MAX(t, w);
             if (shown) row = MAX(row, kSLMenuText + 2 + w + (it.keyEquivalent.length ? kSLMenuKeyGap + mods : it.hasSubmenu ? kSLMenuRightSub : kSLMenuRight));
+            if (shown && [it respondsToSelector:@selector(badge)] && ((id (*)(id, SEL))objc_msgSend)(it, @selector(badge))) row = MAX(row, z.width);
         }
         if (mb_dark) z.width = MAX(kDockMinWidth, round(kDockText + t + (sub ? kDockRightSub : kDockRight)));
         else if (!sub && !keys) z.width = MAX(z.width, round(kSLMenuText + 2 + t + kSLMenuRight));
