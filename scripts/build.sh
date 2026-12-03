@@ -6,7 +6,8 @@ mkdir -p "$OUT"
 
 swiftc -emit-object -wmo -O -g -target "$TRIPLE" -module-name TenPointSix -parse-as-library \
   -emit-objc-header-path "$OUT/TenPointSix-Swift.h" -o "$OUT/swift.o" "$SRC/coverflow.swift" "$SRC/columnview.swift"
-DOBBY="$HOME/sl-dock-tweak/MacOSXArt-master"
+DOBBY="${DOBBY:-$HERE/../MacOSXArt-master}"
+[ -f "$DOBBY/libdobby.a" ] || { echo "libdobby.a not found in $DOBBY: set DOBBY to a folder holding an arm64e libdobby.a (see README)"; exit 1; }
 for m in tpsfinder titlebar growbox docicons tpsmenubar TenPointSix ZKSwizzle/ZKSwizzle; do
   clang -c -arch arm64e -mmacosx-version-min=15.0 -fobjc-arc -fmodules \
     -I"$SRC" -I"$SRC/ZKSwizzle" -I"$OUT" -I"$DOBBY" "$SRC/$m.m" -o "$OUT/$(basename "$m").o"
