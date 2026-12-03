@@ -628,6 +628,14 @@ static const uint8_t kSLHelpBand[31][3] = {{100,131,248},{100,131,248},{99,130,2
 static const uint8_t kSLHelpSel[20][3] = {{92,125,247},{88,123,247},{86,120,247},{81,117,247},{78,114,247},{73,112,247},{71,108,247},{68,107,246},{64,105,246},{62,103,246},
     {57,100,246},{53,97,246},{49,95,246},{46,92,245},{44,91,245},{41,89,245},{39,87,245},{37,86,245},{32,84,244},{15,70,235}};
 
+static void mb_sl_cancel(NSSearchField *f) {
+    Class car = NSClassFromString(@"TenPointSix.TPSCarousel");
+    NSImage *(*px)(id, SEL, id) = (NSImage *(*)(id, SEL, id))objc_msgSend;
+    NSImage *x = car ? px(car, @selector(pixelArt:), @"searchfield-cancel") : nil;
+    NSButtonCell *cb = [f.cell isKindOfClass:NSSearchFieldCell.class] ? ((NSSearchFieldCell *)f.cell).cancelButtonCell : nil;
+    if (!x || !cb || cb.image == x) return;
+    cb.image = x; cb.alternateImage = px(car, @selector(pixelArt:), @"searchfield-cancel-pressed"); cb.imageScaling = NSImageScaleNone;
+}
 static NSSearchField *mb_help_field(NSView *bg) { for (NSView *v in bg.subviews) if ([v isKindOfClass:NSSearchField.class]) return (NSSearchField *)v; return nil; }
 static NSTextField *mb_help_categoryText(NSTableCellView *cell) { @try { return [cell valueForKey:@"categoryText"]; } @catch (__unused NSException *e) { return nil; } }
 
@@ -646,6 +654,7 @@ static void mb_help_band_layout(NSView *bg) {
     if (lf && ![f.font isEqual:lf]) f.font = lf;
     if (f.placeholderString.length) f.placeholderString = @"";
     if (f.focusRingType != NSFocusRingTypeNone) f.focusRingType = NSFocusRingTypeNone;
+    mb_sl_cancel(f);
     NSTextField *l = nil;
     for (NSView *v in bg.subviews) if ([v.identifier isEqualToString:@"tps-help-search"]) l = (NSTextField *)v;
     if (!l) {
@@ -1470,14 +1479,22 @@ static NSString *sp_category(NSString *type) {
     return NSMakeRect(NSMinX(b) - 2, NSMinY(cap), NSMaxX(cap) - NSMinX(b) + 2, NSHeight(cap));
 }
 - (NSView *)hitTest:(NSPoint)p { return NSPointInRect([self convertPoint:p fromView:self.superview], [self cancelZone]) ? self : [super hitTest:p]; }
+- (BOOL)cancelLit:(BOOL)on {
+    NSSearchField *f = self.owner.field;
+    NSButtonCell *cb = [f.cell isKindOfClass:NSSearchFieldCell.class] ? ((NSSearchFieldCell *)f.cell).cancelButtonCell : nil;
+    BOOL was = cb.isHighlighted;
+    if (cb && was != on) { cb.highlighted = on; f.needsDisplay = YES; }
+    return was;
+}
 - (void)mouseDown:(NSEvent *)e {
     NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
-    if (NSPointInRect(p, [self cancelZone])) return;
+    if (NSPointInRect(p, [self cancelZone])) { [self cancelLit:YES]; return; }
     if ([self rowAt:p] < 0) [super mouseDown:e];
 }
 - (void)mouseUp:(NSEvent *)e {
     NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
-    if (NSPointInRect(p, [self cancelZone])) { [self.owner clear]; return; }
+    BOOL lit = [self cancelLit:NO];
+    if (lit && NSPointInRect(p, [self cancelZone])) { [self.owner clear]; return; }
     NSInteger r = [self rowAt:p]; if (r >= 0) [self.owner activate:r];
 }
 - (void)drawRect:(NSRect)dirty {
@@ -1533,6 +1550,7 @@ static NSString *sp_category(NSString *type) {
     _panel.contentView = _view;
     NSRect cap = sp_capsule(); NSFont *font = sp_font(@"LucidaGrande", 12); CGFloat lh = ceil(font.ascender - font.descender + font.leading);
     _field = [[TPSSpField alloc] initWithFrame:NSMakeRect(NSMinX(cap) + kSpTextIn - 2, round(NSMidY(cap) - lh / 2), NSWidth(cap) - kSpTextIn + 2, lh)];
+    mb_sl_cancel(_field);
     _field.font = font; _field.focusRingType = NSFocusRingTypeNone; _field.bezeled = NO; _field.drawsBackground = NO;
     _field.placeholderString = @""; _field.delegate = self; _field.sendsSearchStringImmediately = YES; _field.sendsWholeSearchString = NO;
     ((NSSearchFieldCell *)_field.cell).searchButtonCell = nil;

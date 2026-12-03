@@ -16,6 +16,7 @@ BOOL tps_skip(const char *module);
 #import <IOKit/IOKitLib.h>
 #import <sys/sysctl.h>
 #import <libproc.h>
+#import <notify.h>
 #import "TenPointSix-Swift.h"
 #import "ZKSwizzle.h"
 #import "growbox.h"
@@ -427,6 +428,7 @@ static NSUInteger tps_drop(id vc, NSInteger phase, id<NSDraggingInfo> info, NSUR
     return 0;
 }
 
+static char kTPSMenuKey;
 static NSMenu *tps_context_menu(id vc, NSEvent *e, NSArray<NSURL *> *urls, BOOL background) {
     Class cm = objc_getClass("TContextMenu");
     NSView *bv = [vc respondsToSelector:@selector(browserView)] ? ((id (*)(id, SEL))objc_msgSend)(vc, @selector(browserView)) : nil;
@@ -450,6 +452,7 @@ static NSMenu *tps_context_menu(id vc, NSEvent *e, NSArray<NSURL *> *urls, BOOL 
     ((void (*)(id, SEL, id, id, BOOL, id, const void *))objc_msgSend)(menu,
         @selector(configureFromMenuNeedsUpdate:clickedView:container:event:selectedNodes:), vc, bv, background, e, &vec);
     tps_vec_free(&vec);
+    objc_setAssociatedObject(menu, &kTPSMenuKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return menu;
 }
 
@@ -498,6 +501,11 @@ static id<NSPasteboardWriting> tps_finder_writer(NSURL *u) {
         tps_vec_assign((TPSNodeVec *)nodes, s->refs, (NSUInteger)MIN((unsigned long long)s->n, max));
         return s->n;
     } @catch (__unused NSException *e) { return ZKOrig(unsigned long long, nodes, max); }
+}
+
+- (void)menu:(id)m prepareForLocation:(CGPoint)p inView:(id)v {
+    if (objc_getAssociatedObject(m, &kTPSMenuKey) && tps_mounted(self)) return;
+    ZKOrig(void, m, p, v);
 }
 
 - (unsigned long long)selectedNodesCount {
@@ -1536,40 +1544,77 @@ static BOOL iw_auth_button(NSButton *b) { Class c = objc_getClass("TPrivsAuthBut
 @end
 
 static const int kLabelOrder[8] = {0, 6, 7, 5, 2, 4, 3, 1};
-static NSString *const kLabelArt[8] = {nil, @"label-red", @"label-orange", @"label-yellow", @"label-green", @"label-blue", @"label-purple", @"label-gray"};
+static void lb_draw(NSActionCell *me, NSRect f, NSView *v);
 
-@interface TPSLabelPicker : NSView
+@interface NSLabelView : NSControl @end
+@interface NSLabelViewCell : NSActionCell @end
+@interface NSLabelViewCell (TPSParts)
+- (NSRect)part:(NSInteger)p boundsWithFrame:(NSRect)f;
+- (NSInteger)_partAtPoint:(NSPoint)pt inFrame:(NSRect)f;
+@end
+static NSRect lb_band(NSRect f, NSView *v) { return NSMakeRect(NSMinX(f), v.isFlipped ? NSMinY(f) : NSMaxY(f) - 18, NSWidth(f), 18); }
+@interface TPSLabelPickerCell : NSLabelViewCell @end
+@implementation TPSLabelPickerCell
+- (NSRect)part:(NSInteger)p boundsWithFrame:(NSRect)f { return [super part:p boundsWithFrame:lb_band(f, self.controlView)]; }
+- (NSInteger)_partAtPoint:(NSPoint)pt inFrame:(NSRect)f { return [super _partAtPoint:pt inFrame:lb_band(f, self.controlView)]; }
+- (void)drawInteriorWithFrame:(NSRect)f inView:(NSView *)v { lb_draw(self, lb_band(f, v), v); }
+@end
+
+@interface TPSLabelPicker : NSLabelView
 @property (nonatomic) int label;
+@property (nonatomic, strong) NSURL *watched;
+@property (nonatomic, strong) dispatch_source_t watch;
 @end
 @implementation TPSLabelPicker
-- (BOOL)isFlipped { return YES; }
-- (NSSize)intrinsicContentSize { return NSMakeSize(26 + 18 * 6 + 15, 18); }
++ (Class)cellClass { return TPSLabelPickerCell.class; }
+- (instancetype)initWithFrame:(NSRect)f {
+    if (!(self = [super initWithFrame:f])) return nil;
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(self, @selector(setAllowsMultipleSelection:), NO);
+    self.target = self; self.action = @selector(chose:);
+    return self;
+}
+- (NSSize)intrinsicContentSize { return NSMakeSize(149, 32); }
+- (void)_setNeedsDisplayForPart:(NSInteger)p { self.needsDisplay = YES; }
+- (void)sync {
+    for (NSInteger p = 1; p < 8; p++)
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(self.cell, NSSelectorFromString(kLabelOrder[p] == self.label ? @"_selectPart:" : @"_deselectPart:"), p);
+    self.needsDisplay = YES;
+}
+- (void)watchURL:(NSURL *)u {
+    if ([u isEqual:self.watched]) return;
+    if (self.watch) dispatch_source_cancel(self.watch);
+    self.watch = nil; self.watched = u;
+    int fd = u ? open(u.fileSystemRepresentation, O_EVTONLY) : -1;
+    if (fd < 0) return;
+    dispatch_source_t s = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, (uintptr_t)fd, DISPATCH_VNODE_ATTRIB | DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME, dispatch_get_main_queue());
+    __weak TPSLabelPicker *w = self;
+    dispatch_source_set_event_handler(s, ^{ [w refresh]; });
+    dispatch_source_set_cancel_handler(s, ^{ close(fd); });
+    dispatch_resume(s);
+    self.watch = s;
+}
+- (void)viewWillMoveToWindow:(NSWindow *)w { [super viewWillMoveToWindow:w]; if (!w) [self watchURL:nil]; }
 - (void)refresh {
     NSURL *u = iw_url(self.window);
     if (self.superview.hidden != !u) self.superview.hidden = !u;
+    [self watchURL:u];
     if (!u) return;
-    [u removeCachedResourceValueForKey:NSURLLabelNumberKey];
-    NSNumber *n = nil;
-    [u getResourceValue:&n forKey:NSURLLabelNumberKey error:nil];
-    if (n.intValue != self.label) { self.label = n.intValue; self.needsDisplay = YES; }
+    int n = (int)[TPSCarousel labelFor:u];
+    if (n != self.label) { self.label = n; [self sync]; }
 }
-- (int)slot { for (int i = 0; i < 8; i++) if (kLabelOrder[i] == self.label) return i; return 0; }
-- (void)drawRect:(NSRect)r {
-    int sel = self.slot;
-    iw_art(sel == 0 ? @"label-none-selected" : @"label-none", NSMakeRect(0, 0, 19, 18), 1);
-    for (int i = 1; i < 8; i++) {
-        CGFloat x = 26 + 18 * (i - 1);
-        if (i == sel) iw_art(@"label-frame", NSMakeRect(x - 4, 0, 19, 18), 1);
-        iw_art(kLabelArt[i], NSMakeRect(x, 3, 12, 12), 1);
-    }
-}
-- (void)mouseDown:(NSEvent *)e {
-    NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
-    int i = p.x < 22 ? 0 : (int)((p.x - 22) / 18) + 1;
+- (void)chose:(id)sender {
     NSURL *u = iw_url(self.window);
-    if (i < 0 || i > 7 || !u) return;
-    NSError *err = nil;
-    if (![u setResourceValue:@(kLabelOrder[i]) forKey:NSURLLabelNumberKey error:&err]) iw_log([NSString stringWithFormat:@"info: label set failed %@", err]);
+    NSEvent *e = NSApp.currentEvent;
+    NSInteger p = e.type == NSEventTypeLeftMouseUp || e.type == NSEventTypeLeftMouseDown
+        ? ((NSInteger (*)(id, SEL, NSPoint, NSRect))objc_msgSend)(self.cell, NSSelectorFromString(@"_partAtPoint:inFrame:"), [self convertPoint:e.locationInWindow fromView:nil], self.bounds)
+        : ((NSInteger (*)(id, SEL))objc_msgSend)(self.cell, NSSelectorFromString(@"focusedPart"));
+    if (!u || p < 0 || p > 7) { [self sync]; return; }
+    if (![TPSCarousel setLabel:kLabelOrder[p] for:u]) iw_log([NSString stringWithFormat:@"info: label set failed %d %s", errno, strerror(errno)]);
+    static int (*node_sync)(void *);
+    if (!node_sync) node_sync = (int (*)(void *))dlsym(RTLD_DEFAULT, "NodeSync");
+    void *ref = node_sync ? tps_node_for_url(u) : NULL;
+    if (ref) { node_sync(ref); tps_node_release(ref); }
+    self.label = -1;
     [self refresh];
 }
 @end
@@ -1666,6 +1711,7 @@ static void iw_label_row(NSView *general) {
     label.font = iw_lucida(11, NO);
     label.alignment = NSTextAlignmentRight;
     TPSLabelPicker *picker = [[TPSLabelPicker alloc] initWithFrame:NSZeroRect];
+    row.clipsToBounds = NO;
     for (NSView *v in @[label, picker]) { v.translatesAutoresizingMaskIntoConstraints = NO; [row addSubview:v]; }
     [rows insertArrangedSubview:row atIndex:[rows.arrangedSubviews indexOfObject:after] + 1];
     [NSLayoutConstraint activateConstraints:@[
@@ -11083,6 +11129,17 @@ __attribute__((destructor)) static void bb_revert(void) {
     }
 }
 
+static CGError bb_put(bb_reg_fn reg, NSData *sl) {
+    CGDataProviderRef p = CGDataProviderCreateWithCFData((__bridge CFDataRef)sl);
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGImageRef im = CGImageCreate(32, 32 * 6, 8, 32, 32 * 4, cs, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little, p, NULL, false, kCGRenderingIntentDefault);
+    CFArrayRef imgs = CFArrayCreate(NULL, (const void **)&im, 1, &kCFTypeArrayCallBacks);
+    int seed = 0;
+    CGError e = reg(bb_cid(), kBBName, true, false, CGSizeMake(32, 32), CGPointMake(15, 13), 6, imgs, &seed, 0.033333335f);
+    CFRelease(imgs); CGImageRelease(im); CGColorSpaceRelease(cs); CGDataProviderRelease(p);
+    return e;
+}
+
 void beachball_install(void) {
     bb_reg_fn reg = (bb_reg_fn)dlsym(RTLD_DEFAULT, "SLSRegisterCursorWithImages");
     bb_copy_fn copy = (bb_copy_fn)dlsym(RTLD_DEFAULT, "SLSCopyRegisteredCursorImages");
@@ -11093,13 +11150,7 @@ void beachball_install(void) {
     CGSize sz; CGPoint hot; NSUInteger fr = 0; CGFloat dur = 0; CFArrayRef was = NULL;
     if (copy(bb_cid(), kBBName, &sz, &hot, &fr, &dur, &was) || !was || !CFArrayGetCount(was)) { NSLog(@"tpsbeachball: can't read the wait cursor, not installed"); if (was) CFRelease(was); return; }
     BOOL ours = fr == 6 && CFArrayGetCount(was) == 1 && [bb_raw((CGImageRef)CFArrayGetValueAtIndex(was, 0)) isEqualToData:sl];
-    CGDataProviderRef p = CGDataProviderCreateWithCFData((__bridge CFDataRef)sl);
-    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGImageRef im = CGImageCreate(32, 32 * 6, 8, 32, 32 * 4, cs, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little, p, NULL, false, kCGRenderingIntentDefault);
-    CFArrayRef imgs = CFArrayCreate(NULL, (const void **)&im, 1, &kCFTypeArrayCallBacks);
-    int seed = 0;
-    CGError e = reg(bb_cid(), kBBName, true, false, CGSizeMake(32, 32), CGPointMake(15, 13), 6, imgs, &seed, 0.033333335f);
-    CFRelease(imgs); CGImageRelease(im); CGColorSpaceRelease(cs); CGDataProviderRelease(p);
+    CGError e = bb_put(reg, sl);
     if (!e && !ours) bb_orig = (typeof(bb_orig)){ sz, hot, fr, dur, was }; else CFRelease(was);
     CGSize s2; CGPoint h2; NSUInteger f2 = 0; CGFloat d2 = 0; CFArrayRef back = NULL;
     BOOL ok = !e && !copy(bb_cid(), kBBName, &s2, &h2, &f2, &d2, &back) && back && CFArrayGetCount(back) == 1 && f2 == 6 && d2 == (CGFloat)0.033333335f
@@ -11107,6 +11158,14 @@ void beachball_install(void) {
     if (back) CFRelease(back);
     NSLog(@"tpsbeachball: SL wait cursor %@ (register %d, read back %@); Sequoia's %@", ok ? @"installed" : @"FAILED", e, ok ? @"6 x 32x32 hot 15,13 1/30 s" : @"wrong",
           bb_orig.imgs ? [NSString stringWithFormat:@"(%lu frames %gx%g) kept for exit", (unsigned long)fr, sz.width, sz.height] : @"not kept (already SL)");
+    if (!ok) return;
+    static int tok;
+    notify_register_dispatch(kCGNotifyGUIConsoleSessionChanged, &tok, dispatch_get_main_queue(), ^(int t) {
+        NSDictionary *d = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+        if (![d[(__bridge NSString *)kCGSessionOnConsoleKey] boolValue]) return;
+        for (int s = 1; s <= 4; s += 3)
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, s * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ NSLog(@"tpsbeachball: back on console, SL wait cursor registered again (%d)", bb_put(reg, sl)); });
+    });
 }
 
 #pragma mark - osd

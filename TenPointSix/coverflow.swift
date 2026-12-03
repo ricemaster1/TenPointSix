@@ -293,16 +293,42 @@ func tpsDraggedURLs(_ info: NSDraggingInfo) -> [URL] {
 
 var tpsFinderWriter: ((URL) -> NSPasteboardWriting?)?
 var tpsLabelDrawer: ((NSView, NSRect, Int) -> Void)?
-func tpsLabel(_ u: URL?) -> Int {
-    guard let p = u?.path else { return 0 }
-    let key = "com.apple.metadata:_kMDItemUserTags"
-    let n = getxattr(p, key, nil, 0, 0, XATTR_NOFOLLOW)
-    guard n > 0 else { return 0 }
+private let tpsTagsKey = "com.apple.metadata:_kMDItemUserTags"
+private let tpsStockColour = ["gray": 1, "grey": 1, "green": 2, "purple": 3, "blue": 4, "yellow": 5, "red": 6, "orange": 7]
+private func tpsTagColour(_ t: String) -> Int {
+    if let i = t.lastIndex(of: "\n") { let c = Int(t[t.index(after: i)...]) ?? 0; return (1...7).contains(c) ? c : 0 }
+    return tpsStockColour[t.lowercased()] ?? 0
+}
+private func tpsTags(_ p: String) -> [String]? {
+    let n = getxattr(p, tpsTagsKey, nil, 0, 0, XATTR_NOFOLLOW)
+    guard n >= 0 else { return nil }
     var d = Data(count: n)
-    guard d.withUnsafeMutableBytes({ getxattr(p, key, $0.baseAddress, n, 0, XATTR_NOFOLLOW) }) == n,
-          let tags = (try? PropertyListSerialization.propertyList(from: d, format: nil)) as? [String] else { return 0 }
-    for t in tags.reversed() { if let i = t.lastIndex(of: "\n"), let c = Int(t[t.index(after: i)...]), (1...7).contains(c) { return c } }
-    return 0
+    guard n == 0 || d.withUnsafeMutableBytes({ getxattr(p, tpsTagsKey, $0.baseAddress, n, 0, XATTR_NOFOLLOW) }) == n else { return nil }
+    return (try? PropertyListSerialization.propertyList(from: d, format: nil)) as? [String] ?? []
+}
+func tpsLabel(_ u: URL?) -> Int {
+    guard let u, u.isFileURL else { return 0 }
+    guard let tags = tpsTags(u.path), !tags.isEmpty else {
+        var v = u; v.removeCachedResourceValue(forKey: .labelNumberKey)
+        return (try? v.resourceValues(forKeys: [.labelNumberKey]))?.labelNumber ?? 0
+    }
+    return tags.reversed().lazy.map(tpsTagColour).first { $0 > 0 } ?? 0
+}
+func tpsSetLabel(_ u: URL, _ colour: Int) -> Bool {
+    var tags = (tpsTags(u.path) ?? []).filter { tpsTagColour($0) == 0 }
+    if (1...7).contains(colour) {
+        let stock = ["", "Gray", "Green", "Purple", "Blue", "Yellow", "Red", "Orange"][colour]
+        let fav = UserDefaults.standard.stringArray(forKey: "FavoriteTagNames")?.first { tpsStockColour[$0.lowercased()] == colour }
+        tags.append("\(fav ?? stock)\n\(colour)")
+    }
+    let ok: Bool
+    if tags.isEmpty { ok = removexattr(u.path, tpsTagsKey, XATTR_NOFOLLOW) == 0 || errno == ENOATTR }
+    else if let d = try? PropertyListSerialization.data(fromPropertyList: tags, format: .binary, options: 0) {
+        ok = d.withUnsafeBytes { setxattr(u.path, tpsTagsKey, $0.baseAddress, d.count, 0, XATTR_NOFOLLOW) } == 0
+    } else { ok = false }
+    var v = u; v.removeCachedResourceValue(forKey: .labelNumberKey)
+    if ok, ((try? v.resourceValues(forKeys: [.labelNumberKey]))?.labelNumber ?? 0) != colour { try? (u as NSURL).setResourceValue(colour, forKey: .labelNumberKey) }
+    return ok
 }
 final class TPSLabelRowView: NSTableRowView {
     private func label(disc: Bool) {
@@ -310,7 +336,7 @@ final class TPSLabelRowView: NSTableRowView {
         let row = ov.row(for: self)
         guard row >= 0, let n = (ov.item(atRow: row) as? TPSNode)?.item.label, n > 0 else { return }
         let rr = ov.rect(ofRow: row), oc = ov.tableColumns.firstIndex { $0 === ov.outlineTableColumn } ?? 0
-        let x = ov.frameOfCell(atColumn: oc, row: row).minX - 19.5
+        let x = ov.frameOfCell(atColumn: oc, row: row).minX - 22
         let last = ov.tableColumns.lastIndex { !$0.isHidden }, end = last.map { ov.rect(ofColumn: $0).maxX } ?? rr.maxX
         let h = rr.height - 1, d = min(h, 17)
         let r = disc ? NSRect(x: x, y: rr.minY + (h - d) / 2, width: d, height: d) : NSRect(x: x, y: rr.minY, width: end - x, height: h)
@@ -1373,7 +1399,7 @@ final class TPSOutline: NSOutlineView {
 
     override func frameOfOutlineCell(atRow row: Int) -> NSRect {
         var f = super.frameOfOutlineCell(atRow: row)
-        if f.width > 0 { f.origin.x += 7 }
+        if f.width > 0 { f.origin.x += 4.5; f.origin.y -= 0.5 }
         return f
     }
 
@@ -2485,6 +2511,8 @@ final class TPSContainer: NSView {
                                             handler: @escaping @convention(block) (Int, NSDraggingInfo, NSURL?) -> UInt) {
         c(container)?.onDrop = { p, info, url in handler(p.rawValue, info, url as NSURL?) }
     }
+    @objc public static func label(for u: NSURL) -> Int { tpsLabel(u as URL) }
+    @objc public static func setLabel(_ colour: Int, for u: NSURL) -> Bool { tpsSetLabel(u as URL, colour) }
     @objc public static func setLabelDrawer(_ d: @escaping @convention(block) (NSView, NSRect, Int) -> Void) { tpsLabelDrawer = d }
     @objc public static func setFinderPasteboardWriterProvider(_ p: @escaping @convention(block) (NSURL) -> NSPasteboardWriting?) {
         tpsFinderWriter = { p($0 as NSURL) }
