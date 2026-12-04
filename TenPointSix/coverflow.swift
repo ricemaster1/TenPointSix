@@ -715,14 +715,24 @@ final class TPSCoverFlowView: NSView, NSDraggingSource {
         }
     }
 
+    private static var zoomMisses = 0
+    private func zoomMiss(_ url: URL, _ why: String) -> (NSRect, NSImage)? {
+        if TPSCoverFlowView.zoomMisses < 40 {
+            TPSCoverFlowView.zoomMisses += 1
+            let sel = selectedIndex < urls.count ? urls[selectedIndex]?.lastPathComponent ?? "nil" : "none"
+            tpsLog("zoom: cover miss for \(url.path) (\(why); selected \(selectedIndex) \(sel), \(covers.count) covers)")
+        }
+        return nil
+    }
     func zoomSource(for url: URL) -> (NSRect, NSImage)? {
-        let i = selectedIndex
-        guard let win = window, !isHiddenOrHasHiddenAncestor, i < urls.count, let u = urls[i], tpsSamePath(u, url), i < covers.count,
-              let c = covers[i], !c.isHidden, let il = c.sublayers?.first, let any = il.contents, CFGetTypeID(any as CFTypeRef) == CGImage.typeID
-        else { return nil }
+        guard let win = window, !isHiddenOrHasHiddenAncestor else { return zoomMiss(url, "hidden") }
+        let match: (URL?) -> Bool = { $0.map { tpsSamePath($0, url) } ?? false }
+        guard let i = selectedIndex < urls.count && match(urls[selectedIndex]) ? selectedIndex : urls.firstIndex(where: match) else { return zoomMiss(url, "no cover") }
+        guard i < covers.count, let c = covers[i], !c.isHidden else { return zoomMiss(url, "cover \(i) not built") }
+        guard let il = c.sublayers?.first, let any = il.contents, CFGetTypeID(any as CFTypeRef) == CGImage.typeID else { return zoomMiss(url, "cover \(i) has no image") }
         let q = projected(c, il.frame), xs = q.map(\.x), ys = q.map(\.y)
         let r = NSRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
-        guard r.width > 0, r.height > 0, bounds.intersects(r) else { return nil }
+        guard r.width > 0, r.height > 0, bounds.intersects(r) else { return zoomMiss(url, "cover \(i) off screen") }
         return (win.convertToScreen(convert(r, to: nil)), NSImage(cgImage: any as! CGImage, size: .zero))
     }
 
@@ -2305,11 +2315,13 @@ final class TPSContainer: NSView {
         return true
     }
 
+    var onSelectionMoved: (() -> Void)?
     private func handleListSelection() {
         guard let caret = list.caretNode() else { return }
         flowFollowsCaret(caret)
         let top = list.selectedTopLevelURLs()
         if !top.isEmpty { onUserSelectNodes?(top) }
+        onSelectionMoved?()
     }
 
     private func selectInFlow(_ i: Int) {
@@ -2320,6 +2332,7 @@ final class TPSContainer: NSView {
         flowFollowsCaret(node)
         let top = list.selectedTopLevelURLs()
         if !top.isEmpty { onUserSelectNodes?(top) }
+        onSelectionMoved?()
     }
 
     private func flowFollowsRows(anchored: Bool = false) {
@@ -2497,6 +2510,9 @@ final class TPSContainer: NSView {
     @objc public static func isBusy(_ container: NSView) -> Bool { c(container)?.isBusy ?? false }
     @objc public static func setSelectionHandler(_ container: NSView, handler: @escaping @convention(block) ([URL]) -> Void) {
         c(container)?.onUserSelectNodes = { handler($0) }
+    }
+    @objc public static func setSelectionMovedHandler(_ container: NSView, handler: @escaping @convention(block) () -> Void) {
+        c(container)?.onSelectionMoved = { handler() }
     }
     @objc public static func setFinderController(_ container: NSView, controller: NSResponder?) {
         c(container)?.finderController = controller

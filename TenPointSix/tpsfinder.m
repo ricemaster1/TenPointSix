@@ -95,6 +95,13 @@ static NSView *tps_reassert(id vc) {
             objc_setAssociatedObject(car, kSelKey, tps_selset_sig(tps_finder_selection_set(v)), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         } @catch (__unused NSException *e) {}
     }];
+    [TPSCarousel setSelectionMovedHandler:carousel handler:^{
+        id v = wvc; Class qp = objc_getClass("QLPreviewPanel");
+        if (!v || !qp || ![v respondsToSelector:@selector(updatePreviewPanel)] || !((BOOL (*)(id, SEL))objc_msgSend)(qp, @selector(sharedPreviewPanelExists))) return;
+        NSWindow *panel = ((id (*)(id, SEL))objc_msgSend)(qp, @selector(sharedPreviewPanel));
+        if (!panel.isVisible) return;
+        @try { ((void (*)(id, SEL))objc_msgSend)(v, @selector(updatePreviewPanel)); } @catch (__unused NSException *e) {}
+    }];
     [TPSCarousel setHiddenToggleHandler:carousel handler:^{
         id v = wvc; if (!v) return;
         @try {
@@ -502,6 +509,12 @@ static id<NSPasteboardWriting> tps_finder_writer(NSURL *u) {
         tps_vec_assign((TPSNodeVec *)nodes, s->refs, (NSUInteger)MIN((unsigned long long)s->n, max));
         return s->n;
     } @catch (__unused NSException *e) { return ZKOrig(unsigned long long, nodes, max); }
+}
+
+- (unsigned long long)getSelectedNodes:(void *)nodes upTo:(unsigned long long)max {
+    if (NSThread.isMainThread && nodes && tps_nodes_ok() && tps_mounted(self))
+        return ((unsigned long long (*)(id, SEL, void *, unsigned long long))objc_msgSend)(self, @selector(getSelectedNodesFromView:upTo:), nodes, max);
+    return ZKOrig(unsigned long long, nodes, max);
 }
 
 - (void)menu:(id)m prepareForLocation:(CGPoint)p inView:(id)v {
@@ -6686,13 +6699,37 @@ static NSView *ql_cover_pane(id ctl, NSWindow *panel, id item, NSURL **url) {
 }
 static BOOL ql_column_zoom_ok;
 static __weak id ql_zoom_item;
+static NSView *ql_visible(NSView *icon) {
+    NSRect vis = [icon isKindOfClass:NSView.class] && !icon.isHiddenOrHasHiddenAncestor && icon.window.isVisible && !icon.window.isMiniaturized ? NSIntersectionRect(icon.visibleRect, icon.bounds) : NSZeroRect;
+    return NSWidth(icon.bounds) * NSHeight(icon.bounds) > 0 && NSWidth(vis) * NSHeight(vis) >= 0.5 * NSWidth(icon.bounds) * NSHeight(icon.bounds) ? icon : nil;
+}
+static NSView *ql_list_icon(NSViewController *vc, NSURL *u) {
+    NSOutlineView *ov = nil;
+    NSMutableArray<NSView *> *q = vc.viewIfLoaded ? [NSMutableArray arrayWithObject:vc.viewIfLoaded] : nil;
+    while (q.count && !ov) { NSView *v = q.firstObject; [q removeObjectAtIndex:0]; if (lv_is(v, "TListView")) ov = (NSOutlineView *)v; else [q addObjectsFromArray:v.subviews]; }
+    if (!ov) return nil;
+    NSInteger col = ov.outlineTableColumn ? (NSInteger)[ov.tableColumns indexOfObject:ov.outlineTableColumn] : 0;
+    NSString *name = [NSFileManager.defaultManager displayNameAtPath:u.path];
+    NSIndexSet *sel = ov.selectedRowIndexes;
+    __block NSView *icon = nil;
+    [sel enumerateIndexesUsingBlock:^(NSUInteger r, BOOL *stop) {
+        NSTableCellView *cell = col >= 0 && col < ov.numberOfColumns ? [ov viewAtColumn:col row:(NSInteger)r makeIfNecessary:NO] : nil;
+        if (sel.count > 1 && !([cell respondsToSelector:@selector(textField)] && [cell.textField.stringValue isEqualToString:name])) return;
+        icon = lv_icon_view(cell); *stop = YES;
+    }];
+    NSView *ok = ql_visible(icon);
+    static int n;
+    if (n++ < 40) ql_log([NSString stringWithFormat:@"zoom: list %@ (%lu selected) -> %@", u.lastPathComponent, (unsigned long)sel.count, ok ? @"ours" : icon ? @"Finder's (icon hidden)" : @"Finder's (no row)"]);
+    return ok;
+}
 static NSView *ql_row_icon(id ctl, NSWindow *panel, id item) {
     SEL a = NSSelectorFromString(@"activeViewController"), us = NSSelectorFromString(@"previewItemURL"), ix = NSSelectorFromString(@"indexForNode:getColumn:"),
         cs = NSSelectorFromString(@"columnView"), bt = NSSelectorFromString(@"browserTableViewAtIndex:"), fs = NSSelectorFromString(@"iconFrameForNode:");
-    if (!ql_column_zoom_ok || !ql_panel(panel) || ql_bool(panel, @"isInFullScreenMode") || ![ctl respondsToSelector:a] || ![item respondsToSelector:us]) return nil;
+    if (!ql_panel(panel) || ql_bool(panel, @"isInFullScreenMode") || ![ctl respondsToSelector:a] || ![item respondsToSelector:us]) return nil;
     id vc = ((id (*)(id, SEL))objc_msgSend)(ctl, a);
     NSURL *u = ((id (*)(id, SEL))objc_msgSend)(item, us);
-    if (!ql_is(vc, "TColumnViewController") || ![u isKindOfClass:NSURL.class] || !u.isFileURL || !tps_nodes_ok()) return nil;
+    if (ql_is(vc, "TListViewController") && [vc isKindOfClass:NSViewController.class] && [u isKindOfClass:NSURL.class] && u.isFileURL) return ql_list_icon(vc, u);
+    if (!ql_column_zoom_ok || !ql_is(vc, "TColumnViewController") || ![u isKindOfClass:NSURL.class] || !u.isFileURL || !tps_nodes_ok()) return nil;
     struct TFENode node = {tps_node_for_url(u)};
     if (!node.ref) return nil;
     long long col = -1; NSUInteger row = NSNotFound; NSRect ff = NSZeroRect;
