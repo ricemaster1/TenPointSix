@@ -1,6 +1,7 @@
 #ifndef skylight_h
 #define skylight_h
 
+// -framework SkyLight -framework CoreFoundation
 #import <CoreFoundation/CoreFoundation.h>
 
 extern int SLMainConnectionID(void);

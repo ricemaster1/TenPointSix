@@ -16,6 +16,11 @@ static void tb_log(NSString *s) {
     fclose(f);
 }
 
+// which windows: Finder's browser (title row + toolbar row) and Info windows (plain titlebar); in every app, titled windows
+// that keep AppKit's titlebar - "app" (no toolbar: SL's 22-pt bar) and "app-toolbar" (SL's gradient, Sequoia's geometry).
+// Windows drawing their own titlebar (full-size content, transparent bar), utility/HUD panels, sheets and Quick Look: untouched.
+// So are ViewBridge's remote-view hosts: our 22-pt row breaks AppKit's frame/content round trip, which ViewBridge asserts on
+// (Touch ID prompts never appear).
 static NSString *tb_app_kind(NSWindow *w) {
     if (!w || w.sheetParent) return nil;
     NSWindowStyleMask m = w.styleMask;
@@ -31,23 +36,25 @@ NSString *tb_kind(NSWindow *w) {
     if (!browser) { browser = objc_getClass("TBrowserWindow"); info = objc_getClass("TInfoWindow"); }
     if (browser && [w isKindOfClass:browser]) return @"unified";
     if (info && [w isKindOfClass:info]) return @"plain";
-    if (iw_criteria_sheet(w)) return @"plain";
+    if (iw_criteria_sheet(w)) return @"plain";   // tb_app_kind refuses every sheet (sheetParent + DocModal), but this one is ours: SL's 4-pt top arc, square below, and the grow box
     return tb_app_kind(w);
 }
 BOOL tb_finder(NSWindow *w) { NSString *k = tb_kind(w); return [k isEqualToString:@"unified"] || [k isEqualToString:@"plain"]; }
-static BOOL tb_sl_rows(NSWindow *w) {
+static BOOL tb_sl_rows(NSWindow *w) {               // SL's 22-pt title row + lights; a sheet has neither (the Other… sheet is "plain" only for its corners and grow box)
     NSString *k = tb_kind(w);
     return k && ![k isEqualToString:@"app-toolbar"] && !iw_criteria_sheet(w);
 }
-static const CGFloat kTitleRow = 22, kToolbarRow = 32, kLightsTop = 4, kLightsX = 8, kLightsPitch = 21;
+static const CGFloat kTitleRow = 22, kToolbarRow = 32, kLightsTop = 4, kLightsX = 8, kLightsPitch = 21;   // x: SL -[NSThemeFrame _minXTitlebarWidgetInset] = 8.0
 
+// AppKit's own hover for the button group (SL shows ×/−/+ on all three while the pointer is over any)
 static BOOL tb_hover(NSView *button) {
     for (NSView *v = button.superview; v; v = v.superview)
         if ([v respondsToSelector:@selector(_mouseInGroup:)]) return ((BOOL (*)(id, SEL, id))objc_msgSend)(v, @selector(_mouseInGroup:), button);
     return NO;
 }
 
-static BOOL tb_key_look(NSWindow *w) {
+// SL's -[NSWindow _hasKeyAppearance]: key, or its sheet is; a main window under a key panel is not (sl-vm-ql-open)
+static BOOL tb_key_look(NSWindow *w) {                              // full screen: the toolbar window stands for its owner; child windows that share key state count
     SEL fw = NSSelectorFromString(@"_windowForToolbar"), sk = NSSelectorFromString(@"_sharesParentKeyState");
     Class fs = objc_getClass("NSToolbarFullScreenWindow");
     if (fs && [w isKindOfClass:fs] && [w respondsToSelector:fw]) w = ((id (*)(id, SEL))objc_msgSend)(w, fw);
@@ -57,14 +64,15 @@ static BOOL tb_key_look(NSWindow *w) {
     return NO;
 }
 
+// SL's -[_NSThemeWidgetCell coreUIState]: disabled, pressed, rollover, else active/inactive by key look (no "main" state)
 static NSString *tb_art(NSButtonCell *cell, NSView *view) {
-    long long b = ((long long (*)(id, SEL))objc_msgSend)(cell, @selector(buttonID));
+    long long b = ((long long (*)(id, SEL))objc_msgSend)(cell, @selector(buttonID));      // CoreUI widget ids: 25 close, 26 minimize, 27 zoom
     NSString *kind = b == 25 ? @"close" : b == 26 ? @"minimize" : b == 27 ? @"zoom" : nil;
     if (!kind) return nil;
     if (b == 25 && [cell respondsToSelector:@selector(isEdited)] && ((BOOL (*)(id, SEL))objc_msgSend)(cell, @selector(isEdited)))
         kind = @"closedirty";
     NSWindow *w = view.window;
-    BOOL live = cell.isEnabled || (b == 25 && iw_criteria_sheet(w.attachedSheet));
+    BOOL live = cell.isEnabled || (b == 25 && iw_criteria_sheet(w.attachedSheet));       // SL Finder kept close live under its Other… sheet
     NSString *state = !live ? @"disabled" : cell.isHighlighted ? @"pressed" : tb_hover(view) ? @"rollover"
                     : NSApp.isActive && tb_key_look(w) ? @"active" : @"inactive";
     return [NSString stringWithFormat:@"tl-%@-%@", kind, state];
@@ -72,9 +80,9 @@ static NSString *tb_art(NSButtonCell *cell, NSView *view) {
 
 @interface TPS__NSThemeWidgetCell : NSButtonCell @end
 @implementation TPS__NSThemeWidgetCell
-- (BOOL)wantsUpdateLayerInView:(NSView *)v { return tb_art(self, v) ? NO : ZKOrig(BOOL, v); }
+- (BOOL)wantsUpdateLayerInView:(NSView *)v { return tb_art(self, v) ? NO : ZKOrig(BOOL, v); }   // draw, so the art is ours
 - (BOOL)_needRedrawOnWindowChangedKeyState { return YES; }
-- (int)_vibrancyBlendModeForControlView:(NSView *)v { return tb_art(self, v) ? 0 : ZKOrig(int, v); }
+- (int)_vibrancyBlendModeForControlView:(NSView *)v { return tb_art(self, v) ? 0 : ZKOrig(int, v); }   // AppKit's plus-darker (26) darkened the art
 - (void)drawWithFrame:(NSRect)f inView:(NSView *)v {
     NSString *art = tb_art(self, v);
     NSImage *img = art ? [TPSCarousel pixelArt:art] : nil;
@@ -84,6 +92,7 @@ static NSString *tb_art(NSButtonCell *cell, NSView *view) {
 }
 @end
 
+// the lights at SL's spots: x 8 / 29 / 50, 4 pt under the top
 static NSPoint tb_light_origin(NSButton *w, NSPoint p) {
     long long b = [w.cell respondsToSelector:@selector(buttonID)] ? ((long long (*)(id, SEL))objc_msgSend)(w.cell, @selector(buttonID)) : 0;
     NSView *bar = w.superview;
@@ -96,6 +105,7 @@ static NSPoint tb_light_origin(NSButton *w, NSPoint p) {
 - (void)setFrameOrigin:(NSPoint)p ignoreRentry:(BOOL)i { ZKOrig(void, tb_light_origin(self, p), i); }
 @end
 
+// the browser window: Sequoia's expanded toolbar style is SL's structure (title row above the toolbar row)
 @interface TPS_TBrowserWindow : NSWindow @end
 @implementation TPS_TBrowserWindow
 - (void)setToolbarStyle:(NSWindowToolbarStyle)s { ZKOrig(void, NSWindowToolbarStyleExpanded); }
@@ -103,6 +113,7 @@ static NSPoint tb_light_origin(NSButton *w, NSPoint p) {
 - (void)setToolbar:(NSToolbar *)t { ZKOrig(void, t); [self setToolbarStyle:NSWindowToolbarStyleExpanded]; }
 @end
 
+// the frame: SL's 22-pt title row, and (browser) the toolbar row trimmed to SL's 32
 @interface TPS_NSThemeFrame : NSView @end
 @implementation TPS_NSThemeFrame
 - (double)customTitlebarHeight { return tb_sl_rows(self.window) ? kTitleRow : ZKOrig(double); }
@@ -114,11 +125,13 @@ static NSPoint tb_light_origin(NSButton *w, NSPoint p) {
 }
 - (NSRect)_calculateToolbarFrameAndUpdateSize:(BOOL)u {
     NSRect r = ZKOrig(NSRect, u);
-    if ([tb_kind(self.window) isEqualToString:@"unified"] && NSHeight(r) > 0 && NSHeight(r) != kToolbarRow) { r.origin.y += NSHeight(r) - kToolbarRow; r.size.height = kToolbarRow; }
+    if ([tb_kind(self.window) isEqualToString:@"unified"] && NSHeight(r) > 0 && NSHeight(r) != kToolbarRow) { r.origin.y += NSHeight(r) - kToolbarRow; r.size.height = kToolbarRow; }   // SL's 32, whatever Sequoia picked (Finder: 29)
     return r;
 }
 @end
 
+// SL's titlebar background: its 1-px gradient column (highlight, gradient, bottom line) across, under the lights,
+// title and toolbar; Sequoia's material and separator put away
 static void tb_title(NSView *bar);
 @interface TPSTitlebarBackground : NSView @end
 @implementation TPSTitlebarBackground
@@ -139,9 +152,13 @@ static void tb_title(NSView *bar);
 }
 @end
 
+// SL's engraved title: Lucida 13, black (59% when the window's behind), a white 0.4 emboss a point under; the proxy icon,
+// 5 pt, then the text, centred as one across the window, caps 6 under its top
 static NSColor *tb_title_ink(NSWindow *w) {
     return NSApp.isActive && (w.isMainWindow || w.isKeyWindow) ? NSColor.blackColor : [NSColor colorWithWhite:0 alpha:0.59];
 }
+// where SL puts the title (AppKit re-places it and the proxy icon after layout, so their own origin setters do): the icon,
+// 4 pt to the text's origin, the text - centred as one, caps 6 under the window's top (half-point top: baseline snapping)
 static NSTextField *tb_title_field(NSView *bar) {
     for (NSView *v in bar.subviews) if ([v isKindOfClass:objc_getClass("TPSTitleField")]) return (NSTextField *)v;
     return nil;
@@ -150,9 +167,11 @@ static NSView *tb_doc(NSView *bar) {
     for (NSView *v in bar.subviews) if ([NSStringFromClass(v.class) isEqualToString:@"NSThemeDocumentButton"] && !v.hidden) return v;
     return nil;
 }
-static CGFloat tb_title_pad(NSTextField *t, CGFloat width) {
+static CGFloat tb_title_pad(NSTextField *t, CGFloat width) {          // where the text starts in the field: its 2-pt inset, or centred
     return t.alignment == NSTextAlignmentCenter ? floor((width - ceil([t.attributedStringValue size].width)) / 2) : 2;
 }
+// room for icon + text: from 10 after the zoom button (74) to 11 before the edge (30 in a browser: its toolbar button); a longer
+// title starts there and truncates
 static CGFloat tb_title_room(NSTextField *t, CGFloat *lo) {
     NSView *bar = t.superview, *doc = tb_doc(bar);
     *lo = kLightsX + 2 * kLightsPitch + 14 + 10;
@@ -178,10 +197,11 @@ static NSPoint tb_doc_origin(NSView *doc, NSPoint p, NSSize sz) {
 - (void)setFrameOrigin:(NSPoint)p { ZKOrig(void, tb_doc_origin(self, p, self.frame.size)); }
 - (void)setFrame:(NSRect)f { f.origin = tb_doc_origin(self, f.origin, f.size); ZKOrig(void, f); }
 @end
-@interface TPSTitleField : NSTextField @end
+@interface TPSTitleField : NSTextField @end             // the window's own title field: SL's colour and spot always
 @implementation TPSTitleField
-- (void)tps_follow { NSView *doc = self.superview ? tb_doc(self.superview) : nil; if (doc) [doc setFrameOrigin:doc.frame.origin]; }
-- (NSSize)tps_size {
+- (void)tps_follow { NSView *doc = self.superview ? tb_doc(self.superview) : nil; if (doc) [doc setFrameOrigin:doc.frame.origin]; }   // the icon follows the text
+// SL's size too: AppKit re-sizes the title for its own font when the window's key state changes (Quick Look opening) → "Plug…"
+- (NSSize)tps_size {                                         // the label cell's own fit (its insets), at SL's line height, within the room
     if (!self.font) return self.frame.size;
     CGFloat w = ceil([self.cell cellSizeForBounds:NSMakeRect(0, 0, CGFLOAT_MAX, CGFLOAT_MAX)].width), lo;
     if (self.superview && tb_kind(self.window)) w = MIN(w, tb_title_room(self, &lo) + 4);
@@ -201,16 +221,16 @@ static void tb_title(NSView *bar) {
     if (!t) return;
     if (t.class == NSTextField.class) object_setClass(t, TPSTitleField.class);
     NSAppearance *aqua = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
-    if (![t.appearance.name isEqualToString:aqua.name]) t.appearance = aqua;
+    if (![t.appearance.name isEqualToString:aqua.name]) t.appearance = aqua;               // the titlebar's vibrancy would blend SL's ink
     NSFont *f = [NSFont fontWithName:@"LucidaGrande" size:13];
     if (f && ![t.font isEqual:f]) t.font = f;
     if (t.cell.lineBreakMode != NSLineBreakByTruncatingTail) t.cell.lineBreakMode = NSLineBreakByTruncatingTail;
-    t.textColor = nil;
+    t.textColor = nil;                                                                      // TPSTitleField puts SL's ink in
     if (!t.shadow || t.shadow.shadowOffset.height != -1) {
         NSShadow *sh = [NSShadow new]; sh.shadowOffset = NSMakeSize(0, -1); sh.shadowBlurRadius = 0; sh.shadowColor = [NSColor colorWithWhite:1 alpha:0.4];
         t.shadow = sh;
     }
-    [t setFrameSize:t.frame.size];
+    [t setFrameSize:t.frame.size];                                                          // TPSTitleField sizes it
     [t setFrameOrigin:t.frame.origin];
 }
 
@@ -235,9 +255,10 @@ static void tb_background(NSView *bar) {
 - (void)layout { ZKOrig(void); tb_background(self); tb_title(self); }
 @end
 
+// SL dimmed nothing under a sheet (sl-vm-searchbar-other-sheet, sl-vm-savesheet-a): Sequoia's veil over the window and its lights goes
 @interface TPS_NSSheetEffectDimmingView : NSView @end
 @implementation TPS_NSSheetEffectDimmingView
-- (void)viewDidMoveToWindow { ZKOrig(void); if (tb_kind(self.window) || ss_save_sheet(self.window)) self.hidden = YES; }
+- (void)viewDidMoveToWindow { ZKOrig(void); if (tb_kind(self.window) || ss_save_sheet(self.window)) self.hidden = YES; }   // and Finder's Save Search panel under its Other… sheet
 - (void)setHidden:(BOOL)h { ZKOrig(void, h || tb_kind(self.window) != nil || ss_save_sheet(self.window)); }
 @end
 

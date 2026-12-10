@@ -51,7 +51,7 @@ BOOL tps_skip(const char *module) {
     return NO;
 }
 
-static BOOL tps_os15(void) {
+static BOOL tps_os15(void) {                                                  // release gate: macOS 15 only until each module is ported (26/27 need their own hook checks)
     char v[16] = "";
     size_t n = sizeof v;
     return !sysctlbyname("kern.osproductversion", v, &n, NULL, 0) && !strncmp(v, "15.", 3);
@@ -78,6 +78,8 @@ BOOL tps_crash_guard(const char *mark, const char *kill, const char *name) {
     return YES;
 }
 
+// ammonia injects this into every spawned process; runs at dyld init. Kill-switch + Finder gate first,
+// via pure C (no NSLog/alloc here - crashes SecurityAgent). touch /tmp/tenpointsix.off => vanilla Finder.
 __attribute__((constructor))
 static void tenpointsix_load(void) {
     @autoreleasepool {
@@ -85,9 +87,9 @@ static void tenpointsix_load(void) {
             if (access(tps_file("tenpointsix.off"), F_OK) == 0 || !tps_os15()) return;
             light_install();
             if (([NSBundle.mainBundle.bundlePath hasSuffix:@".app"] || [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.appkit.xpc.openAndSavePanelService"]) && !tps_skip("caret"))
-                caret_install();
-            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.SystemProfiler"]) { aboutmac_install(); return; }
-            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock"]) {
+                caret_install();                                                 // tpsmenubar.m: SL's text caret, every app and its Open/Save panels
+            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.SystemProfiler"]) { aboutmac_install(); return; }   // About This Mac
+            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock"]) {   // Stacks (DOCKStack* live in the Dock itself), their items' icons, SL's wait cursor (the Dock outlives every app)
                 stacks_install(); docicons_install(); docthumbs_install(); if (!tps_skip("beachball")) beachball_install();
                 if (tps_skip("dockbar")) NSLog(@"tpsdock: bar skipped (tenpointsix.skip)");
                 else if (access(tps_file("tenpointsix.dock.off"), F_OK) == 0) NSLog(@"tpsdock: bar off: tenpointsix.dock.off");
@@ -95,19 +97,19 @@ static void tenpointsix_load(void) {
                 else NSLog(@"tpsdock: crash guard: the Dock died twice right after loading; bar off until tenpointsix.dock.off is removed");
                 return;
             }
-            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock.helper"]) { if (!tps_skip("dockmenu")) dockmenu_install(); return; }
-            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock.extra"]) { docktiles_install(); return; }
-            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.quicklook.QuickLookUIService"]) { if (!tps_skip("scrollers")) { growbox_scrollers_install(); qlpdf_install(); } if (!tps_skip("qlbuttons")) qlbuttons_install(); return; }
-            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.appkit.xpc.openAndSavePanelService"]) {
+            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock.helper"]) { if (!tps_skip("dockmenu")) dockmenu_install(); return; }   // the Dock's menus pop from this XPC (the Dock links no AppKit)
+            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dock.extra"]) { docktiles_install(); return; }   // Calendar's tile plug-in runs here
+            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.quicklook.QuickLookUIService"]) { if (!tps_skip("scrollers")) { growbox_scrollers_install(); qlpdf_install(); } if (!tps_skip("qlbuttons")) qlbuttons_install(); return; }   // remote previews (PDFs), their page buttons
+            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.appkit.xpc.openAndSavePanelService"]) {   // every app's Open/Save panels; only Finder's Save Search is restyled
                 if (!tps_skip("savepanel")) savepanel_install();
-                if (!tps_skip("docicons")) docicons_install();
+                if (!tps_skip("docicons")) docicons_install();                       // SL's icons in every panel (Where:, sidebar), as Finder and Spotlight have them
                 return;
             }
-            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Spotlight"]) { docicons_install(); return; }
-            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.OSDUIHelper"]) { osd_install(); return; }
+            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Spotlight"]) { docicons_install(); return; }    // SL's Spotlight menu
+            if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.OSDUIHelper"]) { osd_install(); return; }   // the brightness/volume bezel; its sandbox can't read /tmp/tenpointsix.skip, so no tps_skip
             if (([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.NetAuthAgent"] || [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.ScreenSharing"]) && !tps_skip("netauth"))
-                netauth_install();
-            if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.finder"]) {
+                netauth_install();                                               // their password dialogs; then the app chrome below
+            if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.finder"]) {           // every other app: SL's lights, titlebar, scroll bar, grow box
                 if ([NSBundle.mainBundle.bundlePath hasSuffix:@".app"] && ![NSBundle.mainBundle.infoDictionary[@"LSBackgroundOnly"] boolValue]) { if (!tps_skip("titlebar")) titlebar_install(); if (!tps_skip("growbox")) growbox_install(); }
                 return;
             }

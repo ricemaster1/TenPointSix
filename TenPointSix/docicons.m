@@ -8,7 +8,7 @@
 #import "ZKSwizzle.h"
 
 @interface NSObject (TPSIcnsIcon) - (instancetype)initWithContentOfURL:(NSURL *)url; - (instancetype)initWithIcnsData:(NSData *)data; @end
-BOOL tps_skip(const char *module);
+BOOL tps_skip(const char *module);                                                       // TenPointSix.m: /tmp/tenpointsix.skip
 
 static NSDictionary *di_ext, *di_uti, *di_app, *di_badge, *di_vol;
 static NSString *di_dir;
@@ -16,7 +16,7 @@ static NSMutableDictionary *di_icons;
 static os_unfair_lock di_lock = OS_UNFAIR_LOCK_INIT;
 static int di_logged;
 
-static NSString *di_bundle_id(NSURL *url) {
+static NSString *di_bundle_id(NSURL *url) {                                             // the bundle id behind an app's URL, remembered per path
     static NSMutableDictionary *ids; static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
     if (![url.pathExtension isEqualToString:@"app"]) return nil;
     os_unfair_lock_lock(&lock); if (!ids) ids = [NSMutableDictionary new]; NSString *b = ids[url.path]; os_unfair_lock_unlock(&lock);
@@ -25,7 +25,7 @@ static NSString *di_bundle_id(NSURL *url) {
     os_unfair_lock_lock(&lock); ids[url.path] = b; os_unfair_lock_unlock(&lock);
     return b.length ? b : nil;
 }
-static NSData *di_badged(NSString *file, NSArray *badges) {
+static NSData *di_badged(NSString *file, NSArray *badges) {                             // SL's composite icon: each badge's full-canvas art over every rep of the icon, one icns
     CGImageSourceRef s = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:[di_dir stringByAppendingPathComponent:file]], NULL);
     size_t n = s ? CGImageSourceGetCount(s) : 0;
     NSMutableArray *bs = [NSMutableArray new];
@@ -34,7 +34,7 @@ static NSData *di_badged(NSString *file, NSArray *badges) {
         if (!bsrc || !CGImageSourceGetCount(bsrc)) { if (bsrc) CFRelease(bsrc); n = 0; break; }
         [bs addObject:CFBridgingRelease(bsrc)];
     }
-    NSMutableDictionary *last = [NSMutableDictionary new];
+    NSMutableDictionary *last = [NSMutableDictionary new];                              // one rep per size + DPI, the deepest (last): old icns carry 1-bit/4-bit duplicates first
     for (size_t i = 0; i < n; i++) {
         NSDictionary *p = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(s, i, NULL));
         last[@([p[(id)kCGImagePropertyPixelWidth] unsignedLongValue] * 10000 + [p[(id)kCGImagePropertyDPIWidth] unsignedLongValue])] = @(i);
@@ -47,12 +47,12 @@ static NSData *di_badged(NSString *file, NSArray *badges) {
         CGImageRef img = CGImageSourceCreateImageAtIndex(s, i, NULL);
         if (!img) continue;
         size_t w = CGImageGetWidth(img), h = CGImageGetHeight(img);
-        CGColorSpaceRef cs = CGImageGetColorSpace(img);
+        CGColorSpaceRef cs = CGImageGetColorSpace(img);                                    // the icon's own space: its pixels pass through untouched
         CGContextRef c = cs && CGColorSpaceGetModel(cs) == kCGColorSpaceModelRGB ? CGBitmapContextCreate(NULL, w, h, 8, 0, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast) : NULL;
         if (!c) c = CGBitmapContextCreate(NULL, w, h, 8, 0, srgb, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
         CGContextSetInterpolationQuality(c, kCGInterpolationHigh);
         CGContextDrawImage(c, CGRectMake(0, 0, w, h), img);
-        for (id b in bs) {
+        for (id b in bs) {                                                                 // the badge's rep this size, else the next size up, else its largest
             CGImageSourceRef bsrc = (__bridge CGImageSourceRef)b;
             size_t best = 0, bw = 0;
             for (size_t j = 0; j < CGImageSourceGetCount(bsrc); j++) {
@@ -65,7 +65,7 @@ static NSData *di_badged(NSString *file, NSArray *badges) {
         }
         CGImageRef o = CGBitmapContextCreateImage(c);
         CGContextRelease(c);
-        CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(s, i, NULL);
+        CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(s, i, NULL);             // DPI: an @2x rep keeps its slot
         if (o) CGImageDestinationAddImage(d, o, props);
         if (props) CFRelease(props);
         if (o) CGImageRelease(o);
@@ -77,14 +77,14 @@ static NSData *di_badged(NSString *file, NSArray *badges) {
     if (s) CFRelease(s);
     return ok ? out : nil;
 }
-static id di_icns(NSString *file, NSArray *badges, NSString *kind, NSString *key) {
+static id di_icns(NSString *file, NSArray *badges, NSString *kind, NSString *key) {     // SL's .icns as an ISIcnsIcon, one per file (+ badges)
     NSString *k = badges.count ? [[@[file] arrayByAddingObjectsFromArray:badges] componentsJoinedByString:@"+"] : file;
     os_unfair_lock_lock(&di_lock);
     id sl = di_icons[k];
     os_unfair_lock_unlock(&di_lock);
     if (sl) return sl;
-    NSString *p = [di_dir stringByAppendingPathComponent:file];
-    if (badges.count) { NSData *data = di_badged(file, badges); if (data) sl = [[objc_getClass("ISIcnsIcon") alloc] initWithIcnsData:data]; }
+    NSString *p = [di_dir stringByAppendingPathComponent:file];                         // unreadable (mid-deploy, a bad plist entry): Sequoia's icon this time, retried next time
+    if (badges.count) { NSData *data = di_badged(file, badges); if (data) sl = [[objc_getClass("ISIcnsIcon") alloc] initWithIcnsData:data]; }   // built outside the lock: two threads may both build, the first insert wins
     else if ([NSFileManager.defaultManager isReadableFileAtPath:p]) sl = [[objc_getClass("ISIcnsIcon") alloc] initWithContentOfURL:[NSURL fileURLWithPath:p]];
     os_unfair_lock_lock(&di_lock);
     id have = di_icons[k];
@@ -93,7 +93,7 @@ static id di_icns(NSString *file, NSArray *badges, NSString *kind, NSString *key
     os_unfair_lock_unlock(&di_lock);
     return sl;
 }
-static id di_volume_of(id icon) {
+static id di_volume_of(id icon) {                                                       // a volume whose own icon won't load (/'s dangling .VolumeIcon.icns): its ISVolumeIcon, IconServices' fallback
     static char k;
     id v = objc_getAssociatedObject(icon, &k);
     if (!v) {
@@ -101,7 +101,7 @@ static id di_volume_of(id icon) {
         NSNumber *vol = nil;
         [u getResourceValue:&vol forKey:NSURLIsVolumeKey error:NULL];
         Class icns = objc_getClass("ISIcns"); SEL load = sel_registerName("icnsWithContentsOfURL:");
-        if (vol.boolValue && [icns respondsToSelector:load] && !((id (*)(id, SEL, id))objc_msgSend)(icns, load, u))
+        if (vol.boolValue && [icns respondsToSelector:load] && !((id (*)(id, SEL, id))objc_msgSend)(icns, load, u))   // no ISIcns: can't tell, the user's
             v = ((id (*)(id, SEL, id))objc_msgSend)(objc_getClass("ISVolumeIcon"), sel_registerName("concreteIconForVolumeURL:"), u);
         objc_setAssociatedObject(icon, &k, v ?: NSNull.null, OBJC_ASSOCIATION_RETAIN);
     }
@@ -110,31 +110,31 @@ static id di_volume_of(id icon) {
 static id di_sl(id icon) {
     static Class tagC, typeC, folderC, bundleC, bidC, identC, decoC, aliasC, volC, customC, deviceC;
     if (!tagC) { tagC = objc_getClass("ISTagIcon"); typeC = objc_getClass("ISTypeIcon"); folderC = objc_getClass("ISGenericFolderIcon"); bundleC = objc_getClass("ISBundleIcon"); bidC = objc_getClass("ISBundleIdentifierIcon"); identC = objc_getClass("ISApplicationIdentityIcon"); decoC = objc_getClass("ISDecoratedIcon"); aliasC = objc_getClass("ISAliasIcon"); volC = objc_getClass("ISVolumeIcon"); customC = objc_getClass("ISCustomIcon"); deviceC = objc_getClass("ISCurrentDeviceIcon"); }
-    NSMutableArray *badges = nil;
+    NSMutableArray *badges = nil;                                                        // a locked / aliased / private item: its icon under IconServices' decorations, innermost first
     Class c = object_getClass(icon);
     for (int depth = 0; depth < 4 && icon && (c == decoC || c == aliasC); depth++, c = object_getClass(icon)) {
         NSMutableArray *level = [NSMutableArray new];
         for (id d in ((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("decorations"))) {
             NSString *f = [d respondsToSelector:sel_registerName("identifier")] ? di_badge[((id (*)(id, SEL))objc_msgSend)(d, sel_registerName("identifier"))] : nil;
-            if (!f) return nil;
+            if (!f) return nil;                                                          // a decoration SL had no badge for: Sequoia's whole icon
             [level addObject:f];
         }
         if (!badges) badges = [NSMutableArray new];
         [badges replaceObjectsInRange:NSMakeRange(0, 0) withObjectsFromArray:level];
-        if (c == aliasC && !((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("resolvedIcon"))) ((void (*)(id, SEL))objc_msgSend)(icon, sel_registerName("resolve"));
-        icon = ((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("icon"));
+        if (c == aliasC && !((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("resolvedIcon"))) ((void (*)(id, SEL))objc_msgSend)(icon, sel_registerName("resolve"));   // as its makeResourceProvider does
+        icon = ((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("icon"));            // ISAliasIcon: the target's icon once resolved
     }
     NSString *file = nil, *key = nil;
-    if (c == customC) { if (!(icon = di_volume_of(icon))) return nil; c = object_getClass(icon); }
-    if (c == volC) {
+    if (c == customC) { if (!(icon = di_volume_of(icon))) return nil; c = object_getClass(icon); }   // a real custom icon stays the user's
+    if (c == volC) {                                                                     // the IOMedia's kext icon, else (a server) its type code
         NSString *kext = ((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("kextBundleIdentifier")), *name = ((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("kextIconName"));
         key = kext && name ? [NSString stringWithFormat:@"%@/%@", kext, name] : NSFileTypeForHFSTypeCode(((unsigned (*)(id, SEL))objc_msgSend)(icon, sel_registerName("typeCode")));
         return di_vol[key] ? di_icns(di_vol[key], badges, @"volume", key) : nil;
     }
-    if (c == deviceC) return di_vol[@"device"] ? di_icns(di_vol[@"device"], badges, @"volume", @"device") : nil;
+    if (c == deviceC) return di_vol[@"device"] ? di_icns(di_vol[@"device"], badges, @"volume", @"device") : nil;   // this Mac: SL's MacBook Pro, as the sidebar
     if (c == tagC) {
         NSString *cls = ((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("tagClass"));
-        if ([cls isEqual:@"com.apple.ostype"]) {
+        if ([cls isEqual:@"com.apple.ostype"]) {                                         // NSWorkspace's symlink icon: 'fldr'
             id t = ((id (*)(id, SEL, id, id, id))objc_msgSend)(objc_getClass("UTType"), sel_registerName("typeWithTag:tagClass:conformingToType:"), ((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("tag")), cls, nil);
             key = ((id (*)(id, SEL))objc_msgSend)(t, sel_registerName("identifier"));
             file = key ? di_uti[key] : nil;
@@ -143,9 +143,9 @@ static id di_sl(id icon) {
         if (![cls isEqual:@"public.filename-extension"]) return nil;
         key = [((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("tag")) lowercaseString];
         NSString *base = [icon respondsToSelector:sel_registerName("baseType")] ? ((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("baseType")) : nil;
-        if ([base isEqual:@"public.folder"] || [key isEqual:@"localized"]) key = @"public.folder";
+        if ([base isEqual:@"public.folder"] || [key isEqual:@"localized"]) key = @"public.folder";   // a folder whose name has an extension (Media.localized)
         file = key ? ([key isEqual:@"public.folder"] ? di_uti[key] : di_ext[key]) : nil;
-    } else if (c == typeC || (folderC && c == folderC && [icon respondsToSelector:sel_registerName("type")])) {
+    } else if (c == typeC || (folderC && c == folderC && [icon respondsToSelector:sel_registerName("type")])) {         // ISGenericFolderIcon = a plain folder
         key = ((id (*)(id, SEL))objc_msgSend)(icon, sel_registerName("type"));
         file = key ? di_uti[key] : nil;
     } else if (c == bundleC) {
@@ -190,7 +190,7 @@ static id di_image(id sl, id d) {
 }
 @end
 @interface TPS_DocIconFactory : NSObject @end
-@implementation TPS_DocIconFactory
+@implementation TPS_DocIconFactory                                                        // an application's icon object itself, whichever way it is then drawn
 + (id)_iconForURL:(NSURL *)u {
     NSString *bid = di_bundle_id(u), *file = bid ? di_app[bid] : nil;
     return (file ? di_icns(file, nil, @"app", bid) : nil) ?: ZKOrig(id, u);
@@ -202,7 +202,7 @@ static id di_image(id sl, id d) {
 @end
 
 void docicons_install(void) {
-    const char *art = getenv("TPS_ART");
+    const char *art = getenv("TPS_ART");   // harness only
     di_dir = art ? @(art) : @"/private/var/ammonia/core/tweaks/TenPointSix.bundle/Contents/Resources";
     NSDictionary *map = [NSDictionary dictionaryWithContentsOfFile:[di_dir stringByAppendingPathComponent:@"docicons.plist"]];
     if (!map || !objc_getClass("ISConcreteIcon") || !objc_getClass("ISIcnsIcon")) { NSLog(@"tpsdocicons: no map or IconServices, not hooking"); return; }
@@ -212,13 +212,14 @@ void docicons_install(void) {
     di_vol = @{@"com.apple.iokit.IOStorageFamily/Internal": @"doc-IOStorageFamily-Internal.icns", @"com.apple.iokit.IOStorageFamily/External": @"doc-IOStorageFamily-External.icns",
                @"com.apple.iokit.IOStorageFamily/Removable": @"doc-IOStorageFamily-Removable.icns", @"com.apple.iokit.IOCDStorageFamily/CD": @"doc-IOCDStorageFamily-CD.icns",
                @"com.apple.iokit.IOCDStorageFamily/CD-R": @"doc-IOCDStorageFamily-CD-R.icns", @"com.apple.iokit.IOCDStorageFamily/CD-RW": @"doc-IOCDStorageFamily-CD-RW.icns",
-               @"'srvr'": @"doc-CoreTypes-GenericFileServerIcon.icns", @"device": @"doc-CoreTypes-com.apple.macbookpro-15-unibody.icns"};
+               @"'srvr'": @"doc-CoreTypes-GenericFileServerIcon.icns", @"device": @"doc-CoreTypes-com.apple.macbookpro-15-unibody.icns"};   // disk images = Removable, as SL
     di_icons = [NSMutableDictionary new];
     @try { ZKSwizzle(TPS_DocIcon, ISConcreteIcon); ZKSwizzle(TPS_DocIconFactory, ISIconFactory); }
     @catch (NSException *e) { NSLog(@"tpsdocicons: install threw %@: %@", e.name, e.reason); return; }
     NSLog(@"tpsdocicons: hooked (%lu extensions, %lu UTIs, %lu apps, %lu badges, %lu volumes)", (unsigned long)di_ext.count, (unsigned long)di_uti.count, (unsigned long)di_app.count, (unsigned long)di_badge.count, (unsigned long)di_vol.count);
 }
 
+// ---- audio previews: SL QuickLook's Generic Artwork (a black tile) unless the file carries its own artwork, as SL's Audio.qlgenerator did ----
 static CGImageRef dt_generic_art(size_t w, size_t h) {
     static NSMutableDictionary *cache; static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
     NSString *key = [NSString stringWithFormat:@"%zux%zu", w, h];
@@ -233,14 +234,14 @@ static CGImageRef dt_generic_art(size_t w, size_t h) {
     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef c = CGBitmapContextCreate(NULL, w, h, 8, 0, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
     CGColorSpaceRelease(cs);
-    CGFloat t = round(side * (CGFloat)CGImageGetWidth(tile) / src);
+    CGFloat t = round(side * (CGFloat)CGImageGetWidth(tile) / src);                      // SL frames it: 14 of 16, 28 of 32, 116 of 128, 464 of 512
     CGContextSetInterpolationQuality(c, kCGInterpolationHigh);
     CGContextDrawImage(c, CGRectMake(round((w - t) / 2), round((h - t) / 2), t, t), tile);
     CGImageRef img = c ? CGBitmapContextCreateImage(c) : NULL;
     if (c) CGContextRelease(c);
     CGImageRelease(tile);
     if (!img) return NULL;
-    os_unfair_lock_lock(&lock); id kept = cache[key]; if (!kept) cache[key] = kept = (__bridge id)img; os_unfair_lock_unlock(&lock);
+    os_unfair_lock_lock(&lock); id kept = cache[key]; if (!kept) cache[key] = kept = (__bridge id)img; os_unfair_lock_unlock(&lock);   // a racing miss keeps the first: replacing frees an image another thread is drawing
     CGImageRelease(img);
     return (__bridge CGImageRef)kept;
 }
@@ -254,6 +255,8 @@ static BOOL dt_has_artwork(NSURL *u) {
     for (id it in items) if ([it respondsToSelector:ck] && [((id (*)(id, SEL))objc_msgSend)(it, ck) isEqual:@"artwork"]) return YES;
     return NO;
 }
+// ---- PDFs: SL's icon-mode thumbnail (QuickLook.framework art, geometry from SL's own 512/128 output): page 1 under a soft
+// shadow, its top-right corner curled, SL's comb binder down the left when there's more than one page ----
 static CGImageRef dt_png(NSString *name) {
     static NSMutableDictionary *cache; static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
     os_unfair_lock_lock(&lock); if (!cache) cache = [NSMutableDictionary new]; id hit = cache[name]; os_unfair_lock_unlock(&lock);
@@ -262,12 +265,12 @@ static CGImageRef dt_png(NSString *name) {
     CGImageRef img = s ? CGImageSourceCreateImageAtIndex(s, 0, NULL) : NULL;
     if (s) CFRelease(s);
     if (!img) return NULL;
-    os_unfair_lock_lock(&lock); id kept = cache[name]; if (!kept) cache[name] = kept = (__bridge id)img; os_unfair_lock_unlock(&lock);
+    os_unfair_lock_lock(&lock); id kept = cache[name]; if (!kept) cache[name] = kept = (__bridge id)img; os_unfair_lock_unlock(&lock);   // as dt_generic_art: first one wins
     CGImageRelease(img);
     return (__bridge CGImageRef)kept;
 }
-CGImageRef tps_pdf_icon(CGPDFDocumentRef doc, size_t first, size_t w, size_t h, BOOL *pages) {
-    if (!di_dir) di_dir = @"/private/var/ammonia/core/tweaks/TenPointSix.bundle/Contents/Resources";
+CGImageRef tps_pdf_icon(CGPDFDocumentRef doc, size_t first, size_t w, size_t h, BOOL *pages) {   // +1; page `first` (0-based) in front, the next behind; *pages = more than one
+    if (!di_dir) di_dir = @"/private/var/ammonia/core/tweaks/TenPointSix.bundle/Contents/Resources";   // Quick Look's service: no docicons_install there
     size_t count = doc ? CGPDFDocumentGetNumberOfPages(doc) : 0;
     CGPDFPageRef pg = first < count ? CGPDFDocumentGetPage(doc, first + 1) : NULL;
     if (!pg) return NULL;
@@ -276,12 +279,12 @@ CGImageRef tps_pdf_icon(CGPDFDocumentRef doc, size_t first, size_t w, size_t h, 
     CGRect box = CGPDFPageGetBoxRect(pg, kCGPDFCropBox);
     CGFloat side = MIN(w, h), s = side / 512;
     size_t ref = side <= 16 ? 16 : side <= 32 ? 32 : side <= 128 ? 128 : 512;
-    CGFloat k = side / ref;
-    CGFloat availH = side - 37 * s, availW = side - 88 * s;
+    CGFloat k = side / ref;                                             // SL's art for the next size up, scaled
+    CGFloat availH = side - 37 * s, availW = side - 88 * s;             // SL 512: page top 13, bottom room 24, binder room left
     CGFloat ph = availH, pw = ph * box.size.width / box.size.height;
     if (pw > availW) { pw = availW; ph = pw * box.size.height / box.size.width; }
-    CGFloat strip = multi ? round(8 * s) : 0;
-    CGRect page = CGRectMake(round((w - pw - strip) / 2), round(h - 13 * s - ph - (availH - ph) / 2), round(pw), round(ph));
+    CGFloat strip = multi ? round(8 * s) : 0;                           // SL: the pages behind show as an 8-px edge on the right
+    CGRect page = CGRectMake(round((w - pw - strip) / 2), round(h - 13 * s - ph - (availH - ph) / 2), round(pw), round(ph));   // CG: y up
     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef c = CGBitmapContextCreate(NULL, w, h, 8, 0, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
     CGColorSpaceRelease(cs);
@@ -304,7 +307,7 @@ CGImageRef tps_pdf_icon(CGPDFDocumentRef doc, size_t first, size_t w, size_t h, 
     CGColorRef shadow = CGColorCreateSRGB(0, 0, 0, 0.5);
     CGContextSetShadowWithColor(c, CGSizeMake(0, -2 * s), 5 * s, shadow);
     CGColorRelease(shadow);
-    CGContextBeginTransparencyLayer(c, NULL);
+    CGContextBeginTransparencyLayer(c, NULL);                           // the whole stack casts one shadow
     if (multi) {
         CGGradientRef edge = CGGradientCreateWithColorComponents(gs, (CGFloat[]){0.68, 1, 0.95, 1}, (CGFloat[]){0, 1}, 2);
         CGContextSaveGState(c);
@@ -312,9 +315,9 @@ CGImageRef tps_pdf_icon(CGPDFDocumentRef doc, size_t first, size_t w, size_t h, 
         CGContextDrawLinearGradient(c, edge, CGPointMake(CGRectGetMaxX(page), 0), CGPointMake(CGRectGetMaxX(page) + strip, 0), 0);
         CGContextRestoreGState(c);
         CGGradientRelease(edge);
-        if (first + 2 <= count) draw(CGPDFDocumentGetPage(doc, first + 2));
+        if (first + 2 <= count) draw(CGPDFDocumentGetPage(doc, first + 2));   // the next page shows under the curl
     }
-    CGContextBeginTransparencyLayer(c, NULL);
+    CGContextBeginTransparencyLayer(c, NULL);                           // page 1: SL's tone (230 at the top to white), corner cut for the curl
     draw(pg);
     CGContextSaveGState(c);
     CGContextClipToRect(c, page);
@@ -332,21 +335,21 @@ CGImageRef tps_pdf_icon(CGPDFDocumentRef doc, size_t first, size_t w, size_t h, 
     CGImageRef tile = multi ? dt_png([NSString stringWithFormat:@"ql-binder-%zu", ref]) : NULL;
     if (tile) {
         CGFloat tw = CGImageGetWidth(tile) * k, th = CGImageGetHeight(tile) * k, x = CGRectGetMinX(page) - round(0.62 * tw);
-        int n = (int)((page.size.height - 0.3 * th) / th);
+        int n = (int)((page.size.height - 0.3 * th) / th);              // SL 512: 11 rings, 7 px under the page top to 6 above its foot
         for (int i = 1; i <= n; i++) CGContextDrawImage(c, CGRectMake(x, round(CGRectGetMaxY(page) - 0.167 * th - i * th), tw, round(th)), tile);
     }
     CGImageRef img = CGBitmapContextCreateImage(c);
     CGContextRelease(c);
     return img;
 }
-static CGImageRef dt_pdf_icon(NSURL *u, size_t w, size_t h, BOOL *pages) {
+static CGImageRef dt_pdf_icon(NSURL *u, size_t w, size_t h, BOOL *pages) {   // +1: the file's first page, for Finder's thumbnails
     CGPDFDocumentRef doc = u.isFileURL ? CGPDFDocumentCreateWithURL((__bridge CFURLRef)u) : NULL;
     CGImageRef img = doc ? tps_pdf_icon(doc, 0, w, h, pages) : NULL;
     if (doc) CGPDFDocumentRelease(doc);
     return img;
 }
 
-static id dt_rep(id request, CGImageRef (^art)(size_t w, size_t h), const int *inlineMode) {
+static id dt_rep(id request, CGImageRef (^art)(size_t w, size_t h), const int *inlineMode) {   // art: +1; inlineMode NULL = audio (full rect, empty metadata), else Quick Look's own: zero rect, metadata only for paging (3), none for 0
     SEL ss = sel_registerName("size"), sc = sel_registerName("scale");
     SEL init = sel_registerName("initWithThumbnailType:iconFlavor:CGImage:scale:contentRect:generatedProperties:");
     Class R = objc_getClass("QLThumbnailRepresentation"), M = objc_getClass("QLThumbnailMetadata");
@@ -357,13 +360,13 @@ static id dt_rep(id request, CGImageRef (^art)(size_t w, size_t h), const int *i
     if (!img) return nil;
     CGRect r = inlineMode ? CGRectZero : CGRectMake(0, 0, CGImageGetWidth(img) / k, CGImageGetHeight(img) / k);
     id md = M && (!inlineMode || *inlineMode) ? [M new] : nil;
-    if (md && inlineMode) ((void (*)(id, SEL, int))objc_msgSend)(md, sel_registerName("setInlinePreviewMode:"), *inlineMode);
-    id rep = ((id (*)(id, SEL, NSInteger, int, CGImageRef, double, CGRect, id))objc_msgSend)([R alloc], init, 2, 0, img, k, r, md);
+    if (md && inlineMode) ((void (*)(id, SEL, int))objc_msgSend)(md, sel_registerName("setInlinePreviewMode:"), *inlineMode);   // 3 = Finder's page buttons
+    id rep = ((id (*)(id, SEL, NSInteger, int, CGImageRef, double, CGRect, id))objc_msgSend)([R alloc], init, 2, 0, img, k, r, md);   // 2 = a thumbnail
     CGImageRelease(img);
     return rep;
 }
 
-static BOOL dt_wanted(id request, BOOL *isPDF) {
+static BOOL dt_wanted(id request, BOOL *isPDF) {                                        // audio, or a PDF asked for as an icon (previews stay plain)
     static id audio, pdf; static dispatch_once_t once;
     dispatch_once(&once, ^{ Class T = objc_getClass("UTType"); SEL ti = sel_registerName("typeWithIdentifier:");
         audio = ((id (*)(id, SEL, id))objc_msgSend)(T, ti, @"public.audio"); pdf = ((id (*)(id, SEL, id))objc_msgSend)(T, ti, @"com.adobe.pdf"); });
@@ -374,7 +377,7 @@ static BOOL dt_wanted(id request, BOOL *isPDF) {
           && [request respondsToSelector:im] && ((BOOL (*)(id, SEL))objc_msgSend)(request, im);
     return isAudio || *isPDF;
 }
-static id dt_sl_rep(id request, BOOL isPDF) {
+static id dt_sl_rep(id request, BOOL isPDF) {                                             // SL's representation, nil = Quick Look's own (the file's artwork, or no SL tile)
     SEL fu = sel_registerName("fileURL");
     NSURL *u = [request respondsToSelector:fu] ? ((id (*)(id, SEL))objc_msgSend)(request, fu) : nil;
     if (isPDF) {
@@ -388,26 +391,26 @@ static id dt_sl_rep(id request, BOOL isPDF) {
 
 @interface TPS_DocThumbs : NSObject @end
 @implementation TPS_DocThumbs
-- (void)generateBestRepresentationForRequest:(id)request completionHandler:(void (^)(id, NSError *))done {
+- (void)generateBestRepresentationForRequest:(id)request completionHandler:(void (^)(id, NSError *))done {   // Finder's icons
     BOOL isPDF = NO;
-    static int off = -1; if (off < 0) off = tps_skip("docthumbs-async");
+    static int off = -1; if (off < 0) off = tps_skip("docthumbs-async");                // bisect: this override out of the way
     if (off || !done || !dt_wanted(request, &isPDF)) { ZKOrig(void, request, done); return; }
     ZKIMP orig = ZKOriginalImplementation(self, _cmd, __PRETTY_FUNCTION__);
     SEL sel = _cmd;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{                   // never answer synchronously: Finder holds its thumbnail lock across this call
         id rep = dt_sl_rep(request, isPDF);
         if (rep) done(rep, nil); else ((void (*)(id, SEL, id, id))orig)(self, sel, request, done);
     });
 }
-- (void)synchronousGenerateThumbnailForRequest:(id)request updateHandler:(void (^)(id))update statusHandler:(void (^)(id))status completionHandler:(void (^)(id, NSError *))done {
+- (void)synchronousGenerateThumbnailForRequest:(id)request updateHandler:(void (^)(id))update statusHandler:(void (^)(id))status completionHandler:(void (^)(id, NSError *))done {   // the Dock's stack items (QLThumbnailImageCreate, off its main thread)
     BOOL isPDF = NO;
-    static int off = -1; if (off < 0) off = tps_skip("docthumbs-sync");
+    static int off = -1; if (off < 0) off = tps_skip("docthumbs-sync");                 // bisect: this override out of the way
     id rep = !off && done && dt_wanted(request, &isPDF) ? dt_sl_rep(request, isPDF) : nil;
     if (rep) done(rep, nil); else ZKOrig(void, request, update, status, done);
 }
 @end
 
-void docthumbs_install(void) {
+void docthumbs_install(void) {                                                           // Finder (async entry) and the Dock (the sync one)
     if (!di_ext) return;
     dlopen("/System/Library/Frameworks/QuickLookThumbnailing.framework/QuickLookThumbnailing", RTLD_LAZY);
     Class g = objc_getClass("QLThumbnailGenerator");
